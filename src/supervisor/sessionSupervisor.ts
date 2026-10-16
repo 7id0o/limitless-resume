@@ -1,0 +1,619 @@
+import { randomUUID } from "node:crypto";
+import type { Clock, Logger, SessionRecord } from "../core/types.ts";
+import type { Store } from "../persist/store.ts";
+import type { ProviderAdapter, ResumeOptions } from "../providers/types.ts";
+import { Scheduler } from "../scheduler/scheduler.ts";
+import { ResumeCoordinator } from "../resume/coordinator.ts";
+import { Notifier } from "../notify/notify.ts";
+import { fingerprint, type WorkspaceFingerprint } from "./fingerprint.ts";
+import { AgentProcessFactory } from "./process.ts";
+import type { AppConfig } from "../config/config.ts";
+import { isTerminal } from "../core/stateMachine.ts";
+import { classify, classifyInteractive, isAutoResumeGrade, kindRequiresUserAttention, type StructuredCandidate } from "../detect/classifier.ts";
+import type { ClassifiedEvent, EventKind } from "../core/types.ts";
+import { parseResetTime, formatLocal, formatDuration } from "../time/resetTime.ts";
+import type { ProviderId } from "../detect/rules.ts";
+import { drainStreamBuffer } from "./streamBuffer.ts";
+
+/**
+ * Session supervisor engine (spec §7): owns one agent session. Runs the FSM,
+ * watches the agent stream, keeps exactly one pending wake per session, and
+ * delivers continuations only through provider-supported commands. Delivery is
+ * at-most-once with explicit reconciliation (never blind re-send).
+ */
+
+export interface SupervisorContext {
+  store: Store;
+  clock: Clock;
+  scheduler: Scheduler;
+  log: Logger;
+  notifier: Notifier;
+  config: AppConfig;
+  adapter: ProviderAdapter;
+  coordinator: ResumeCoordinator;
+  interactive?: boolean;
+}
+
+const LOW_CONFIDENCE_REPEAT_LIMIT = 3;
+/** bytes of agent output that count as "the resumed agent acted on our continuation" */
+const CONFIRM_MIN_OUTPUT_BYTES = 40;
+
+export class SessionSupervisor {
+  private outputBytes = 0;
+  private activeChildPid?: number;
+  /** Monotonic child token: only the newest child's exit mutates state. */
+  private childToken = 0;
+  private fpAtQuota?: WorkspaceFingerprint;
+  private lowConfidenceRepeat = 0;
+  private childKiller?: () => void;
+
+  private get log(): Logger { return this.ctx.log; }
+
+  constructor(private ctx: SupervisorContext, public session: SessionRecord) {}
+
+  private get res(): SessionRecord {
+    this.session = this.ctx.store.getSession(this.session.id) ?? this.session;
+    return this.session;
+  }
+
+  /* ================= lifecycle ================= */
+
+  async start(): Promise<void> {
+    const { store, scheduler, clock } = this.ctx;
+    if (!store.claimSession(this.session.id, { heartbeatMs: 15_000 })) {
+      this.fail("already owned by another running supervisor");
+      return;
+    }
+    scheduler.schedule(this.session.id, clock.nowMs() + 5_000, "heartbeat", () => { void this.heartbeatTick(); });
+    store.audit("supervisor-start", `session=${this.session.id}`);
+
+    const res = this.res;
+    if ((res.state === "WAITING_FOR_RESET" || res.state === "PAUSED" || (res.state === "INITIALIZING" && res.sessionRef))) {
+      // Recovery path after supervisor restart (spec §9/§16-Test6).
+      this.apply({
+        state: "WAITING_FOR_RESET",
+        reason: "restored persisted session; wake time reloaded",
+        nextWakeAtMs: res.nextWakeAtMs ?? (res.resetAtMs ? res.resetAtMs + this.ctx.config.resumeSafetyMarginMs : clock.nowMs() + this.ctx.config.retry.noResetTimeDelayMs),
+        wakeReason: "recovered after restart",
+      });
+      return;
+    }
+    // Fresh launch.
+    await this.launch("fresh", undefined);
+  }
+
+  /**
+   * Supervise an ALREADY-SPAWNED interactive child (the CLI attach path).
+   * Avoids double-launching the agent TUI: one process is both the user's
+   * terminal session and the supervised child.
+   */
+  async startWithAttach(attach: { pid?: number; onRaw(cb: (chunk: Buffer | string) => void): void; onExit(cb: (info: { code: number | null; signal: string | null }) => void): void }): Promise<void> {
+    const { store, scheduler, clock } = this.ctx;
+    if (!store.claimSession(this.session.id, { heartbeatMs: 15_000 })) {
+      this.fail("already owned by another running supervisor");
+      return;
+    }
+    store.audit("supervisor-start", `session=${this.session.id} (attached interactive)`);
+    scheduler.schedule(this.session.id, clock.nowMs() + 5_000, "heartbeat", () => { void this.heartbeatTick(); });
+
+    const token = ++this.childToken;
+    this.activeChildPid = attach.pid;
+    if (attach.pid) store.updateSession(this.session.id, { detachPid: attach.pid, state: "RUNNING" });
+    else store.updateSession(this.session.id, { state: "RUNNING" });
+    this.outputBytes = 0;
+
+    attach.onRaw(chunk => {
+      if (token !== this.childToken) return;
+      const s = String(chunk);
+      this.outputBytes += s.length;
+      // Interactive TUIs redraw heavily; classify per line but only react to strong signals.
+      this.feedInteractiveText(s);
+    });
+    attach.onExit(info => {
+      if (token !== this.childToken) return;
+      store.audit("agent-exit", `session=${this.session.id} code=${info.code} signal=${info.signal}`);
+      void this.onAgentExit(info, "interactive");
+    });
+  }
+
+  async heartbeatTick(): Promise<void> {
+    const { scheduler, clock, store } = this.ctx;
+    if (isTerminal(this.res.state)) { store.releaseSession(this.session.id); return; }
+    store.heartbeat(this.session.id);
+    const res = this.res;
+    if (res.state === "WAITING_FOR_RESET" && res.nextWakeAtMs && clock.nowMs() >= res.nextWakeAtMs) {
+      await this.wakeCheck("quota-reset-watchdog");
+      return;
+    }
+    scheduler.schedule(this.session.id, clock.nowMs() + 5_000, "heartbeat", () => { void this.heartbeatTick(); });
+  }
+
+  async stop(_cancel?: boolean): Promise<void> {
+    const { scheduler, store } = this.ctx;
+    scheduler.cancel(this.session.id);
+    this.childKiller?.();
+    store.releaseSession(this.session.id);
+    store.audit("supervisor-stop", `session=${this.session.id}`);
+  }
+
+  /* ================= launching / monitoring ================= */
+
+  private async launch(kind: "fresh" | "resume", resumeOpts?: Omit<ResumeOptions, "sessionRef" | "continuation" | "workspace">): Promise<void> {
+    const { adapter, store, config } = this.ctx;
+    void resumeOpts;
+    const gen = () => ({
+      workspace: this.res.workspace,
+      prompt: undefined as string | undefined,
+      mode: (kind === "resume" ? "non-interactive" : this.ctx.interactive ? "interactive" : "non-interactive") as "interactive" | "non-interactive",
+      adapterArgs: config.providers[this.res.provider]?.adapterArgs ?? [],
+      binOverride: config.providers[this.res.provider]?.bin,
+      sessionRef: this.res.sessionRef || (adapter.id === "gemini" ? randomUUID() : undefined),
+    });
+    const opts = gen();
+    if (opts.sessionRef && !this.res.sessionRef) store.updateSession(this.session.id, { sessionRef: opts.sessionRef });
+    const spec = adapter.launch(opts);
+    store.updateSession(this.session.id, {
+      state: "RUNNING",
+      masterArgv: spec.argv.join(" "),
+      lastError: undefined,
+    });
+    this.log.info("launching agent", { sessionId: this.session.id, argv: spec.argv.join(" "), cwd: spec.cwd, mode: opts.mode });
+    await this.spawn(spec, opts.mode);
+  }
+
+  private async spawn(spec: { argv: string[]; cwd: string; usePty: boolean; streamFormat: "jsonl" | "text" }, mode: "interactive" | "non-interactive"): Promise<void> {
+    const { store, clock } = this.ctx;
+    const factory = new AgentProcessFactory(this.log);
+    const { proc, onData } = await factory.spawn(spec);
+    this.activeChildPid = proc.pid;
+    const token = ++this.childToken;
+    this.childKiller = () => { try { proc.kill("SIGKILL"); } catch { /* gone */ } };
+    if (proc.pid) store.updateSession(this.session.id, { detachPid: proc.pid });
+    this.outputBytes = 0;
+
+    onData(chunk => { if (token === this.childToken) this.feedLines(String(chunk)); });
+    void clock;
+    proc.exited.then(info => {
+      if (token !== this.childToken) {
+        // A previous child's late close must not disturb the current resume.
+        this.log.debug("stale child exit ignored", { token, code: info.code });
+        return;
+      }
+      this.flushLines();
+      void this.onAgentExit(info, mode);
+    });
+  }
+
+  private feedLines(chunk: string): void {
+    this.lineBuf += chunk;
+    const { lines, rest } = drainStreamBuffer(this.lineBuf);
+    this.lineBuf = rest;
+    for (const line of lines) {
+      if (line.trim().length > 0) this.outputBytes += line.length;
+      this.handleLine(line);
+    }
+  }
+
+  /** Flush any buffered partial line (called when the child exits). */
+  private flushLines(): void {
+    const rest = this.lineBuf;
+    this.lineBuf = "";
+    if (rest.trim().length === 0) return;
+    this.outputBytes += rest.length;
+    this.handleLine(rest);
+  }
+
+  private lineBuf = "";
+
+  /**
+   * Interactive (TUI) streams arrive as ANSI-heavy redraws without a stable
+   * line discipline. Keep line-aware classification but never accumulate a
+   * giant buffer of control sequences.
+   */
+  private feedInteractiveText(chunk: string): void {
+    // Classify the raw window; the classifier's rules are line-safe on text.
+    const sample = chunk.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, ""); // strip CSI sequences
+    void sample;
+    let pending = (this.lineBuf + chunk).slice(-4000);
+    const split = pending.split(/\r?\n/);
+    pending = split.pop()!;
+    this.lineBuf = pending;
+    for (const line of split) {
+      this.handleLinePty(line);
+    }
+    void sample;
+  }
+
+  private handleLinePty(line: string): void {
+    if (line.trim().length === 0) return;
+    // Adaptive: strong text rules still apply to TUI output.
+    const ev = classifyInteractive(this.res.provider as ProviderId, line);
+    if (ev) this.applyEvent(ev);
+  }
+
+  private lastInfoAt = 0;
+
+  private handleLine(line: string): void {
+    const { adapter, store, clock } = this.ctx;
+    if (adapter.capabilities.structuredEvents && line.trimStart().startsWith("{")) {
+      const ext = adapter.parseStreamLine(line);
+      for (const ref of ext.sessionRefs) {
+        if (ref && ref !== this.res.sessionRef) {
+          store.updateSession(this.session.id, { sessionRef: ref });
+        }
+      }
+      // Confirmation: any agent activity after delivery confirms the op.
+      if (this.res.resumeOpState === "sent-unconfirmed" && ext.candidates.some(c => c.kind !== "INFO")) {
+        const rid = this.res.resumeOpId;
+        if (rid) {
+          const op = this.ctx.store.resumeOp(rid);
+          if (op && op.state === "sent-unconfirmed") {
+            this.ctx.coordinator.markConfirmed(op);
+            this.applyEvent({
+              kind: "INFO", confidence: 1, source: "structured",
+              summary: "resumed agent activity observed; continuation confirmed", rulesetVersion: 0,
+            });
+          }
+        }
+      }
+      const ev = classify(this.res.provider as ProviderId, line, ext.candidates.filter(c => c.kind !== "INFO"));
+      if (ev) this.applyEvent(ev);
+      return;
+    }
+    // Confirmation via plain-text streams too — resumed child said anything meaningful.
+    if (this.res.resumeOpState === "sent-unconfirmed" && this.outputBytes > CONFIRM_MIN_OUTPUT_BYTES && !isTerminal(this.res.state)) {
+      const rid = this.res.resumeOpId;
+      if (rid) {
+        const op = this.ctx.store.resumeOp(rid);
+        if (op && op.state === "sent-unconfirmed") this.ctx.coordinator.markConfirmed(op);
+      }
+    }
+    const ev = classify(this.res.provider as ProviderId, line);
+    if (!ev) return;
+    if (ev.kind === "INFO") {
+      if (clock.nowMs() - this.lastInfoAt < 400) return;
+      this.lastInfoAt = clock.nowMs();
+      store.appendEvent({ sessionId: this.session.id, kind: "INFO", confidence: ev.confidence, source: ev.source, summary: ev.summary, raw: undefined });
+      return;
+    }
+    store.appendEvent({ sessionId: this.session.id, kind: ev.kind, confidence: ev.confidence, source: ev.source, summary: ev.summary, raw: ev.raw });
+    this.applyEvent(ev);
+  }
+
+  /* ================= event handling ================= */
+
+  private applyEvent(ev: ClassifiedEvent): void {
+    const res = this.res;
+    this.log.debug("event", { sessionId: res.id, kind: ev.kind, confidence: ev.confidence, summary: ev.summary });
+    if (ev.kind !== "INFO") {
+      this.ctx.store.appendEvent({
+        sessionId: res.id, kind: ev.kind, confidence: ev.confidence, source: ev.source,
+        summary: ev.summary, raw: ev.raw, atMs: this.ctx.clock.nowMs(),
+      });
+    }
+
+    if (ev.kind === "COMPLETED") {
+      if (ev.source === "structured" || ev.confidence >= 0.8) {
+        this.markTerminalState("COMPLETED", ev.summary);
+        this.ctx.notifier.notify("session-completed", `${res.provider} session ${res.id.slice(0, 8)}`);
+      }
+      return;
+    }
+    if (kindRequiresUserAttention(ev.kind)) {
+      this.humanize(ev);
+      return;
+    }
+    if (ev.kind === "CONTEXT_EXHAUSTED") {
+      this.humanize({ ...ev, summary: "context window exhausted — provider-side context management unavailable to the supervisor" });
+      return;
+    }
+    if (ev.kind === "NETWORK") {
+      // Agent streams typically self-recover; only persist the note.
+      this.ctx.store.updateSession(res.id, { lastKind: ev.kind, lastConfidence: ev.confidence, lastError: ev.summary });
+      return;
+    }
+    if (ev.kind === "RATE_LIMIT_TRANSIENT") {
+      if (isAutoResumeGrade(ev) && ev.source !== "text") {
+        this.prepareWait(ev.retryAfterMs ? this.ctx.clock.nowMs() + ev.retryAfterMs : undefined, ev.summary, ev.kind);
+      } else if (ev.confidence >= 0.75) {
+        this.prepareWait(undefined, ev.summary, ev.kind);
+      }
+      return;
+    }
+    if (ev.kind === "QUOTA_EXHAUSTED") {
+      const auto = isAutoResumeGrade(ev);
+      if (this.res.state === "RESUMING") {
+        // Quota again right after a resume — count the extra window and re-plan.
+        this.ctx.store.updateSession(res.id, { usageWindow: res.usageWindow + 1 });
+        this.ctx.notifier.notify("repeated-quota", ev.summary);
+      }
+      if (!auto) {
+        // Weak evidence: park instead of avoid acting on guesswork.
+        this.lowConfidenceRepeat++;
+        this.ctx.store.updateSession(res.id, { lastKind: ev.kind, lastConfidence: ev.confidence, lastError: ev.summary });
+        if (this.lowConfidenceRepeat >= LOW_CONFIDENCE_REPEAT_LIMIT) {
+          this.humanize({ ...ev, summary: `weak limit signal repeated ${this.lowConfidenceRepeat}×; ${ev.summary}` });
+        }
+        return;
+      }
+      this.prepareWait(ev.resetAtMs, ev.summary, ev.kind, ev.raw);
+      return;
+    }
+    if (ev.kind === "UNKNOWN_ERROR") {
+      this.ctx.store.updateSession(res.id, { lastKind: ev.kind, lastConfidence: ev.confidence, lastError: ev.summary });
+    }
+  }
+
+  /* ================= waits ================= */
+
+  private prepareWait(resetAtMs: number | undefined, why: string, kind: EventKind, raw?: string): void {
+    const res = this.res;
+    const now = this.ctx.clock.nowMs();
+    const cfg = this.ctx.config;
+    let basis: SessionRecord["resetBasis"];
+    let at: number;
+
+    if (resetAtMs && resetAtMs > now) {
+      at = resetAtMs;
+      basis = "absolute-unix-seconds";
+    } else if (raw && kind === "QUOTA_EXHAUSTED" && (this.ctx.adapter.capabilities.structuredEvents === false || resetAtMs === undefined)) {
+      // Text fallback: provider wall-clock reset time ("resets at 4:30 PM").
+      const parsed = parseResetTime(raw, now, { wallClockAssumesLocal: true });
+      if (parsed.atMs && parsed.atMs > now) {
+        at = parsed.atMs;
+        basis = parsed.basis;
+        this.log.info("parsed provider reset time", { sessionId: res.id, at: formatLocal(at), assumption: parsed.assumption });
+      } else {
+        at = conservativeAt(cfg, res.retryCount, now);
+        basis = "conservative-policy";
+        this.log.warn("no reliable provider reset time; using conservative policy", { sessionId: res.id, why: parsed.assumption });
+      }
+    } else {
+      at = conservativeAt(cfg, res.retryCount, now);
+      basis = "conservative-policy";
+    }
+
+    this.apply({ state: "RATE_LIMITED", reason: why });
+    this.fpAtQuota = fingerprint(res.workspace); // capture while agent is idle
+    const withMargin = basis === "conservative-policy" ? at : at + cfg.resumeSafetyMarginMs;
+    this.apply({
+      state: "WAITING_FOR_RESET", reason: why,
+      resetAtMs: resetAtMs ?? undefined, resetBasis: basis,
+      nextWakeAtMs: withMargin, wakeReason: why,
+      usageWindow: res.usageWindow + 1,   // each legitimate quota wait consumes a window
+    });
+    this.ctx.store.appendEvent({ sessionId: res.id, kind: "INFO", confidence: 1, source: "inference", summary: `waiting until ${new Date(withMargin).toISOString()} (${why})` });
+    this.ctx.notifier.notify(basis === "conservative-policy" ? "resume-scheduled" : "quota-exhausted",
+      `next attempt at ${formatLocal(withMargin)} (in ${formatDuration(withMargin - now)})`);
+    this.ctx.scheduler.schedule(res.id, withMargin, "quota-reset", () => { void this.wakeCheck("quota-reset"); });
+  }
+
+  private async wakeCheck(reason: string): Promise<void> {
+    const { store, clock, scheduler, config, notifier, coordinator } = this.ctx;
+    const res = this.res;
+    if (isTerminal(res.state) || res.state !== "WAITING_FOR_RESET") return;
+    void reason;
+
+    this.apply({ state: "CHECKING_AVAILABILITY", reason: "wake fired" });
+
+    // 1. budget guard (spec §13)
+    if (res.budgetExpiresAtMs && clock.nowMs() > res.budgetExpiresAtMs) {
+      this.apply({ state: "PAUSED", reason: "unattended budget exhausted" });
+      scheduler.cancel(res.id);
+      return;
+    }
+    // 2. retry budgets
+    if (res.retryCount >= config.retry.maxRetriesPerInterruption || res.usageWindow >= config.retry.maxUsageWindows) {
+      this.humanize({ kind: "UNKNOWN_ERROR", confidence: 1, source: "inference", summary: "retry budget exhausted; manual resumption required", rulesetVersion: 0 });
+      notifier.notify("recovery-failed", `session ${res.id.slice(0, 8)} needs manual resume`);
+      return;
+    }
+    // 3. workspace continuity
+    if (this.fpAtQuota) {
+      const after = fingerprint(res.workspace);
+      if (fingerprintDiffers(this.fpAtQuota, after)) {
+        this.humanize({ kind: "UNKNOWN_ERROR", confidence: 1, source: "inference", summary: "workspace changed externally while waiting; continuity not guaranteed", rulesetVersion: 0 });
+        notifier.notify("recovery-failed", "workspace changed while waiting — manual review required");
+        return;
+      }
+    }
+    // 4. mode gates
+    if (config.dryRun) {
+      store.audit("dry-run-resume", `session=${res.id}`);
+      this.log.info("[dry-run] resume would happen now", { sessionId: res.id });
+      this.apply({ state: "PAUSED", reason: "dry-run: resume plan verified, no delivery made" });
+      return;
+    }
+    if (config.manualOnly || !config.autoResume) {
+      this.humanize({ kind: "UNKNOWN_ERROR", confidence: 1, source: "inference",
+        summary: config.manualOnly ? "manual-only mode" : "auto-resume not enabled (run `limitless resume <id>` or enable autoResume)", rulesetVersion: 0 });
+      return;
+    }
+    // 5. duplicate-delivery safety
+    const decision = coordinator.decide(res);
+    if (decision.action === "wait-for-user") {
+      this.humanize({ kind: "UNKNOWN_ERROR", confidence: 1, source: "inference", summary: decision.reason, rulesetVersion: 0 });
+      notifier.notify("recovery-failed", reasonShort(decision.reason));
+      return;
+    }
+
+    // 6. deliver
+    this.apply({ state: "RESUMING", reason: "availability verified; delivering continuation" });
+    await this.deliverResume();
+  }
+
+  private async deliverResume(): Promise<void> {
+    const { adapter, store, coordinator, config, clock } = this.ctx;
+    const res = this.res;
+    const cont = adapter.continuationPrompt();
+
+    // Gemini resolves our injected UUID to a --list-sessions index at wake time.
+    const resumeSpec = adapter.id === "gemini"
+      ? geminiResumeSpec(adapter, res, config)
+      : adapter.resumeExec({
+      sessionRef: res.sessionRef ?? "",
+      continuation: cont,
+      workspace: res.workspace,
+      binOverride: config.providers[res.provider]?.bin,
+      attempt: res.retryCount + 1,
+      mode: "non-interactive",
+    });
+
+    const op = coordinator.commit(res, resumeSpec.argv, "exec-resume");
+    store.updateSession(res.id, { state: "RESUMING", retryCount: res.retryCount + 1, lastError: undefined });
+    this.log.info("resuming session", { sessionId: res.id, op: op.id, argv: resumeSpec.argv.join(" ") });
+    await this.spawn({ argv: resumeSpec.argv, cwd: resumeSpec.cwd, usePty: resumeSpec.usePty, streamFormat: resumeSpec.streamFormat }, "non-interactive");
+    // Delivered only when the child is actually running.
+    if (this.activeChildPid) {
+      coordinator.markDelivered(op);
+      this.ctx.notifier.notify("resume-scheduled".length === 0 ? "resume-scheduled" : "resume-successful", `continuation delivered via ${resumeSpec.argv[0]} (awaiting confirmation)`);
+      store.updateSession(res.id, { unattendedStartedAtMs: res.unattendedStartedAtMs ?? undefined });
+    } else {
+      coordinator.markSupersededOrAbandoned(op, "abandoned");
+      this.humanize({ kind: "UNKNOWN_ERROR", confidence: 1, source: "inference", summary: "resume process failed to start", rulesetVersion: 0 });
+    }
+    void clock;
+  }
+
+  /* ================= exits and terminals ================= */
+
+  private async onAgentExit(info: { code: number | null; signal: string | null }, mode: string): Promise<void> {
+    const res = this.res;
+    this.ctx.store.audit("agent-exit", `session=${res.id} code=${info.code} signal=${info.signal}`);
+    this.activeChildPid = undefined;
+    if (isTerminal(res.state) || res.state === "WAITING_FOR_RESET" || res.state === "PAUSED" || res.state === "WAITING_FOR_USER") return;
+
+    if (info.code === 0) {
+      // Graceful exit: complete unless we were mid-RESUMING with no confirmation.
+      if (res.state === "RESUMING") {
+        // Ambiguous delivery (spec §16-Test11): no output observed; do NOT resend.
+        this.humanize({
+          kind: "UNKNOWN_ERROR", confidence: 1, source: "inference",
+          summary: "resumed process exited without observable output; continuation delivery is unconfirmed — never re-sending automatically",
+          rulesetVersion: 0,
+        });
+        this.ctx.notifier.notify("recovery-failed", "resume delivery unconfirmed; your confirmation required");
+        return;
+      }
+      if (this.res.lastKind === "QUOTA_EXHAUSTED") {
+        // Agent died right after reporting the limit: retain session, rely on scheduled resume (Test 5).
+        this.log.info("agent terminated after quota report; session state preserved for scheduled resume");
+        return;
+      }
+      this.markTerminalState("COMPLETED", `agent exited cleanly${mode === "interactive" ? " (interactive)" : ""}`);
+      this.ctx.notifier.notify("session-completed", `${this.res.provider} session ${this.res.id.slice(0, 8)}`);
+    } else if (info.code === 130 || info.code === 143 || info.signal) {
+      // Ctrl+C / SIGTERM: intentional termination (spec §4), not a crash.
+      this.log.info("agent terminated intentionally", { code: info.code, signal: info.signal });
+      this.markTerminalState("CANCELLED", `terminated by signal ${info.signal ?? info.code}`);
+    } else {
+      this.humanize({ kind: "UNKNOWN_ERROR", confidence: 1, source: "inference", summary: `agent crashed (exit ${info.code}, ${info.signal ?? "no signal"})`, rulesetVersion: 0 });
+    }
+  }
+
+  private humanize(ev: ClassifiedEvent): void {
+    const res = this.res;
+    this.apply({ state: "WAITING_FOR_USER", reason: ev.summary, lastError: ev.summary });
+    this.log.warn("waiting for user", { sessionId: res.id, reason: ev.summary });
+  }
+
+  private fail(reason: string): void {
+    this.apply({ state: "FAILED", reason });
+  }
+
+  private markTerminalState(state: "COMPLETED" | "FAILED" | "CANCELLED", reason: string): void {
+    this.apply({ state, reason });
+    this.ctx.scheduler.cancel(this.session.id);
+    this.ctx.store.releaseSession(this.session.id);
+  }
+
+  /* ================= FSM plumbing ================= */
+
+  private apply(intent: {
+    state?: import("../core/types.ts").SessionState;
+    reason?: string;
+    lastError?: string;
+    resetAtMs?: number;
+    resetBasis?: SessionRecord["resetBasis"];
+    nextWakeAtMs?: number;
+    wakeReason?: string;
+    usageWindow?: number;
+  }): void {
+    const store = this.ctx.store;
+    const res = this.res;
+    if (intent.state) {
+      const from = res.state as import("../core/types.ts").SessionState;
+      // Explicit, conservative transition table. Terminal states never change.
+      const allowed: Record<string, string[]> = {
+        INITIALIZING: ["RUNNING", "WAITING_FOR_RESET", "FAILED", "CANCELLED", "WAITING_FOR_USER"],
+        RUNNING: ["RATE_LIMITED", "COMPLETED", "WAITING_FOR_USER", "PAUSED", "FAILED", "CANCELLED", "INITIALIZING"],
+        RATE_LIMITED: ["WAITING_FOR_RESET", "WAITING_FOR_USER", "PAUSED", "FAILED", "CANCELLED", "COMPLETED"],
+        WAITING_FOR_RESET: ["CHECKING_AVAILABILITY", "PAUSED", "CANCELLED", "FAILED", "WAITING_FOR_USER", "COMPLETED"],
+        CHECKING_AVAILABILITY: ["RESUMING", "WAITING_FOR_USER", "PAUSED", "FAILED", "CANCELLED", "WAITING_FOR_RESET"],
+        RESUMING: ["RUNNING", "WAITING_FOR_USER", "RATE_LIMITED", "PAUSED", "FAILED", "CANCELLED", "COMPLETED", "WAITING_FOR_RESET"],
+        PAUSED: ["WAITING_FOR_RESET", "CANCELLED", "FAILED", "WAITING_FOR_USER", "COMPLETED"],
+        WAITING_FOR_USER: ["RUNNING", "WAITING_FOR_RESET", "CANCELLED", "FAILED", "COMPLETED"],
+        COMPLETED: [], FAILED: [], CANCELLED: [],
+      };
+      if (!(allowed[from] ?? []).includes(intent.state)) {
+        this.log.warn("rejected state transition", { sessionId: res.id, from, to: intent.state, reason: intent.reason });
+        return;
+      }
+      store.updateSession(res.id, {
+        state: intent.state,
+        stateReason: intent.reason,
+        lastError: intent.lastError ?? res.lastError,
+        resetAtMs: intent.resetAtMs ?? res.resetAtMs,
+        resetBasis: intent.resetBasis ?? res.resetBasis,
+        nextWakeAtMs: intent.nextWakeAtMs ?? res.nextWakeAtMs,
+        wakeReason: intent.wakeReason !== undefined ? intent.wakeReason : res.wakeReason,
+        usageWindow: intent.usageWindow ?? res.usageWindow,
+      });
+      store.audit("state", `session=${res.id} ${from} -> ${intent.state}: ${intent.reason ?? ""}`);
+      this.log.info("state", { sessionId: res.id, from, to: intent.state, reason: intent.reason });
+      return;
+    }
+    // Field-only patch
+    store.updateSession(res.id, {
+      resetAtMs: intent.resetAtMs ?? res.resetAtMs,
+      resetBasis: intent.resetBasis ?? res.resetBasis,
+      nextWakeAtMs: intent.nextWakeAtMs ?? res.nextWakeAtMs,
+      wakeReason: intent.wakeReason !== undefined ? intent.wakeReason : res.wakeReason,
+    });
+  }
+}
+
+/* ---------- helpers ---------- */
+
+function conservativeAt(cfg: AppConfig, retryCount: number, now: number): number {
+  const base = cfg.retry.noResetTimeDelayMs;
+  const backoff = Math.min(base * Math.pow(cfg.retry.backoffMultiplier, Math.min(retryCount, 4)), cfg.retry.maxBackoffMs);
+  return now + backoff;
+}
+
+function fingerprintDiffers(a: WorkspaceFingerprint, b: WorkspaceFingerprint): boolean {
+  return a.gitDirtyHash !== b.gitDirtyHash || a.gitHead !== b.gitHead || a.entryCount !== b.entryCount;
+}
+
+function reasonShort(s: string): string { return s.length > 100 ? s.slice(0, 99) + "…" : s; }
+
+/** Build a gemini resume spec, resolving our injected session UUID to a list index. */
+function geminiResumeSpec(
+  adapter: ProviderAdapter,
+  res: SessionRecord,
+  config: AppConfig
+): { argv: string[]; cwd: string; usePty: boolean; streamFormat: "jsonl" | "text" } {
+  const cont = adapter.continuationPrompt();
+  const g = adapter as ProviderAdapter & { resolveResumeIndex?(ws: string, uuid: string): string | undefined };
+  const idx = g.resolveResumeIndex?.(res.workspace, res.sessionRef ?? "") ?? "latest";
+  const spec = (adapter as ProviderAdapter & { resumeExec(o: { sessionRef: string; continuation: string; workspace: string; attempt?: number; mode?: string; index?: string; binOverride?: string }): { argv: string[]; cwd: string; usePty: boolean; streamFormat: "jsonl" | "text" } }).resumeExec({
+    sessionRef: res.sessionRef ?? "",
+    continuation: cont,
+    workspace: res.workspace,
+    attempt: res.retryCount + 1,
+    mode: "non-interactive",
+    index: idx,
+    binOverride: config.providers[res.provider]?.bin,
+  });
+  return { argv: spec.argv, cwd: spec.cwd, usePty: spec.usePty, streamFormat: spec.streamFormat };
+}

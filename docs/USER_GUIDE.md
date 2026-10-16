@@ -1,0 +1,78 @@
+# User Guide
+
+## Scenario 1: Codex hits its limit mid-task
+
+```bash
+cd path/to/project
+limitless run --provider codex --prompt "build the invoice module"
+```
+
+Work normally in the TUI. When Codex prints *"You've hit your usage limit… limit resets at 4:30 PM"*:
+
+1. LIMITLESS RESUME records the classification (`QUOTA_EXHAUSTED`, confidence ~0.95), the reset time.
+2. The console prints `next attempt at 04:32PM local (in 2h 3m)` (your `resumeSafetyMarginMs` added).
+3. Under supervision, kill the terminal, reboot Windows, or walk away — nothing is sent while waiting; zero quota is consumed.
+4. At the wake time the supervisor verifies the workspace, resumes via `codex exec resume <original-session-id>` and lets Codex continue the *same* conversation.
+5. If the task completes — session marked `COMPLETED`, and the supervisor disengages. No stray "continue" is ever sent to an already-finished agent.
+
+## Scenario 2: The CLI dies when the quota hits
+
+The supervisor keeps the persisted session state. After the wait it still resumes by session id — the provider's CLI (not a live process) rebuilds the conversation.
+
+## Scenario 3: You want control first
+
+Leave `autoResume: false` (default). Sessions that hit a limit simply settle into `WAITING_FOR_USER`:
+
+```bash
+limitless resume <session-id>     # resume supervision manually
+limitless cancel <session-id>     # abandon
+```
+
+## Scenario 4: Overnight autonomous continuation
+
+```bash
+limitless run --provider claude --detach --budget-ms 28800000 --prompt "migrate the ORM layer"
+```
+
+`--budget-ms` caps unattended operation (8h here). You stay notified; the budget expiring pauses the session instead of churning retries.
+
+## Scenario 5: Mixed providers in parallel
+
+Each session carries its own adapter, wake timer, retry budget, and ledger. Combine freely:
+
+```bash
+limitless run --provider codex  --detach --workspace ~/api    --prompt "…" &
+limitless run --provider claude --detach --workspace ~/web    --prompt "…" &
+limitless run --provider gemini --detach --workspace ~/infra  --prompt "…" &
+limitless dashboard
+```
+
+## Notifications
+
+Terminal notices always fire. Native notifications (Windows balloon / macOS notification / Linux `notify-send`) can be enabled via `notifications.native: true`.
+
+## Understanding the dashboard
+
+```
+LIMITLESS RESUME — supervision dashboard
+| # | Agent | Session | Status | Next action | Retries |
+|---|-------|---------|--------|--------------|---------|
+| 1 | OpenAI Codex CLI | a1b2c3d4 | WAITING_FOR_RESET | resume at 04:32PM (in 1h 58m) | 1 |
+```
+
+Keys: `1..9` select session · `p` pause · `r` resume · `c` cancel · `l` logs · `d` diagnostics · `q` quit.
+
+## Safety opt-ins summary
+
+| Control | Effect |
+|---|---|
+| `autoResume` | Required for unattended resumption |
+| `--budget-ms` / `maxUnattendedMs` | Kill switch on unattended operation |
+| `manualOnly` | Stop automatic resumption entirely |
+| `dryRun` | Verify recovery plan without delivering anything |
+| `resume.allowPtyInjection` | Off by default; last-resort keystroke path |
+| Notifications | Terminal + optional native |
+
+## Uninstalling
+
+Delete the project. Session state is local (`~/.limitless-resume/state.db`); remove the directory to forget everything.

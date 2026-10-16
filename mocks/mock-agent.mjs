@@ -1,0 +1,199 @@
+#!/usr/bin/env node
+/**
+ * Mock coding-agent CLI for tests (spec §16). Speaks the *shape* of the real
+ * provider CLIs:
+ *
+ *   codex : codex exec [--json] [--skip-git-repo-check] [resume <id>] <prompt>
+ *           codex exec resume <id> <prompt> --json
+ *   claude: claude -p --output-format=stream-json --verbose [--resume <id>] <prompt>
+ *   gemini: gemini -r <idx|latest> -p <prompt> --skip-trust
+ *
+ * Behavior is driven by an env var LIMITLESS_MOCK_SCENARIO:
+ *   completion | quota-with-reset | quota-persistent | quota-no-reset
+ *   auth-fail | approval-pending | crash-after-limit | lossy-continue
+ *   version-drift
+ * Session identity is durably kept in <workspace>/.limitless-mock-sessions/<provider>.json
+ */
+
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+
+const scenario = process.env.LIMITLESS_MOCK_SCENARIO ?? "completion";
+const provider = process.env.LIMITLESS_MOCK_PROVIDER ?? "codex";
+const workspace = process.env.LIMITLESS_MOCK_WORKSPACE ?? process.cwd();
+const resetSeconds = Number(process.env.LIMITLESS_MOCK_RESET_SECONDS ?? 2);
+
+const argv = process.argv.slice(2);
+const args = parse(argv);
+
+// ---- CLI surface parsing (mirrors the real providers) ----
+function parse(list) {
+  const a = { mode: "fresh", json: false, prompt: "", resumeRef: null, provider: providerShim(list[0] ?? provider) };
+  let rest = list[0] === "exec" ? list.slice(1) : /[\\/](claude|gemini|codex)/.test(list[0] ?? "") ? list.slice(1) : list;
+  const out = [];
+  for (let i = 0; i < rest.length; i++) {
+    const t = rest[i];
+    if (t === "resume" && a.provider === "codex") { a.resumeRef = "LAST"; continue; }
+    if (t === "resume") { a.resumeRef = a.resumeRef === "LAST" ? (rest[i + 1] ?? "LAST") : "LAST"; continue; }
+    if (t === "--resume") { a.resumeRef = rest[i + 1] ?? "LAST"; i++; continue; }
+    if (t === "-r") { a.resumeRef = rest[i + 1] ?? "LAST"; i++; continue; }
+    if (t === "--json") { a.json = true; continue; }
+    if (t === "-p" || t === "-rp") { continue; }
+    if (t.startsWith("-") || t === "exec") { continue; }
+    out.push(t);
+  }
+  a.prompt = out.filter(p => p !== "__positional__").join(" ");
+  // codex exec resume <id> <prompt> : the id sits between resume and prompt
+  if (a.provider === "codex" && (argv.includes("resume") || argv[0] === "exec" && argv[1] === "resume")) {
+    const idx = argv.indexOf("resume");
+    const maybeId = argv[idx + 1];
+    if (maybeId && !maybeId.startsWith("-")) a.resumeRef = maybeId;
+  }
+  if (a.resumeRef === "LAST" && storedRef()) a.resumeRef = storedRef().ref ?? "LAST";
+  return a;
+}
+
+function providerShim(arg) {
+  // argv[0] is the mock entrypoint; the provider is fixed by env
+  return provider;
+}
+
+// ---- session persistence ----
+const dir = join(workspace, ".limitless-mock-sessions");
+function storedRef() {
+  try { return JSON.parse(readFileSync(join(dir, `${a_id()}.json`), "utf8")); } catch { return undefined; }
+}
+let idFile; function a_id() { return provider; }
+function ensureDir() { mkdirSync(dir, { recursive: true }); }
+function saveSession() {
+  ensureDir();
+  const known = jread(join(dir, `${a_id()}.json`)) ?? { id: `sess_${randomUUID().slice(0, 8)}`, turns: 0, windows: 0 };
+  known.ref = known.ref ?? known.id;
+  known.turns++;
+  writeFileSync(join(dir, `${a_id()}.json`), JSON.stringify(known, null, 2));
+  return known;
+}
+function jread(p) { try { return JSON.parse(readFileSync(p, "utf8")); } catch { return undefined; } }
+
+// ---- output shapes ----
+function codexStarted(ref) { return JSON.stringify({ type: "thread.started", thread_id: ref }); }
+function codexCompleted() { return JSON.stringify({ type: "turn.completed", usage: { tokens: 100 } }); }
+function codexActivity(text) { return JSON.stringify({ type: "item.completed", item: { type: "agent_message", text } }); }
+function codexQuota() {
+  return JSON.stringify({ type: "turn.failed", error: { message: "You've hit your usage limit. Usage will reset at " + hhmmFromSeconds(resetSeconds) + ".", usage_limit_reached: true, resets_at: Math.floor((Date.now() + resetSeconds * 1000) / 1000) } });
+}
+function codexAuth() { return JSON.stringify({ type: "error", message: "Not logged in. Please log in with `codex login`." }); }
+function codexApproval() { return JSON.stringify({ type: "item.completed", item: { type: "approval_request", question: "Do you want to proceed? [y/n]" } }); }
+
+function claudeInit(ref) { return JSON.stringify({ type: "system", subtype: "init", session_id: ref, tools: [] }); }
+function claudeResult(ok, text) { return JSON.stringify({ type: "result", subtype: ok ? "success" : "error_during_execution", is_error: !ok, result: text, session_id: sessRef() ?? "" }); }
+function claudeQuotaText() { return `Claude usage limit reached. Your limit will reset at ${hhmmFromSeconds(resetSeconds)}.`; }
+
+function geminiHeader() { return "Gemini CLI — mocked"; }
+
+let REF;
+function sessRef() { if (!REF) { const s = storedRef(); REF = s?.ref; } return REF; }
+
+function hhmmFromSeconds(sec) {
+  const d = new Date(Date.now() + sec * 1000);
+  const h = d.getHours(); const ap = h >= 12 ? "PM" : "AM";
+  return `${h % 12 === 0 ? 12 : h % 12}:${String(d.getMinutes()).padStart(2, "0")}${ap}`;
+}
+
+// ---- main behavior ----
+const known = storedRef();
+const resuming = Boolean(args.resumeRef);
+
+ensureDir();
+switch (scenario) {
+  case "completion": {
+    const s = saveSession();
+    REF = s.ref;
+    out(provider === "codex" ? [codexStarted(s.ref), codexActivity("working"), codexCompleted()] :
+        provider === "claude" ? [claudeInit(s.ref), claudeResult(true, "all tasks finished")] :
+        [geminiHeader(), "Task completed successfully."]);
+    process.exitCode = 0; break;
+  }
+  case "quota-with-reset": {
+    const s = saveSession();
+    REF = s.ref;
+    if (resuming) {
+      // Continuation was accepted: emit activity then a normal completion.
+      out(provider === "codex" ? [codexStarted(s.ref), codexActivity("resumed work"), codexCompleted()] :
+          provider === "claude" ? [claudeInit(s.ref), claudeResult(true, "resumed and finished all tasks")] :
+          [geminiHeader(), "Resumed and task completed successfully."]);
+      process.exitCode = 0; break;
+    }
+    const line = provider === "codex" ? [codexStarted(s.ref), codexQuota()] :
+      provider === "claude" ? [claudeInit(s.ref), JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true, result: claudeQuotaText() })] :
+      ["429 RESOURCE_EXHAUSTED: quota exceeded for quota metric. Try again later."];
+    out(line);
+    process.exitCode = 1; break;
+  }
+  case "quota-persistent": {
+    // Always emits a limit that pushes the next reset further out.
+    const s = saveSession();
+    REF = s.ref;
+    const line = provider === "codex" ? [codexStarted(s.ref), codexQuota()] :
+      provider === "claude" ? [claudeInit(s.ref), claudeResult(false, claudeQuotaText())] :
+      ["429 RESOURCE_EXHAUSTED: quota exceeded."];
+    out(line);
+    process.exitCode = 1; break;
+  }
+  case "quota-no-reset": {
+    const s = saveSession(); REF = s.ref;
+    out(provider === "codex" ? [codexStarted(s.ref), JSON.stringify({ type: "error", message: "Rate limit exceeded. Too many requests." })] :
+        provider === "claude" ? [claudeInit(s.ref), claudeResult(false, "Too many requests; rate limit exceeded.")] :
+        ["Rate limit exceeded."]);
+    process.exitCode = 1; break;
+  }
+  case "auth-fail": {
+    const s = saveSession(); REF = s.ref;
+    out(provider === "codex" ? [codexStarted(s.ref), codexAuth()] :
+        provider === "claude" ? [claudeInit(s.ref), claudeResult(false, "Invalid API key. Please run claude /login")] :
+        ["Please sign in. Authentication required."]);
+    process.exitCode = 1; break;
+  }
+  case "approval-pending": {
+    const s = saveSession(); REF = s.ref;
+    out(provider === "codex" ? [codexStarted(s.ref), codexApproval()] :
+        provider === "claude" ? [claudeInit(s.ref), "Do you want to proceed? [y/n]"] :
+        ["Do you want to approve the command?"]);
+    // Reproduce only when resumed; stays waiting otherwise.
+    process.exitCode = (resuming ? 0 : 124); break;
+  }
+  case "crash-after-limit": {
+    const s = saveSession(); REF = s.ref;
+    out(provider === "codex" ? [codexStarted(s.ref), codexQuota()] :
+        provider === "claude" ? [claudeInit(s.ref), claudeResult(false, claudeQuotaText())] :
+        ["Usage limit reached."]);
+    process.exitCode = 137; break; // hard-kill style exit after reporting the limit
+  }
+  case "lossy-continue": {
+    const s = saveSession(); REF = s.ref;
+    if (resuming) {
+      // Simulates the continuation being accepted by the backend while the
+      // local process emits nothing observable: no events, clean exit.
+      process.exitCode = 0; break;
+    }
+    out(provider === "codex" ? [codexStarted(s.ref), codexQuota()] :
+        provider === "claude" ? [claudeInit(s.ref), claudeResult(false, claudeQuotaText())] :
+        ["Usage limit reached."]);
+    process.exitCode = 1; break;
+  }
+  case "version-drift": {
+    console.error("error: unknown option '--then-invalid-flag-of-a-future-version'");
+    process.exitCode = 2; break;
+  }
+  default: {
+    console.error(`mock-agent: unknown scenario ${scenario}`);
+    process.exitCode = 2; break;
+  }
+}
+
+function out(lines) {
+  for (const l of lines) console.log(l);
+}
+
+void dirname; void resolve;

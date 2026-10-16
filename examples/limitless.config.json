@@ -1,0 +1,64 @@
+{
+  "$comment": "LIMITLESS RESUME example config. Copy to ~/.limitless-resume/config.json. All keys optional; defaults shown. Automatic unattended resumption requires explicit opt-in (autoResume: true or the --auto-resume flag).",
+  "schema": 1,
+  "autoResume": false,
+  "manualOnly": false,
+  "dryRun": false,
+
+  "resumeSafetyMarginMs": 120000,
+
+  "retry": {
+    "maxRetriesPerInterruption": 3,
+    "maxUsageWindows": 5,
+    "noResetTimeDelayMs": 1800000,
+    "backoffMultiplier": 2,
+    "maxBackoffMs": 28800000
+  },
+
+  "maxUnattendedMs": 86400000,
+
+  "background": {
+    "enabled": false,
+    "logDir": "~/.limitless-resume/logs",
+    "loginAutostart": false
+  },
+
+  "notifications": {
+    "terminal": true,
+    "native": false
+  },
+
+  "logging": {
+    "level": "info",
+    "fileDir": "~/.limitless-resume/logs"
+  },
+
+  "concurrency": {
+    "maxActiveSessions": 5
+  },
+
+  "resume": {
+    "allowPtyInjection": false,
+    "requireVerifiedAvailability": true
+  },
+
+  "providers": {
+    "codex": {
+      "enabled": true,
+      "bin": "codex",
+      "adapterArgs": []
+    },
+    "claude": {
+      "enabled": true,
+      "bin": "claude",
+      "adapterArgs": []
+    },
+    "gemini": {
+      "enabled": true,
+      "bin": "gemini",
+      "adapterArgs": []
+    }
+  },
+
+  "stateFile": "~/.limitless-resume/state.db"
+}

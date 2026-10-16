@@ -1,0 +1,84 @@
+import type { EventKind } from "../core/types.ts";
+
+/**
+ * Versioned textual detection rules (spec §5). Structured provider events always
+ * take precedence over these. Each rule carries a confidence; rules below
+ * AUTO_RESUME_THRESHOLD never trigger automatic resumption.
+ */
+
+export const RULESET_VERSION = 3;
+
+/** Below this confidence the supervisor records the event but requires human validation. */
+export const AUTO_RESUME_THRESHOLD = 0.75;
+
+export interface TextRule {
+  kind: EventKind;
+  pattern: RegExp;
+  confidence: number;
+  /** Provider prints reset times in the supervisor/user local timezone. */
+  wallClockLocal?: boolean;
+  /** Must NOT also match elsewhere (guard against e.g. docs quotes). */
+  negative?: RegExp;
+  description?: string;
+}
+
+export type ProviderId = "codex" | "claude" | "gemini";
+
+const COMPLETION_RULES: TextRule[] = [
+  { kind: "COMPLETED", pattern: /\b(?:task\s+)?(?:is\s+)?comp(?:leted|ete|lètes)\d?\b/i, confidence: 0.7 },
+  { kind: "COMPLETED", pattern: /\bcompleted successfully\b/i, confidence: 0.9 },
+  { kind: "COMPLETED", pattern: /all (?:tasks|work) (?:are )?finished/i, confidence: 0.8 },
+  { kind: "COMPLETED", pattern: /\btask (?:is )?(?:done|finished|complete[d]?)\b/i, confidence: 0.8 },
+];
+
+const SHARED_LIMIT_RULES: TextRule[] = [
+  // A — subscription quota exhausted
+  { kind: "QUOTA_EXHAUSTED", pattern: /usage limit (?:has been )?reached/i, confidence: 0.9, wallClockLocal: true },
+  { kind: "QUOTA_EXHAUSTED", pattern: /you(?:'ve| have)? (?:hit|used up|exhausted) your (?:usage|subscription|weekly|daily) (?:limit|quota)/i, confidence: 0.9, wallClockLocal: true },
+  { kind: "QUOTA_EXHAUSTED", pattern: /subscription (?:limit|quota) (?:reached|exceeded)/i, confidence: 0.85, wallClockLocal: true },
+  { kind: "QUOTA_EXHAUSTED", pattern: /quota (?:exhausted|reached|exceeded)/i, confidence: 0.85, wallClockLocal: true },
+  { kind: "QUOTA_EXHAUSTED", pattern: /limit will reset at/i, confidence: 0.9, wallClockLocal: true },
+  { kind: "QUOTA_EXHAUSTED", pattern: /resets? (?:at|in)\b/i, confidence: 0.85, wallClockLocal: true },
+  { kind: "QUOTA_EXHAUSTED", pattern: /try again (?:at|after|in)\b/i, confidence: 0.8, wallClockLocal: true },
+  { kind: "QUOTA_EXHAUSTED", pattern: /upstream request failed.{0,120}429/i, confidence: 0.75, wallClockLocal: true },
+  { kind: "QUOTA_EXHAUSTED", pattern: /\bhttp status 429\b/i, confidence: 0.75, wallClockLocal: true },
+  // B — transient rate limit
+  { kind: "RATE_LIMIT_TRANSIENT", pattern: /rate limit exceeded/i, confidence: 0.8 },
+  { kind: "RATE_LIMIT_TRANSIENT", pattern: /too many requests/i, confidence: 0.8 },
+  { kind: "RATE_LIMIT_TRANSIENT", pattern: /resource.{0,4}exhausted/i, confidence: 0.8 },
+  { kind: "RATE_LIMIT_TRANSIENT", pattern: /backoff|backing off/i, confidence: 0.6 },
+  // C — network
+  { kind: "NETWORK", pattern: /\bECONNRESET\b|\bENOTFOUND\b|\bECONNREFUSED\b|network error|connection (?:reset|refused|timed out)/i, confidence: 0.8 },
+  { kind: "NETWORK", pattern: /fetch failed|socket hang up|ETIMEDOUT/i, confidence: 0.8 },
+  // D — auth
+  { kind: "AUTH_EXPIRED", pattern: /not logged in|please (?:log ?in|sign ?in)|authentication (?:required|failed|expired)|unauthorized|invalid api key|invalid token|credentials? (?:expired|required)/i, confidence: 0.9 },
+  // E — billing
+  { kind: "BILLING", pattern: /insufficient (?:credits?|funds?|balance)|credit limit|payment (?:method|failed)|billing/i, confidence: 0.85 },
+  // F — context window
+  { kind: "CONTEXT_EXHAUSTED", pattern: /context (?:window|length) (?:exceeded|full|limit|reached)|maximum context length/i, confidence: 0.9 },
+  // I — catch-all unknown error marker (low confidence alone)
+  { kind: "UNKNOWN_ERROR", pattern: /^\s*error\b:?/im, confidence: 0.4 },
+];
+
+export function rulesFor(provider: ProviderId): TextRule[] {
+  const providerSpecific: TextRule[] =
+    provider === "codex" ? [
+      { kind: "QUOTA_EXHAUSTED", pattern: /you've hit your usage limit/i, confidence: 0.95, wallClockLocal: true },
+      { kind: "QUOTA_EXHAUSTED", pattern: /usage limit reached/i, confidence: 0.95, wallClockLocal: true },
+      { kind: "QUOTA_EXHAUSTED", pattern: /limit reached ∙/i, confidence: 0.9, wallClockLocal: true },
+      { kind: "QUOTA_EXHAUSTED", pattern: /up interrupted/i, confidence: 0.55 },
+    ] : provider === "claude" ? [
+      { kind: "QUOTA_EXHAUSTED", pattern: /claude usage limit reached/i, confidence: 0.95, wallClockLocal: true },
+      { kind: "QUOTA_EXHAUSTED", pattern: /limit reached ∙/i, confidence: 0.9, wallClockLocal: true },
+      { kind: "QUOTA_EXHAUSTED", pattern: /to continue,? shall/i, confidence: 0.5 },
+      { kind: "APPROVAL_REQUIRED", pattern: /do you want to (?:proceed|allow|make this edit|create|run)|need your (?:permission|approval)|allow\? \[[yn]\]/i, confidence: 0.95 },
+      { kind: "APPROVAL_REQUIRED", pattern: /\[y\/n\]/i, confidence: 0.9 },
+    ] : [
+      // gemini
+      { kind: "QUOTA_EXHAUSTED", pattern: /429\s+RESOURCE_EXHAUSTED/i, confidence: 0.9, wallClockLocal: true },
+      { kind: "QUOTA_EXHAUSTED", pattern: /retr(?:y|ying) after (\d+)s|request failed. retry/i, confidence: 0.7, wallClockLocal: true },
+      { kind: "QUOTA_EXHAUSTED", pattern: /quota exceeded for quota metric/i, confidence: 0.95, wallClockLocal: true },
+      { kind: "APPROVAL_REQUIRED", pattern: /do you (?:want|approve|allow)|approve (?:the|this) (?:action|command)\?/i, confidence: 0.9 },
+    ];
+  return [...providerSpecific, ...COMPLETION_RULES, ...SHARED_LIMIT_RULES];
+}
