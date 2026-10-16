@@ -1,0 +1,136 @@
+import type { ClassifiedEvent, EvidenceSource, EventKind } from "../core/types.ts";
+import { AUTO_RESUME_THRESHOLD, RULESET_VERSION, rulesFor, type ProviderId, type TextRule } from "./rules.ts";
+
+/**
+ * Rate-limit classifier (spec §5): structured provider events (trusted) take
+ * precedence, then HTTP headers, then versioned textual rules. Weak evidence
+ * never triggers automatic resumption.
+ */
+
+export interface StructuredCandidate {
+  /** A structured event mapped into the classifier vocabulary by provider adapters. */
+  kind: EventKind;
+  confidence?: number;         // defaults 0.99 (structured = trusted)
+  resetAtMs?: number;
+  retryAfterMs?: number;
+  summary: string;
+}
+
+// Severity ranking: quota exhaustion ranks above transient limits.
+const KIND_WEIGHT: EventKind[] = [
+  "QUOTA_EXHAUSTED", "AUTH_EXPIRED", "BILLING", "CONTEXT_EXHAUSTED",
+  "APPROVAL_REQUIRED", "NETWORK", "RATE_LIMIT_TRANSIENT", "COMPLETED", "UNKNOWN_ERROR", "INFO",
+];
+
+function srcRank(s: EvidenceSource): number {
+  return s === "structured" ? 0 : s === "headers" ? 1 : s === "text" ? 2 : 3;
+}
+
+function bounded(s: string, n: number): string {
+  return s.length <= n ? s : s.slice(0, n - 1) + "…";
+}
+
+/** Classify a chunk of agent output. Returns the best (most severe) event, or null for noise. */
+export function classify(
+  provider: ProviderId,
+  raw: string,
+  structured?: StructuredCandidate[],
+  headersRetryAfter?: number
+): ClassifiedEvent | null {
+  const candidates: ClassifiedEvent[] = [];
+
+  // 1. Structured provider events — trusted (confidence 0.99)
+  for (const s of structured ?? []) {
+    candidates.push({
+      kind: s.kind,
+      confidence: s.confidence ?? 0.99,
+      source: "structured",
+      resetAtMs: s.resetAtMs,
+      retryAfterMs: s.retryAfterMs,
+      summary: s.summary,
+      rulesetVersion: RULESET_VERSION,
+    });
+  }
+
+  // 2. HTTP header metadata (Retry-After alone = transient limit, not quota exhaustion)
+  if (headersRetryAfter && headersRetryAfter > 0) {
+    const quota = candidates.find(c => c.kind === "QUOTA_EXHAUSTED");
+    candidates.push({
+      kind: quota ? quota.kind : "RATE_LIMIT_TRANSIENT",
+      confidence: 0.95,
+      source: "headers",
+      retryAfterMs: headersRetryAfter * 1000,
+      summary: `Retry-After header: ${headersRetryAfter}s`,
+      rulesetVersion: RULESET_VERSION,
+    });
+  }
+
+  // 3. Textual rules (lowest precedence)
+  for (const rule of rulesFor(provider)) {
+    if (rule.negative?.test(raw)) continue;
+    const m = rule.pattern.exec(raw);
+    if (m) {
+      candidates.push({
+        kind: rule.kind,
+        confidence: rule.confidence,
+        source: "text",
+        summary: `${rule.kind.toLowerCase().replace(/_/g, " ")} (rule: ${bounded(String(rule.pattern), 40)})`,
+        raw: bounded(m[0], 160),
+        rulesetVersion: RULESET_VERSION,
+      });
+    }
+  }
+
+  if (candidates.length === 0) return null;
+
+  candidates.sort((a, b) => {
+    const sa = srcRank(a.source) - srcRank(b.source);
+    if (sa !== 0) return sa;
+    const ka = KIND_WEIGHT.indexOf(a.kind), kb = KIND_WEIGHT.indexOf(b.kind);
+    if (ka !== kb) return ka - kb;
+    return b.confidence - a.confidence;
+  });
+  return candidates[0];
+}
+
+/** Can this event drive an automatic resume decision? */
+export function isAutoResumeGrade(ev: ClassifiedEvent): boolean {
+  if (ev.source === "inference") return false;
+  if (ev.confidence < AUTO_RESUME_THRESHOLD) return false;
+  return ev.kind === "QUOTA_EXHAUSTED" || ev.kind === "RATE_LIMIT_TRANSIENT";
+}
+
+/** Should this event park the session and require user attention? */
+export function kindRequiresUserAttention(kind: EventKind): boolean {
+  return kind === "AUTH_EXPIRED" || kind === "BILLING" || kind === "APPROVAL_REQUIRED";
+}
+
+/**
+ * TUI-safe classification for interactive redraw streams.
+ * Only strong interruption signals are used — completion is NEVER inferred
+ * from TUI text (the agent may write the words "task completed" itself).
+ * Completion in interactive mode is determined on process exit instead.
+ */
+export function classifyInteractive(provider: ProviderId, line: string): ClassifiedEvent | null {
+  const tuiRules: Array<{ kind: EventKind; re: RegExp; confidence: number }> = [
+    { kind: "QUOTA_EXHAUSTED", re: /you(?:'ve| have)? hit your usage limit/i, confidence: 0.95 },
+    { kind: "QUOTA_EXHAUSTED", re: /usage limit (?:has been )?reached/i, confidence: 0.95 },
+    { kind: "QUOTA_EXHAUSTED", re: /limit reached ∙/i, confidence: 0.9 },
+    { kind: "QUOTA_EXHAUSTED", re: /claude usage limit reached/i, confidence: 0.95 },
+    { kind: "QUOTA_EXHAUSTED", re: /429\s+RESOURCE_EXHAUSTED/i, confidence: 0.95 },
+    { kind: "QUOTA_EXHAUSTED", re: /quota exceeded for quota metric/i, confidence: 0.95 },
+    { kind: "AUTH_EXPIRED", re: /not logged in|please (?:log ?in|sign ?in)|authentication (?:required|failed|expired)|invalid api key|invalid token/i, confidence: 0.9 },
+    { kind: "BILLING", re: /insufficient (?:credits?|funds?|balance)|payment (?:method|failed)|credit limit/i, confidence: 0.9 },
+    { kind: "APPROVAL_REQUIRED", re: /do you want to (?:proceed|allow|make this edit|create|run)|need your (?:permission|approval)|\[y\/n\]/i, confidence: 0.9 },
+    { kind: "CONTEXT_EXHAUSTED", re: /context (?:window|length) (?:exceeded|full|limit)|maximum context length/i, confidence: 0.9 },
+  ];
+  void provider; // TUI rules are provider-agnostic; shared wording settles most vendors
+  for (const r of tuiRules) {
+    if (r.re.test(line)) {
+      return { kind: r.kind, confidence: r.confidence, source: "text", summary: `${r.kind.toLowerCase().replace(/_/g, " ")} (interactive)`, raw: bounded(line, 160), rulesetVersion: RULESET_VERSION };
+    }
+  }
+  return null;
+}
+
+export { AUTO_RESUME_THRESHOLD };

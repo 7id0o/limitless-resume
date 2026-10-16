@@ -1,0 +1,211 @@
+# LIMITLESS RESUME
+
+A local-first background supervisor that **automatically resumes AI coding agents after their usage/rate limits reset** — legitimately, without bypassing provider restrictions, rotating accounts, or touching undocumented private endpoints.
+
+> The purpose is *automatic continuity after legitimate quota availability returns* — not unlimited model access.
+
+```
+limitless run --provider codex     # supervise an interactive Codex session
+limitless run --provider claude    # supervise Claude Code
+limitless run --provider gemini    # supervise Gemini CLI
+```
+
+When the agent reports a usage-limit interruption, LIMITLESS RESUME:
+
+1. Records the exact session identity, workspace and interruption classification (persistently — it survives supervisor restarts).
+2. Extracts the provider's stated reset time (structured event, ISO 8601, `Retry-After`, or provider wall-clock text) or falls back to a conservative bounded policy — it never invents a time.
+3. Waits, consuming **zero provider quota**.
+4. At the eligible time (plus a safety margin), verifies cancellation state, workspace continuity and retry budgets, records a durable resume-op, and resumes **the exact saved conversation** through the provider's documented CLI.
+5. Repeats if quota interrupts again — within configured bounds.
+
+---
+
+## Requirements
+
+- Node.js ≥ 22.13 (uses the built-in `node:sqlite`)
+- Windows 10/11, Linux, or macOS (developed and tested on Windows 11; PTY via Node ConPTY through `node-pty`)
+- One or more provider CLIs (all optional; detected at runtime):
+  - OpenAI Codex CLI (verified against `0.161.0`)
+  - Anthropic Claude Code (verified against `2.1.263`)
+  - Google Gemini CLI (verified against `0.53.1`)
+
+## Installation
+
+```bash
+git clone <this repo> limitless-resume
+cd limitless-resume
+npm install
+npm run build
+node bin/limitless.mjs doctor        # verify environment + provider probing
+```
+
+Optional global install:
+
+```bash
+npm link            # makes `limitless` available on PATH
+limitless doctor
+```
+
+## Configuration
+
+```bash
+limitless config init              # writes ~/.limitless-resume/config.json
+limitless config show
+```
+
+Key defaults (see `examples/limitless.config.json` for a full annotated example):
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `autoResume` | `false` | **Opt-in required** for unattended automatic resumption |
+| `resumeSafetyMarginMs` | `120000` | Extra wait added after the provider's reset time |
+| `retry.maxRetriesPerInterruption` | `3` | Resume attempts per interruption |
+| `retry.maxUsageWindows` | `5` | Quota windows consumed per session |
+| `maxUnattendedMs` | `86400000` | Hard cap on unattended operation per session |
+| `resume.resume.delivery` | `exec-resume` | Non-injective delivery via provider CLI |
+| `resume.allowPtyInjection` | `false` | PTY keystroke injection is a last resort, opt-in |
+| `manualOnly` / `dryRun` | `false` | Safe operation modes |
+
+Automatic resumption requires **explicit opt-in**: either `autoResume: true` in config or the `--auto-resume` flag. Without it, the supervisor waits for you and says so.
+
+## Usage
+
+### Supervise a fresh session (interactive)
+
+```bash
+limitless run --provider codex                       # interactive TUI in current dir
+limitless run --provider claude --workspace C:\dev\api --prompt "fix the login bug"
+limitless run --provider gemini -- my extra --flags  # forwarded to the provider CLI
+```
+
+You interact with the agent normally; the supervisor watches the stream in the background and parks state across interruptions and exits.
+
+### Supervise headless
+
+```bash
+limitless run --provider codex --headless --prompt "build the report module"
+```
+
+### Background / detach
+
+```bash
+limitless run --provider codex --detach --prompt "refactor tests"
+# the supervisor keeps running after your terminal closes (Windows: detached process)
+limitless sessions      # stays observable from anywhere
+limitless status <id>
+```
+
+### Control plane
+
+```bash
+limitless sessions                 # list all sessions
+limitless status [id]              # full status
+limitless pause <id>               # pause supervision (wake timer cancelled)
+limitless resume <id>              # manually resume supervision now
+limitless cancel <id>              # cancel permanently
+limitless logs <id>                # structured event history
+limitless dashboard                # interactive terminal dashboard
+limitless doctor                   # environment + provider diagnostics
+limitless test --mock              # run the mock e2e suite (no quota used)
+```
+
+### Exact examples per provider
+
+```bash
+# Codex — exact-session preservation (never blindly resumes --last when an id exists):
+limitless run --provider codex
+# Resume machinery used internally: codex exec resume <session-id> "<continuation>" --json
+#                                     codex exec --json (fresh non-interactive)
+#                                     codex queue --thread <id> --message <text> (live queueing, when enabled)
+
+# Claude Code:
+limitless run --provider claude
+# Resume machinery used internally: claude -p --resume <session-id> --output-format=stream-json "<continuation>"
+#                                     claude --resume <session-id>   (interactive)
+
+# Gemini CLI (sessions tracked via our injected --session-id UUID):
+limitless run --provider gemini
+# Resume machinery used internally: gemini --list-sessions → index resolution → gemini --resume <idx> -p "<continuation>"
+```
+
+### Retaining the original task
+
+The original task reference (your prompt or its hash) and the workspace path are persisted with the session; every continuation re-anchors to the same workspace directory.
+
+## How the classification works
+
+The supervisor distinguishes (spec §5):
+
+| Category | Behavior |
+|---|---|
+| A — Subscription quota exhausted | Wait for the provider's stated reset (or conservative policy if none given) |
+| B — Transient API rate limit | Honor `Retry-After`, else bounded exponential backoff |
+| C — Network interruption | Note it; the agent usually self-recovers |
+| D — Authentication expired | Pause; **you** must authenticate |
+| E — Billing / credits | Pause; **you** must intervene |
+| F — Context window exhausted | Pause; provider-side context management is not overridden |
+| G — Manual approval required | Pause; the supervisor **never approves** anything |
+| H — Normal completion | Mark COMPLETED; no continuation is sent |
+| I — Unknown | Record and park — never blindly "continue" |
+
+Machine-readable provider events take precedence over text; text confidence below `0.75` never triggers automatic resumption.
+
+## State & safety
+
+- SQLite persistence (`~/.limitless-resume/state.db`) with transactional writes and WAL
+- One active supervisor **owner** per session (pid + hostname + heartbeat + liveness) — a restart cannot double-resume
+- Durable **resume-op ledger**: `committed → sent-unconfirmed → confirmed` — a continuation whose delivery could not be confirmed is **never resent automatically**; the session parks for you instead
+- Workspace fingerprinting (git HEAD/diff status, top-level entries) detects external changes while waiting and pauses recovery when continuity would be unsafe
+
+## What this tool will never do
+
+- Bypass subscription limits or rotate accounts to evade them
+- Touch credentials, subscription/billing settings, or provider auth state
+- Approve tool actions on your behalf
+- Send continuation prompts while quota may not have returned
+- Inject text into unrelated windows or unlock dangerous permission modes
+
+See `docs/SECURITY.md` for the full model.
+
+## Testing
+
+```bash
+npm test                # 70 tests pass; 6 real-CLI checks honestly SKIPPED
+limitless test --mock   # same via the CLI
+LIMITLESS_ALLOW_REAL=1  # not required for anything above
+```
+
+Mock suite covers the full recovery matrix (normal completion, exact reset timestamps, unknown reset times, persistent quota, killed children, supervisor restarts, multi-provider isolation, auth/approval parking, duplicate-delivery uncertainty, external workspace changes, accelerated multi-hour waits, CLI version drift).
+
+## Repository layout
+
+```
+src/
+  core/         types, FSM, injectable clock
+  detect/       versioned rules + classifier
+  providers/    codex / claude / gemini adapters, tier-2 declarations
+  supervisor/   session FSM engine, process/pty handling, multi-session manager
+  resume/       at-most-once resume coordinator
+  scheduler/    single-wake scheduler
+  persist/      SQLite store (node:sqlite)
+  time/         reset-time parser
+  config/       zod-validated config
+  notify/       terminal + native notifications
+  logging/      structured logger
+  dashboard/    terminal dashboard
+  cli/          commander CLI
+mocks/          provider simulators for the test matrix
+tests/
+  unit/         parser, classifier, FSM, store, scheduler, coordinator
+  e2e/          15-scenario mock recovery matrix
+  integration/  real-CLI checks (no auth/billing required)
+docs/           architecture, user guide, security, troubleshooting, limitations
+```
+
+## Known limitations
+
+See `docs/KNOWN_LIMITATIONS.md`. Highlights: Gemini resumption relies on `--resume latest|<index>` (uuid-level resume not documented by 0.53.1); interactive-resume reattach for Codex TUI requires user presence; exact-once delivery of continuations is genuinely unattainable — the supervisor implements confirmed at-most-once plus explicit reconciliation instead.
+
+## License
+
+MIT (project-local code). Provider CLIs remain subject to their vendors' terms; this tool respects them.

@@ -1,0 +1,52 @@
+{
+  "name": "limitless-resume",
+  "version": "0.1.0",
+  "description": "Local-first background supervisor that automatically resumes AI coding agents (Codex, Claude Code, Gemini CLI) after their usage/rate limits reset — legitimately, without bypassing provider restrictions.",
+  "private": false,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/YOUR_USERNAME/limitless-resume.git"
+  },
+  "keywords": [
+    "ai", "agents", "codex", "claude", "gemini", "cli",
+    "rate-limit", "quota", "resume", "supervisor", "automation"
+  ],
+  "bin": {
+    "limitless": "bin/limitless.mjs"
+  },
+  "files": [
+    "bin/",
+    "dist/",
+    "docs/",
+    "examples/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node bin/limitless.mjs",
+    "test": "vitest run",
+    "test:unit": "vitest run tests/unit",
+    "test:e2e": "vitest run tests/e2e",
+    "test:integration": "vitest run tests/integration",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "postinstall": "npm rebuild node-pty --no-save || echo 'node-pty optional; pipe fallback active'"
+  },
+  "dependencies": {
+    "commander": "^14.0.3",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "typescript": "^5.9.0",
+    "vitest": "^3.2.0"
+  },
+  "optionalDependencies": {
+    "node-pty": "^1.0.0"
+  }
+}
