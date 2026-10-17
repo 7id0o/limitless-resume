@@ -12,7 +12,7 @@ import { extractStructured, type StructuredExtraction } from "./structured.ts";
  * Auth/permission settings are never modified by this adapter.
  */
 
-const DEFAULT_CONTINUATION = "Continue the previously assigned unfinished task from the last verified point. Preserve the original requirements and existing progress. Do not repeat completed operations. If a user decision, approval, or missing prerequisite is required, stop and report it.";
+const DEFAULT_CONTINUATION = "Continue the original unfinished task using the existing conversation and current project state. Preserve all previous requirements and decisions. Check what has already been completed before making changes. Do not redo finished work or repeat potentially destructive operations. Continue from the last verified point. Stop if explicit user authorization is required.";
 
 function bin(over?: string): string { return over ?? "claude"; }
 

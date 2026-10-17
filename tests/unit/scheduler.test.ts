@@ -30,14 +30,20 @@ describe("scheduler", () => {
     expect(fired).toEqual([]);
   });
 
-  it("rescheduling replaces the earlier timer (one per session)", async () => {
+  it("timers are keyed by reason: a heartbeat never replaces a pending wake (§1.8)", async () => {
     const clock = new FakeClock();
     const log = new StructuredLogger({ level: "error", quiet: true, timestamps: false });
     const sched = new Scheduler(clock, log);
-    const fired: number[] = [];
-    sched.schedule("s1", clock.nowMs() + 1000, "old", () => fired.push(clock.nowMs()));
-    sched.schedule("s1", clock.nowMs() + 3000, "new", () => fired.push(clock.nowMs()));
+    const fired: string[] = [];
+    sched.schedule("s1", clock.nowMs() + 1000, "quota-reset", () => fired.push("quota-reset"), );
+    sched.schedule("s1", clock.nowMs() + 3000, "heartbeat", () => fired.push("heartbeat"));
     await clock.advance(5000);
-    expect(fired).toEqual([clock.nowMs() - 2000]); // only the later, once
+    expect(fired.sort()).toEqual(["heartbeat", "quota-reset"]); // both fire, independently
+    // Re-scheduling the SAME reason replaces only that reason's timer.
+    const fired2: number[] = [];
+    sched.schedule("s2", clock.nowMs() + 1000, "heartbeat", () => fired2.push(1));
+    sched.schedule("s2", clock.nowMs() + 1000, "heartbeat", () => fired2.push(2));
+    await clock.advance(5000);
+    expect(fired2).toEqual([2]);
   });
 });

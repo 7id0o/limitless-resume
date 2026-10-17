@@ -83,12 +83,17 @@ export class SessionManager {
       spec.adapterArgs = this.config.providers[spec.provider]?.adapterArgs ?? [];
     }
     const probeInfo = await adapter.probe(this.config.providers[spec.provider]?.bin);
+    const headless = !spec.interactive;
     const session = this.store.createSession({
       provider: spec.provider,
       providerVersion: probeInfo.version,
       displayName: adapter.displayName,
       workspace: resolve(spec.workspace),
       taskRef: spec.taskRef ?? spec.prompt?.slice(0, 80),
+      // Full prompt is persisted ONLY for headless runs: restart recovery of a
+      // background task must be able to re-deliver the original assignment
+      // (spec §1.1/§1.3). Interactive sessions keep it in memory only.
+      taskPrompt: headless ? spec.prompt : undefined,
       sessionRef: spec.attachExistingSessionRef,
       logPath: this.logFilePath(spec.provider),
     });
@@ -96,6 +101,7 @@ export class SessionManager {
       this.store.updateSession(session.id, { budgetExpiresAtMs: this.clock.nowMs() + spec.budgetMs });
     }
     const sup = new SessionSupervisor(this.ctxFor(spec.provider, spec.interactive), session);
+    sup.taskPrompt = spec.prompt;
     this.supervisors.set(session.id, sup);
     await sup.start();
     return this.store.getSession(session.id)!;
@@ -162,17 +168,25 @@ export class SessionManager {
 
   /* ---------- background (detach) ---------- */
 
-  /** Spawn a detached supervisor process that survives the calling terminal. */
-  detachRun(spec: RunSpec): { pid: number; logFile: string } {
+  /**
+   * Spawn a detached supervisor process that survives the calling terminal.
+   * EVERY launch option is forwarded verbatim (spec §1.2); auto-resume is NOT
+   * force-enabled — only the user's own configured preference is passed.
+   */
+  detachRun(spec: RunSpec, opts: { configPath?: string; stateFile?: string; bin?: string } = {}): { pid: number; logFile: string } {
     const logFile = this.logFilePath(spec.provider);
     const workspace = resolve(spec.workspace);
-    const args = ["--auto-resume", "run", "--provider", spec.provider, "--workspace", workspace, "--detached-internal", "--budget-ms", String(spec.budgetMs ?? 0)];
-    if (spec.prompt && spec.prompt.trim().length > 0) {
-      args.push("--prompt", spec.prompt);
-    }
+    const args: string[] = [];
+    if (opts.configPath) args.push("--config", opts.configPath);
+    if (opts.stateFile) args.push("--state-file", opts.stateFile);
+    if (this.config.autoResume) args.push("--auto-resume");
+    args.push("run", "--provider", spec.provider, "--workspace", workspace, "--headless", "--detached-internal");
+    if (spec.prompt && spec.prompt.trim().length > 0) args.push("--prompt", spec.prompt);
+    if (spec.budgetMs) args.push("--budget-ms", String(spec.budgetMs));
+    if (spec.adapterArgs && spec.adapterArgs.length > 0) args.push("--", ...spec.adapterArgs);
     void logFile;
     const out = openSync(logFile, "a");
-    const child = nodeSpawn(process.execPath, [process.argv[1] ?? join(process.cwd(), "bin", "limitless.mjs"), ...args], {
+    const child = nodeSpawn(process.execPath, [opts.bin ?? process.argv[1] ?? join(process.cwd(), "bin", "limitless.mjs"), ...args], {
       cwd: workspace,
       detached: true,
       stdio: ["ignore", out, out],
@@ -184,23 +198,39 @@ export class SessionManager {
     return { pid: child.pid!, logFile };
   }
 
-  /* ---------- restart recovery (spec §9/§16-Test6) ---------- */
+  /* ---------- restart recovery (spec §9/§16-Test6, §1.3) ---------- */
 
-  /** Called at CLI startup: claim persisted waiting sessions whose owner is gone. */
-  async recoverOrphans(): Promise<string[]> {
-    const now = this.clock.nowMs();
-    const waiting = this.store.findWaitingNeedingWake(now);
+  /**
+   * Claim every persisted session whose owner is provably gone, and start real
+   * supervision again: persisted reset times and wake timers reload from the
+   * store inside each supervisor (sup.start() recovery branch). Explicitly
+   * PAUSED and WAITING_FOR_USER sessions are never auto-reactivated.
+   */
+  async recoverAndSupervise(): Promise<string[]> {
+    const candidates = this.store.findOrphanable();
     const recovered: string[] = [];
-    for (const s of waiting) {
-      let owned: boolean;
-      try { owned = this.store.claimSession(s.id, { heartbeatMs: 15_000 }); } catch { owned = false; }
-      if (!owned) continue; // still owned by a live supervisor
-      this.store.releaseSession(s.id); // release immediately; supervisor re-claims
+    for (const s of candidates) {
+      if (!this.store.claimSession(s.id, { heartbeatMs: 15_000 })) continue; // provably-live owner elsewhere
+      if (this.supervisors.has(s.id)) continue;
+      const rec = this.store.getSession(s.id);
+      if (!rec) { this.store.releaseSession(s.id); continue; }
+      const sup = new SessionSupervisor(this.ctxFor(rec.provider as ProviderId), rec);
+      sup.taskPrompt = rec.taskPrompt;
+      this.supervisors.set(s.id, sup);
+      this.store.audit("recovery", `reclaimed restart-orphaned session=${s.id} (state=${s.state})`);
+      await sup.start();
       recovered.push(s.id);
-      // schedule wake if not already scheduled; leave next_wake_at_ms persisted so any supervisor can pick it up.
-      this.store.updateSession(s.id, { wakeReason: s.wakeReason ?? "recovered" });
     }
     return recovered;
+  }
+
+  /**
+   * Periodic orphan scan for the daemon: picks up sessions that became
+   * orphanable (crashed supervisors, wakes that passed while the store was
+   * closed) between scans. Returns ids newly claimed by THIS process.
+   */
+  async rescanOrphans(): Promise<string[]> {
+    return this.recoverAndSupervise();
   }
 
   /** List with live supervision overlay. */

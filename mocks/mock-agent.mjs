@@ -182,6 +182,15 @@ switch (scenario) {
         ["Usage limit reached."]);
     process.exitCode = 1; break;
   }
+  case "echo-task": {
+    // Regression fixture (spec Test A): persist the EXACT argv received so the
+    // test can prove the original prompt reached the right agent process.
+    for (const arg of ["--git-repo-check", "--skip-git-repo-check"]) { /* no-op */ }
+    writeFileSync(join(workspace, ".limitless-received-args.json"), JSON.stringify({ argv, provider, resumes: resuming }, null, 2));
+    // Also echo the prompt back on the structured stream for stream-level checks.
+    out([codexStarted(`echo_${Date.now()}`), JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "PROMPT=" + (args.prompt ?? "") } }), codexCompleted()]);
+    process.exitCode = 0; break;
+  }
   case "version-drift": {
     console.error("error: unknown option '--then-invalid-flag-of-a-future-version'");
     process.exitCode = 2; break;

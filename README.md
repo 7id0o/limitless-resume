@@ -89,24 +89,41 @@ limitless run --provider codex --headless --prompt "build the report module"
 ### Background / detach
 
 ```bash
-limitless run --provider codex --detach --prompt "refactor tests"
-# the supervisor keeps running after your terminal closes (Windows: detached process)
+limitless codex --detach --prompt "refactor tests"
+# the supervisor keeps running after your terminal closes (Windows: detached process); auto-resume is NOT force-enabled by detach — it follows your config
 limitless sessions      # stays observable from anywhere
 limitless status <id>
+limitless daemon status # or hand supervision to the always-on daemon: limitless daemon start
+```
+
+### Everyday commands (preferred)
+
+```bash
+limitless setup                    # guided first-time setup (providers, config, autostart)
+limitless codex                    # launch + supervise Codex (same as run --provider codex)
+limitless claude                   # launch + supervise Claude Code
+limitless gemini                   # launch + supervise Gemini CLI
+limitless sessions                 # list all sessions
+limitless status [id]              # full status (reset time, next wake, retries)
+limitless dashboard                # interactive terminal dashboard (viewer — quitting it never stops supervision)
 ```
 
 ### Control plane
 
 ```bash
-limitless sessions                 # list all sessions
-limitless status [id]              # full status
 limitless pause <id>               # pause supervision (wake timer cancelled)
-limitless resume <id>              # manually resume supervision now
+limitless resume <id>              # manually resume supervision now (stays supervised)
+limitless stop <id>                # stop/cancel a session (alias of cancel)
 limitless cancel <id>              # cancel permanently
 limitless logs <id>                # structured event history
-limitless dashboard                # interactive terminal dashboard
 limitless doctor                   # environment + provider diagnostics
-limitless test --mock              # run the mock e2e suite (no quota used)
+limitless test --mock              # run the mock e2e suite (no quota used; dev checkout only)
+
+# Background supervisor lifecycle (survives terminal close; restores persisted sessions):
+limitless daemon start             # start + restore orphaned sessions
+limitless daemon status            # running? which pid
+limitless daemon stop              # stop (all wake times stay persisted)
+limitless daemon restart
 ```
 
 ### Exact examples per provider
@@ -130,7 +147,7 @@ limitless run --provider gemini
 
 ### Retaining the original task
 
-The original task reference (your prompt or its hash) and the workspace path are persisted with the session; every continuation re-anchors to the same workspace directory.
+The original task reference (your prompt or its hash) and the workspace path are persisted with the session; every continuation re-anchors to the same workspace directory. For **headless/detached** runs the full prompt is also persisted locally (SQLite, your machine) so a computer restart can re-deliver the task; interactive sessions keep it in memory only. Continuations are delivered to the **exact session id** captured from the provider's own stream — never "latest"; if identity cannot be verified (Gemini), the supervisor parks and asks you instead of resuming a possibly-wrong conversation.
 
 ## How the classification works
 

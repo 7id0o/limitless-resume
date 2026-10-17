@@ -47,6 +47,17 @@ export function resolveExecutable(name: string): string {
   return name; // let the OS report the failure clearly
 }
 
+/** Windows argv quoting: one argument → one safely-quoted cmd.exe token. */
+function quoteWindowsArg(a: string): string {
+  if (a === "") return '""';
+  if (!/[\s"]/.test(a)) return a;
+  return `"${a.replace(/"/g, '""')}"`;
+}
+
+function quoteWindowsLine(argv: string[]): string {
+  return argv.map(quoteWindowsArg).join(" ");
+}
+
 /**
  * Child process handle. Uses node-pty (ConPTY on Windows) when available and
  * requested; graceful pipe fallback wherever ConPTY is unavailable.
@@ -73,12 +84,27 @@ export class AgentProcessFactory {
   private spawnPipe(spec: LaunchSpec): { proc: AgentProcess; write: (data: string) => void; onData: (cb: (chunk: Buffer | string) => void) => void } {
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(spec.argv[0], spec.argv.slice(1), {
-        cwd: spec.cwd,
-        env: { ...process.env, ...(spec.env ?? {}) } as NodeJS.ProcessEnv,
-        shell: process.platform === "win32",
-        stdio: ["pipe", "pipe", "pipe"],
-      });
+      // Argument fidelity (spec §1.1): NEVER spawn with shell:true — cmd.se
+      // tokenization destroys prompts containing spaces/commas. Resolve the
+      // provider binary and spawn it with a properly quoted command line.
+      const resolved = resolveExecutable(spec.argv[0]);
+      const isWin = process.platform === "win32";
+      const ext = isWin ? resolved.slice(-4).toLowerCase() : "";
+      if (isWin && (ext === ".cmd" || ext === ".bat")) {
+        // Separate array elements: node quotes each token itself — verified
+        // to preserve prompts with spaces/commas through cmd's tokenizer.
+        child = spawn(process.env.ComSpec ?? "cmd.exe", ["/d", "/c", resolved, ...spec.argv.slice(1)], {
+          cwd: spec.cwd,
+          env: { ...process.env, ...(spec.env ?? {}) } as NodeJS.ProcessEnv,
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+      } else {
+        child = spawn(resolved, spec.argv.slice(1), {
+          cwd: spec.cwd,
+          env: { ...process.env, ...(spec.env ?? {}) } as NodeJS.ProcessEnv,
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+      }
     } catch (e) {
       const exited = Promise.resolve({ code: -1, signal: null, ptError: e as Error });
       return { proc: { pid: undefined, exited, kill: () => {} }, write: () => {}, onData: () => {} };
@@ -135,9 +161,10 @@ export class AgentProcessFactory {
     let file: string;
     let args: string[];
     if (isWin && /\.(cmd|bat)$/i.test(exe)) {
-      // ConPTY cannot CreateProcess a .cmd shim directly; wrap it.
+      // ConPTY cannot CreateProcess a .cmd shim directly; wrap it. Quoted
+      // cmdline REQUIRED: unquoted args lose spaces/commas through cmd.
       file = process.env.ComSpec ?? "cmd.exe";
-      args = ["/d", "/s", "/c", exe, ...rest];
+      args = ["/d", "/c", exe, ...rest];
     } else {
       file = exe;
       args = rest;

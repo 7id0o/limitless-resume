@@ -32,6 +32,13 @@ function quotaFromEpoch(resetsAtUnixSec: unknown, source: string): StructuredCan
   return undefined;
 }
 
+/** Find a used-percent field anywhere in rate-limit metadata (schema-tolerant). */
+function rlWindowUsedPercent(rl: Record<string, unknown>): number | undefined {
+  const direct = rl.primary_window_used_percent ?? rl.used_percent ?? rl.percent_used ?? (rl.primary_window as Record<string, unknown> | undefined)?.used_percent;
+  const n = typeof direct === "number" ? direct : Number(direct);
+  return Number.isFinite(n) ? n : undefined;
+}
+
 function retryFromSeconds(v: unknown, source: string): StructuredCandidate | undefined {
   if (typeof v === "number" && v > 0 && v < 60 * 60) {
     return {
@@ -85,20 +92,38 @@ function fromObj(obj: Record<string, unknown>): { kind: EventKind; c?: Structure
     const err = obj.error as Record<string, unknown> | undefined;
     const em = (typeof obj.message === "string" ? obj.message : String(err?.message ?? ""));
     const q = quotaFromEpoch((err as { resets_at?: unknown; resets_in_seconds?: unknown })?.resets_at ?? (obj as Record<string, unknown>).resets_at, "turn.failed");
-    if (/usage|limit|quota|429|rate/i.test(em) || q) {
+    // Spec §1.7: HTTP 429 / transient rate limits are NOT subscription-window
+    // exhaustion. Only explicit usage-limit wording (or a provider reset epoch
+    // attached to a usage-limit message) suspends the session.
+    if (/usage limit|limit reached|you'?ve hit|quota exceeded|usage_limit/i.test(em)) {
       const retry = retryFromSeconds((obj as Record<string, unknown>).resets_in_seconds ?? (err as { resets_in_seconds?: unknown } | undefined)?.resets_in_seconds, "turn.failed");
-      return { kind: "QUOTA_EXHAUSTED", c: q ?? retry ?? { kind: "QUOTA_EXHAUSTED", summary: em.slice(0, 100) || "limit reported in structured error" } };
+      return { kind: "QUOTA_EXHAUSTED", c: q ?? retry ?? { kind: "QUOTA_EXHAUSTED", summary: em.slice(0, 100) || "usage limit reported in structured error" } };
+    }
+    if (/429|too many requests|rate limit|RESOURCE_EXHAUSTED/i.test(em)) {
+      const retry = retryFromSeconds((obj as Record<string, unknown>).resets_in_seconds ?? (err as { resets_in_seconds?: unknown } | undefined)?.resets_in_seconds, "turn.failed 429");
+      if (retry) return { kind: "RATE_LIMIT_TRANSIENT", c: retry };
+      return { kind: "RATE_LIMIT_TRANSIENT", c: { kind: "RATE_LIMIT_TRANSIENT", summary: em.slice(0, 100) || "transient rate limit in structured error" } };
     }
     if (err || em) {
       const auth = /auth|login|api key|widget/i.test(em);
       return { kind: auth ? "AUTH_EXPIRED" : "UNKNOWN_ERROR", c: { kind: auth ? "AUTH_EXPIRED" : "UNKNOWN_ERROR", summary: em.slice(0, 100) || "structured error" } };
     }
   }
-  // rate_limits / token_count events
+  // rate_limits / token_count telemetry (spec §1.7):
+  // This event type carries reset metadata EVEN WHEN usage is still available.
+  // Only treat it as exhaustion when a used/full indicator confirms it; reset
+  // times are still surfaced as INFO so the supervisor knows the window shape.
   const rl = (obj.rate_limits ?? obj.rate_limit) as Record<string, unknown> | undefined;
   if (rl && typeof rl === "object") {
+    const used =rlWindowUsedPercent(rl);
     const reset = quotaFromEpoch(rl.primary_window_reset_at ?? rl.secondary_window_reset_at ?? rl.resets_at_seconds ?? rl.resets_at, "rate_limits");
-    if (reset) return { kind: "QUOTA_EXHAUSTED", c: reset };
+    const fullWindow = rl.is_window_full === true || rl.limited === true || used !== undefined && used >= 100;
+    if (fullWindow && reset) return { kind: "QUOTA_EXHAUSTED", c: reset };
+    if (fullWindow) return { kind: "QUOTA_EXHAUSTED", c: { kind: "QUOTA_EXHAUSTED", summary: `provider window full (used ${used ?? "?"}%)` } };
+    return {
+      kind: "INFO",
+      c: { kind: "INFO", summary: reset ? `rate-limit telemetry (no exhaustion); window resets ${new Date(reset.resetAtMs ?? 0).toISOString()}` : "rate-limit telemetry (no exhaustion)" },
+    };
   }
 
   return { kind: "INFO", c: { kind: "INFO", summary: `structured event ${t || "unknown"}` } };

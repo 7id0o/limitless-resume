@@ -13,7 +13,7 @@ import { classify, classifyInteractive, isAutoResumeGrade, kindRequiresUserAtten
 import type { ClassifiedEvent, EventKind } from "../core/types.ts";
 import { parseResetTime, formatLocal, formatDuration } from "../time/resetTime.ts";
 import type { ProviderId } from "../detect/rules.ts";
-import { drainStreamBuffer } from "./streamBuffer.ts";
+import { drainStreamBuffer, Utf8ChunkDecoder } from "./streamBuffer.ts";
 
 /**
  * Session supervisor engine (spec §7): owns one agent session. Runs the FSM,
@@ -46,6 +46,8 @@ export class SessionSupervisor {
   private fpAtQuota?: WorkspaceFingerprint;
   private lowConfidenceRepeat = 0;
   private childKiller?: () => void;
+  /** Original task prompt (in-memory only). Set by the manager from RunSpec. */
+  taskPrompt?: string;
 
   private get log(): Logger { return this.ctx.log; }
 
@@ -143,7 +145,11 @@ export class SessionSupervisor {
     void resumeOpts;
     const gen = () => ({
       workspace: this.res.workspace,
-      prompt: undefined as string | undefined,
+      // Fresh headless launches MUST carry the original task (spec §1.1).
+      // In interactive attach mode the CLI already delivers the prompt.
+      prompt: kind === "fresh" && !this.ctx.interactive
+        ? (this.taskPrompt ?? this.res.taskPrompt)
+        : undefined,
       mode: (kind === "resume" ? "non-interactive" : this.ctx.interactive ? "interactive" : "non-interactive") as "interactive" | "non-interactive",
       adapterArgs: config.providers[this.res.provider]?.adapterArgs ?? [],
       binOverride: config.providers[this.res.provider]?.bin,
@@ -167,11 +173,12 @@ export class SessionSupervisor {
     const { proc, onData } = await factory.spawn(spec);
     this.activeChildPid = proc.pid;
     const token = ++this.childToken;
+    this.utf8acer = new Utf8ChunkDecoder();
     this.childKiller = () => { try { proc.kill("SIGKILL"); } catch { /* gone */ } };
     if (proc.pid) store.updateSession(this.session.id, { detachPid: proc.pid });
     this.outputBytes = 0;
 
-    onData(chunk => { if (token === this.childToken) this.feedLines(String(chunk)); });
+    onData(chunk => { if (token === this.childToken && this.utf8acer) this.feedLines(chunk); });
     void clock;
     proc.exited.then(info => {
       if (token !== this.childToken) {
@@ -179,13 +186,16 @@ export class SessionSupervisor {
         this.log.debug("stale child exit ignored", { token, code: info.code });
         return;
       }
+      this.feedLines(this.utf8acer?.final() ?? ""); // multi-byte tail, if any
       this.flushLines();
       void this.onAgentExit(info, mode);
     });
   }
 
-  private feedLines(chunk: string): void {
-    this.lineBuf += chunk;
+  private utf8acer?: Utf8ChunkDecoder;
+
+  private feedLines(chunk: Buffer | string): void {
+    this.lineBuf += this.utf8acer?.feed(chunk) ?? String(chunk);
     const { lines, rest } = drainStreamBuffer(this.lineBuf);
     this.lineBuf = rest;
     for (const line of lines) {
@@ -249,6 +259,8 @@ export class SessionSupervisor {
           const op = this.ctx.store.resumeOp(rid);
           if (op && op.state === "sent-unconfirmed") {
             this.ctx.coordinator.markConfirmed(op);
+            this.ctx.store.bumpResumeCount(this.session.id);
+            this.ctx.store.bumpResumeCount(this.session.id);
             this.applyEvent({
               kind: "INFO", confidence: 1, source: "structured",
               summary: "resumed agent activity observed; continuation confirmed", rulesetVersion: 0,
@@ -335,6 +347,15 @@ export class SessionSupervisor {
           this.humanize({ ...ev, summary: `weak limit signal repeated ${this.lowConfidenceRepeat}×; ${ev.summary}` });
         }
         return;
+      }
+      // Spec §1.7: vague wording ("try again in 5m") without a parsable reset
+      // time must never schedule an automatic recovery on its own.
+      if (ev.requiresReset && !ev.resetAtMs) {
+        const parsed = ev.raw ? parseResetTime(ev.raw, this.ctx.clock.nowMs(), { wallClockAssumesLocal: true }) : undefined;
+        if (!parsed?.atMs) {
+          this.humanize({ ...ev, summary: `limit-related message without a resolvable reset time; manual handling (${ev.summary})` });
+          return;
+        }
       }
       this.prepareWait(ev.resetAtMs, ev.summary, ev.kind, ev.raw);
       return;
@@ -443,14 +464,26 @@ export class SessionSupervisor {
   }
 
   private async deliverResume(): Promise<void> {
-    const { adapter, store, coordinator, config, clock } = this.ctx;
+    const { adapter, coordinator, config } = this.ctx;
     const res = this.res;
     const cont = adapter.continuationPrompt();
 
-    // Gemini resolves our injected UUID to a --list-sessions index at wake time.
-    const resumeSpec = adapter.id === "gemini"
-      ? geminiResumeSpec(adapter, res, config)
-      : adapter.resumeExec({
+    // Gemini requires an EXACT session index match — never "latest" (§1.6).
+    if (adapter.id === "gemini") {
+      const spec = geminiResumeSpec(adapter, res, config);
+      if (!spec) {
+        this.humanize({
+          kind: "UNKNOWN_ERROR", confidence: 1, source: "inference",
+          summary: "Gemini session identity could not be verified against --list-sessions; refusing to resume 'latest'. Resume the correct session manually.",
+          rulesetVersion: 0,
+        });
+        this.ctx.notifier.notify("recovery-failed", "gemini session identity unverified — manual review required");
+        return;
+      }
+      await this.launchResume(spec);
+      return;
+    }
+    const resumeSpec = adapter.resumeExec({
       sessionRef: res.sessionRef ?? "",
       continuation: cont,
       workspace: res.workspace,
@@ -458,21 +491,24 @@ export class SessionSupervisor {
       attempt: res.retryCount + 1,
       mode: "non-interactive",
     });
+    await this.launchResume(resumeSpec);
+  }
 
+  private async launchResume(resumeSpec: { argv: string[]; cwd: string; usePty: boolean; streamFormat: "jsonl" | "text" }): Promise<void> {
+    const { store, coordinator } = this.ctx;
+    const res = this.res;
     const op = coordinator.commit(res, resumeSpec.argv, "exec-resume");
-    store.updateSession(res.id, { state: "RESUMING", retryCount: res.retryCount + 1, lastError: undefined });
-    this.log.info("resuming session", { sessionId: res.id, op: op.id, argv: resumeSpec.argv.join(" ") });
+    store.updateSession(res.id, { state: "RESUMING", retryCount: res.retryCount + 1, lastError: undefined });      this.log.info("resuming session", { sessionId: res.id, op: op.id, argv: resumeSpec.argv.join(" ") });
     await this.spawn({ argv: resumeSpec.argv, cwd: resumeSpec.cwd, usePty: resumeSpec.usePty, streamFormat: resumeSpec.streamFormat }, "non-interactive");
     // Delivered only when the child is actually running.
     if (this.activeChildPid) {
       coordinator.markDelivered(op);
-      this.ctx.notifier.notify("resume-scheduled".length === 0 ? "resume-scheduled" : "resume-successful", `continuation delivered via ${resumeSpec.argv[0]} (awaiting confirmation)`);
+      this.ctx.notifier.notify("resume-successful", `continuation delivered via ${resumeSpec.argv[0]} (awaiting confirmation)`);
       store.updateSession(res.id, { unattendedStartedAtMs: res.unattendedStartedAtMs ?? undefined });
     } else {
       coordinator.markSupersededOrAbandoned(op, "abandoned");
       this.humanize({ kind: "UNKNOWN_ERROR", confidence: 1, source: "inference", summary: "resume process failed to start", rulesetVersion: 0 });
     }
-    void clock;
   }
 
   /* ================= exits and terminals ================= */
@@ -500,7 +536,19 @@ export class SessionSupervisor {
         this.log.info("agent terminated after quota report; session state preserved for scheduled resume");
         return;
       }
-      this.markTerminalState("COMPLETED", `agent exited cleanly${mode === "interactive" ? " (interactive)" : ""}`);
+      if (mode === "interactive") {
+        // Spec §1.8: a user exiting an interactive TUI is NOT evidence of task
+        // completion. Park the session so it can be resumed later without us
+        // ever having inferred COMPLETED from a human closing the terminal.
+        this.apply({
+          state: "WAITING_FOR_USER",
+          reason: "interactive session ended by user; session is preserved — resume with: limitless resume " + this.res.id.slice(0, 8),
+          lastError: undefined,
+        });
+        this.ctx.notifier.notify("session-paused", `${this.res.provider} interactive session ended; resume with limitless resume`);
+        return;
+      }
+      this.markTerminalState("COMPLETED", "agent exited cleanly (non-interactive)");
       this.ctx.notifier.notify("session-completed", `${this.res.provider} session ${this.res.id.slice(0, 8)}`);
     } else if (info.code === 130 || info.code === 143 || info.signal) {
       // Ctrl+C / SIGTERM: intentional termination (spec §4), not a crash.
@@ -543,6 +591,20 @@ export class SessionSupervisor {
     const res = this.res;
     if (intent.state) {
       const from = res.state as import("../core/types.ts").SessionState;
+      // Re-marking the same state is a field patch, not a transition:
+      // restart recovery i.e. WAITING_FOR_RESET → WAITING_FOR_RESET must work.
+      if (intent.state === from) {
+        store.updateSession(res.id, {
+          stateReason: intent.reason,
+          lastError: intent.lastError ?? res.lastError,
+          resetAtMs: intent.resetAtMs ?? res.resetAtMs,
+          resetBasis: intent.resetBasis ?? res.resetBasis,
+          nextWakeAtMs: intent.nextWakeAtMs ?? res.nextWakeAtMs,
+          wakeReason: intent.wakeReason !== undefined ? intent.wakeReason : res.wakeReason,
+          usageWindow: intent.usageWindow ?? res.usageWindow,
+        });
+        return;
+      }
       // Explicit, conservative transition table. Terminal states never change.
       const allowed: Record<string, string[]> = {
         INITIALIZING: ["RUNNING", "WAITING_FOR_RESET", "FAILED", "CANCELLED", "WAITING_FOR_USER"],
@@ -597,15 +659,17 @@ function fingerprintDiffers(a: WorkspaceFingerprint, b: WorkspaceFingerprint): b
 
 function reasonShort(s: string): string { return s.length > 100 ? s.slice(0, 99) + "…" : s; }
 
-/** Build a gemini resume spec, resolving our injected session UUID to a list index. */
+/** Build a gemini resume spec. Returns undefined when the exact session cannot be verified. */
 function geminiResumeSpec(
   adapter: ProviderAdapter,
   res: SessionRecord,
   config: AppConfig
-): { argv: string[]; cwd: string; usePty: boolean; streamFormat: "jsonl" | "text" } {
+): { argv: string[]; cwd: string; usePty: boolean; streamFormat: "jsonl" | "text" } | undefined {
   const cont = adapter.continuationPrompt();
   const g = adapter as ProviderAdapter & { resolveResumeIndex?(ws: string, uuid: string): string | undefined };
-  const idx = g.resolveResumeIndex?.(res.workspace, res.sessionRef ?? "") ?? "latest";
+  if (!g.resolveResumeIndex || !res.sessionRef) return undefined;
+  const idx = g.resolveResumeIndex(res.workspace, res.sessionRef);
+  if (!idx) return undefined; // exact identity unresolved — caller parks for the user
   const spec = (adapter as ProviderAdapter & { resumeExec(o: { sessionRef: string; continuation: string; workspace: string; attempt?: number; mode?: string; index?: string; binOverride?: string }): { argv: string[]; cwd: string; usePty: boolean; streamFormat: "jsonl" | "text" } }).resumeExec({
     sessionRef: res.sessionRef ?? "",
     continuation: cont,
