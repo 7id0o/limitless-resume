@@ -57,4 +57,8 @@ export interface ResumeOptions {
   binOverride?: string;
   attempt?: number;
   mode?: "interactive" | "non-interactive";
+  /** Extra provider-CLI args for resume delivery (e.g. opt-in trust flags). */
+  adapterArgs?: string[];
+  /** Gemini: exactly-resolved list index (never defaulted to "latest"). */
+  index?: string;
 }

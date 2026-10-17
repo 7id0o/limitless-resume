@@ -325,6 +325,20 @@ export function buildProgram(): Command {
       const st = daemonStatus(config);
       console.log(st.running ? `daemon: RUNNING (pid ${st.pid})` : "daemon: not running (start with: limitless daemon start)");
     });
+  daemonCmd.command("install")
+    .description("install login autostart so the daemon starts at login (explicit opt-in)")
+    .action(() => {
+      const r = installLoginAutostart(program.opts().config);
+      console.log(r.ok ? `login autostart: ${r.detail}` : `login autostart could not be installed: ${r.detail}`);
+      process.exitCode = r.ok ? 0 : 1;
+    });
+  daemonCmd.command("uninstall")
+    .description("remove the login autostart installed by `daemon install` or setup")
+    .action(() => {
+      const r = uninstallLoginAutostart();
+      console.log(`login autostart: ${r.detail}`);
+      process.exitCode = r.ok ? 0 : 1;
+    });
   daemonCmd.command("run-internal") // hidden from normal help usage
     .description("internal: daemon process body")
     .option("--state-file <path>", "state db path override")

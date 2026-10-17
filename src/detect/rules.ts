@@ -61,6 +61,8 @@ const SHARED_LIMIT_RULES: TextRule[] = [
   { kind: "BILLING", pattern: /insufficient (?:credits?|funds?|balance)|credit limit|payment (?:method|failed)|billing/i, confidence: 0.85 },
   // F — context window
   { kind: "CONTEXT_EXHAUSTED", pattern: /context (?:window|length) (?:exceeded|full|limit|reached)|maximum context length/i, confidence: 0.9 },
+  // G — workspace/folder trust prompt (never bypassed automatically; parks for the user)
+  { kind: "APPROVAL_REQUIRED", pattern: /trust (?:the )?(?:current )?(?:folder|directory|files|files in this folder)|folder trust/i, confidence: 0.9 },
   // I — catch-all unknown error marker (low confidence alone)
   { kind: "UNKNOWN_ERROR", pattern: /^\s*error\b:?/im, confidence: 0.4 },
 ];
