@@ -16,6 +16,7 @@ export type NotifyEvent =
   | "auth-required"
   | "approval-required"
   | "session-completed"
+  | "session-paused"
   | "recovery-failed";
 
 const HEADLINES: Record<NotifyEvent, string> = {
@@ -26,6 +27,7 @@ const HEADLINES: Record<NotifyEvent, string> = {
   "auth-required": "Authentication required — supervisor waiting for you",
   "approval-required": "Manual approval required in the agent session",
   "session-completed": "Session completed",
+  "session-paused": "Session paused — resume anytime with limitless resume",
   "recovery-failed": "Recovery failed — manual intervention needed",
 };
 

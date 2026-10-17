@@ -101,6 +101,7 @@ export interface CreateSessionInput {
   state?: SessionState;
   masterArgv?: string;
   logPath?: string;
+  taskPrompt?: string;
 }
 
 export class Store {
@@ -120,7 +121,25 @@ export class Store {
     this.db.exec("PRAGMA synchronous = NORMAL;");
     this.db.exec("BEGIN");
     this.db.exec(SCHEMA);
+    this.migrateColumns();
     this.db.exec("COMMIT");
+  }
+
+  /**
+   * Idempotent column migration for databases created before these fields
+   * existed. Existing user data is preserved (pure ADD COLUMN).
+   */
+  private migrateColumns(): void {
+    const have = new Set(
+      (this.db.prepare("PRAGMA table_info(sessions)").all() as unknown as Array<{ name: string }>).map(c => c.name)
+    );
+    const add = (col: string, ddl: string): void => {
+      if (!have.has(col)) {
+        try { this.db.exec(`ALTER TABLE sessions ADD COLUMN ${col} ${ddl}`); } catch { /* concurrent */ }
+      }
+    };
+    add("task_prompt", "TEXT");
+    add("resume_count", "INTEGER NOT NULL DEFAULT 0");
   }
 
   close(): void {
@@ -140,10 +159,10 @@ export class Store {
     const now = Date.now();
     this.db.exec("BEGIN");
     this.db.prepare(
-      `INSERT INTO sessions (id, provider, provider_version, display_name, session_ref, workspace, task_ref, state, master_argv, log_path, host, created_at_ms, updated_at_ms)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO sessions (id, provider, provider_version, display_name, session_ref, workspace, task_ref, task_prompt, state, master_argv, log_path, host, created_at_ms, updated_at_ms)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(id, input.provider, input.providerVersion ?? null, input.displayName, input.sessionRef ?? null,
-      input.workspace, input.taskRef ?? null, input.state ?? "INITIALIZING", input.masterArgv ?? null,
+      input.workspace, input.taskRef ?? null, input.taskPrompt ?? null, input.state ?? "INITIALIZING", input.masterArgv ?? null,
       input.logPath ?? null, this.host, now, now);
     this.db.exec("COMMIT");
     return this.getSession(id)!;
@@ -168,10 +187,30 @@ export class Store {
 
   findWaitingNeedingWake(now: number): SessionRecord[] {
     if (!this.ensureOpen()) return [];
+    // PAUSED sessions are NEVER auto-reactivated (spec: user intent wins over wakers).
     const rows = this.db.prepare(
-      `SELECT * FROM sessions WHERE state IN ('WAITING_FOR_RESET','PAUSED') AND next_wake_at_ms IS NOT NULL AND next_wake_at_ms <= ? ORDER BY next_wake_at_ms ASC`
+      `SELECT * FROM sessions WHERE state = 'WAITING_FOR_RESET' AND next_wake_at_ms IS NOT NULL AND next_wake_at_ms <= ? ORDER BY next_wake_at_ms ASC`
     ).all(now) as Record<string, unknown>[];
     return rows.map(rowToSession);
+  }
+
+  /**
+   * Sessions eligible for restart recovery: non-terminal, not paused, not
+   * waiting for a user decision, and whose previous owner is provably gone.
+   */
+  findOrphanable(heartbeatMs = 45_000): SessionRecord[] {
+    if (!this.ensureOpen()) return [];
+    const rows = this.db.prepare(
+      `SELECT * FROM sessions WHERE state IN ('WAITING_FOR_RESET','INITIALIZING') ORDER BY created_at_ms ASC`
+    ).all() as Record<string, unknown>[];
+    const now = Date.now();
+    return rows.map(rowToSession).filter(s => {
+      const o = this.db.prepare(`SELECT * FROM ownership WHERE session_id = ?`).get(s.id) as Record<string, unknown> | undefined;
+      if (!o) return true;
+      const alive = o.owner_host === this.host && isPidAlive(o.owner_pid as number);
+      const fresh = now - (o.heartbeat_at_ms as number) < heartbeatMs * 3;
+      return !(alive && fresh);
+    });
   }
 
   updateSession(id: string, patch: Partial<SessionRecord>): SessionRecord {
@@ -188,8 +227,8 @@ export class Store {
         provider=?, provider_version=?, display_name=?, session_ref=?, workspace=?, task_ref=?,
         state=?, state_reason=?, last_kind=?, last_confidence=?, reset_at_ms=?, reset_basis=?,
         retry_count=?, usage_window=?, next_wake_at_ms=?, wake_reason=?, budget_expires_at_ms=?,
-        unattended_started_at_ms=?, resume_op_id=?, resume_op_state=?, last_error=?, master_argv=?,
-        log_path=?, detach_pid=?, updated_at_ms=?
+        unattended_started_at_ms=?,        resume_op_id=?, resume_op_state=?, last_error=?, master_argv=?,
+        log_path=?, detach_pid=?, task_prompt=?, resume_count=?, updated_at_ms=?
        WHERE id=?`
     ).run(
       merged.provider, merged.providerVersion ?? null, merged.displayName, merged.sessionRef ?? null,
@@ -199,7 +238,7 @@ export class Store {
       merged.wakeReason ?? null, merged.budgetExpiresAtMs ?? null, merged.unattendedStartedAtMs ?? null,
       merged.resumeOpId ?? null, merged.resumeOpState ?? null, merged.lastError ?? null,
       merged.masterArgv ?? null, merged.logPath ?? null, merged.detachPid ?? null,
-      merged.updatedAtMs, id
+      merged.taskPrompt ?? null, merged.resumeCount, merged.updatedAtMs, id
     );
     this.db.exec("COMMIT");
     return merged;
@@ -339,6 +378,14 @@ export class Store {
     const rows = this.db.prepare(`SELECT COUNT(*) AS n FROM resume_ops WHERE session_id = ?`).all(sessionId) as unknown as Array<{ n: number }>;
     return Number(rows[0]?.n ?? 0);
   }
+
+  /** Count of confirmed automatic resumes (dashboard metric). */
+  bumpResumeCount(sessionId: string): void {
+    if (!this.ensureOpen()) return;
+    try {
+      this.db.prepare(`UPDATE sessions SET resume_count = resume_count + 1, updated_at_ms = ? WHERE id = ?`).run(Date.now(), sessionId);
+    } catch { /* closed */ }
+  }
 }
 
 export interface SessionRecordWithMeta extends SessionRecord {
@@ -355,6 +402,8 @@ function rowToSession(row: Record<string, unknown>): SessionRecord & SessionReco
     sessionRef: (row.session_ref ?? undefined) as string | undefined,
     workspace: row.workspace as string,
     taskRef: (row.task_ref ?? undefined) as string | undefined,
+    taskPrompt: (row.task_prompt ?? undefined) as string | undefined,
+    resumeCount: Number(row.resume_count ?? 0),
     state: row.state as SessionState,
     stateReason: (row.state_reason ?? undefined) as string | undefined,
     lastKind: (row.last_kind ?? undefined) as EventKind | undefined,

@@ -8,6 +8,8 @@ import { AUTO_RESUME_THRESHOLD, RULESET_VERSION, rulesFor, type ProviderId, type
  */
 
 export interface StructuredCandidate {
+  /** Vague wording angle: see TextRule.requiresReset. */
+  requiresReset?: boolean;
   /** A structured event mapped into the classifier vocabulary by provider adapters. */
   kind: EventKind;
   confidence?: number;         // defaults 0.99 (structured = trusted)
@@ -75,7 +77,10 @@ export function classify(
         confidence: rule.confidence,
         source: "text",
         summary: `${rule.kind.toLowerCase().replace(/_/g, " ")} (rule: ${bounded(String(rule.pattern), 40)})`,
-        raw: bounded(m[0], 160),
+        // Preserve the COMPLETE original line: reset-time parsers need the
+        // surrounding timestamp, not only the matched phrase (spec §1.7).
+        raw: bounded(raw, 600),
+        requiresReset: rule.requiresReset,
         rulesetVersion: RULESET_VERSION,
       });
     }
@@ -90,7 +95,13 @@ export function classify(
     if (ka !== kb) return ka - kb;
     return b.confidence - a.confidence;
   });
-  return candidates[0];
+  const best = candidates[0];
+  // The requiresReset gate stays true even when a stronger rule of the same
+  // kind also matched: vague wording never schedules recovery on its own.
+  if (best.kind === "QUOTA_EXHAUSTED" && candidates.some(c => c.kind === "QUOTA_EXHAUSTED" && c.requiresReset)) {
+    best.requiresReset = true;
+  }
+  return best;
 }
 
 /** Can this event drive an automatic resume decision? */

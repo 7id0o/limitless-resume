@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { ProviderCapabilities, ProviderAdapter, LaunchSpec, LaunchOptions, ResumeOptions, ProviderProbe } from "./types.ts";
 import { extractStructured, type StructuredExtraction } from "./structured.ts";
+import { exactIndexFromListing } from "../resume/coordinator.ts";
 
 /**
  * Google Gemini CLI adapter.
@@ -16,7 +17,7 @@ import { extractStructured, type StructuredExtraction } from "./structured.ts";
  * is the documented supported path; direct uuid resume is flagged experimental.
  */
 
-const DEFAULT_CONTINUATION = "Continue the previously assigned unfinished task from the last verified point. Preserve the original requirements and existing progress. Do not repeat completed operations. If a user decision, approval, or missing prerequisite is required, stop and report it.";
+const DEFAULT_CONTINUATION = "Continue the original unfinished task using the existing conversation and current project state. Preserve all previous requirements and decisions. Check what has already been completed before making changes. Do not redo finished work or repeat potentially destructive operations. Continue from the last verified point. Stop if explicit user authorization is required.";
 
 function bin(over?: string): string { return over ?? "gemini"; }
 
@@ -61,6 +62,21 @@ export class GeminiAdapter implements ProviderAdapter {
     return { argv, cwd: opts.workspace, usePty: opts.mode === "interactive", streamFormat: "text" };
   }
 
+  /**
+   * Resolve our injected session UUID to the exact list index of that session.
+   * Returns undefined unless the UUID appears exactly once — NEVER falls back
+   * to "latest" (resuming the newest conversation would continue someone
+   * else's work). Async long-running listing is avoided on the hot path.
+   */
+  resolveResumeIndex(ws: string, uuid: string): string | undefined {
+    if (!uuid) return undefined;
+    try {
+      const r = spawnSync(bin(), ["--list-sessions"], { cwd: ws, encoding: "utf8", timeout: 30_000, shell: process.platform === "win32" });
+      if (r.status !== 0) return undefined;
+      return exactIndexFromListing(r.stdout ?? "", uuid);
+    } catch { return undefined; }
+  }
+
   /** Build resume from a resolved list index (from --list-sessions parsing). */
   resumeExec(opts: ResumeOptions & { index?: string }): LaunchSpec {
     const idx = opts.index ?? "latest";
@@ -73,6 +89,8 @@ export class GeminiAdapter implements ProviderAdapter {
   parseStreamLine(line: string): StructuredExtraction {
     return extractStructured("gemini", line);
   }
+
+
 
   readyMarkers(): RegExp[] { return [/^\s*[>❯]\s*/m, /Type an idea/i, /workspace context/i]; }
 

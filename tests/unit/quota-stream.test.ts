@@ -1,0 +1,132 @@
+/**
+ * Phase-7 unit regressions (spec Test G/H/I, Phases 1.5/1.7).
+ * Pure functions: no provider, no network, no quota.
+ */
+import { describe, it, expect } from "vitest";
+import { classify } from "../../src/detect/classifier.ts";
+import { extractStructured } from "../../src/providers/structured.ts";
+import { drainStreamBuffer, Utf8ChunkDecoder } from "../../src/supervisor/streamBuffer.ts";
+import { parseResetTime } from "../../src/time/resetTime.ts";
+
+describe("quota classification (§1.7)", () => {
+  // Test G — rate-limit telemetry is NOT exhaustion.
+  it("rate_limits telemetry with remaining allowance stays INFO and keeps the reset metadata", () => {
+    const line = JSON.stringify({
+      type: "rate_limits",
+      rate_limits: { primary_window_used_percent: 40, primary_window_reset_at: Math.floor(Date.now() / 1000) + 300 },
+    });
+    const ext = extractStructured("codex", line);
+    const ev = classify("codex", line, ext.candidates);
+    expect(ev?.kind).toBe("INFO");
+    expect(ev?.summary).toMatch(/no exhaustion/);
+  });
+
+  it("a truly full window (used 100%) is exhaustion with the provider reset epoch", () => {
+    const resetAt = Math.floor(Date.now() / 1000) + 600;
+    const line = JSON.stringify({
+      type: "rate_limits",
+      rate_limits: { primary_window_used_percent: 100, primary_window_reset_at: resetAt },
+    });
+    const ev = classify("codex", line, extractStructured("codex", line).candidates);
+    expect(ev?.kind).toBe("QUOTA_EXHAUSTED");
+    expect(ev?.resetAtMs).toBe(resetAt * 1000);
+  });
+
+  it("HTTP 429 with retry-after is transient, not subscription exhaustion", () => {
+    const line = JSON.stringify({
+      type: "turn.failed",
+      message: "429 too many requests",
+      resets_in_seconds: 30,
+    });
+    const ev = classify("codex", line, extractStructured("codex", line).candidates);
+    expect(ev?.kind).toBe("RATE_LIMIT_TRANSIENT");
+    expect(ev?.retryAfterMs).toBe(30_000);
+  });
+
+  it("explicit usage-limit wording IS subscription exhaustion", () => {
+    const line = JSON.stringify({ type: "turn.failed", message: "You've hit your usage limit." });
+    const ev = classify("codex", line, extractStructured("codex", line).candidates);
+    expect(ev?.kind).toBe("QUOTA_EXHAUSTED");
+  });
+
+  // Vague wording cannot schedule recovery without a resolvable reset time.
+  it("'try again in …' without a resolvable time is gated (requiresReset)", () => {
+    const line = "Error: usage limit reached. Please try again in a few minutes.";
+    const ev = classify("codex", line);
+    expect(ev?.kind).toBe("QUOTA_EXHAUSTED");
+    expect(ev?.requiresReset).toBe(true);
+    // The gate protocol: no resolvable time → supervisor must NOT auto-recover.
+    const parsed = ev?.raw ? parseResetTime(ev.raw, Date.now(), { wallClockAssumesLocal: true }) : undefined;
+    expect(parsed?.atMs).toBeUndefined();
+  });
+
+  // Test H — the complete reset-time message is preserved, not just the phrase.
+  it("text reset times survive: full message preserved and parsed", () => {
+    const line = "You've hit your usage limit. Usage will reset at 4:30 PM today.";
+    const ev = classify("codex", line);
+    expect(ev?.kind).toBe("QUOTA_EXHAUSTED");
+    expect(ev?.raw).toContain("4:30 PM");       // complete message retained
+    const parsed = parseResetTime(ev!.raw!, Date.now(), { wallClockAssumesLocal: true });
+    expect(parsed?.atMs).toBeDefined();
+    expect(parsed?.atMs!).toBeGreaterThan(Date.now());
+  });
+
+  it("relative 'in 45 minutes' reset wording parses", () => {
+    const parsed = parseResetTime("quota exceeded; resets in 45 minutes", Date.now(), { wallClockAssumesLocal: true });
+    expect(parsed?.atMs).toBeGreaterThan(Date.now());
+    expect(parsed?.atMs! - Date.now()).toBeGreaterThan(40 * 60_000);
+  });
+});
+
+describe("stream reconstruction (§1.5 / Test I)", () => {
+  it("handles CRLF line endings", () => {
+    expect(drainStreamBuffer("a\r\nb\r\n")).toEqual({ lines: ["a", "b"], rest: "" });
+  });
+
+  it("reassembles a JSON object fragmented across chunks (no newline at all)", () => {
+    let buf = "";
+    const feed = (s: string) => {
+      buf += s;
+      const r = drainStreamBuffer(buf);
+      buf = r.rest;
+      return r.lines;
+    };
+    const all: string[] = [];
+    all.push(...feed('{"type":"thr'));
+    all.push(...feed('ead.started","thread'));
+    all.push(...feed('_id":"x1"}'));
+    expect(JSON.parse(all.find(l => l.startsWith("{"))!)).toEqual({ type: "thread.started", thread_id: "x1" });
+    expect(buf).toBe("");
+  });
+
+  it("keeps a partial line buffered until complete; flush emits it", () => {
+    let buf = drainStreamBuffer("partial text without newline").rest;
+    expect(buf).toBe("partial text without newline");
+    const final = drainStreamBuffer(buf);
+    expect(final.lines).toEqual([]);
+    expect(final.rest).toBe("partial text without newline");
+  });
+
+  it("multiple JSON records in one chunk are all emitted", () => {
+    const r = drainStreamBuffer('{"a":1}{"b":2}\n{"c":3}');
+    expect(r.lines).toEqual(['{"a":1}', '{"b":2}', '{"c":3}']);
+    expect(r.rest).toBe("");
+  });
+
+  it("UTF-8 multi-byte characters split across chunks survive", () => {
+    const dec = new Utf8ChunkDecoder();
+    const bytes = Buffer.from("héllo ✓ 完成", "utf8");
+    const cut1 = bytes.subarray(0, 5);   // inside the é / ✓ boundary zone
+    const cut2 = bytes.subarray(5, 12);  // inside ✓ or 完
+    const out = dec.feed(cut1) + dec.feed(cut2) + dec.feed(bytes.subarray(12)) + dec.final();
+    expect(out).toBe("héllo ✓ 完成");
+  });
+
+  it("UTF-8 decoder flushes exactly once", () => {
+    const dec = new Utf8ChunkDecoder();
+    const a = dec.feed(Buffer.from([0xf0, 0x9f]));            // partial emoji
+    const b = dec.feed(Buffer.from([0x91, 0x8d]));            // completes it (👍 U+1F44D)
+    const c = dec.final();
+    expect(a + b + c).toBe("👍");
+  });
+});

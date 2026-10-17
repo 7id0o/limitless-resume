@@ -1,18 +1,29 @@
 # Test Results Report
 
 Environment: Windows 11 Pro (MINGW64/Git Bash), Node v22.19.0, vitest 3.2.7, TypeScript 5.9.3.
-Run date: 2026-10-16.
+Run date: 2026-10-17 (post Phase-1→8 hardening).
 
 ## Summary
 
 | Suite | Files | Tests | Result |
 |---|---|---|---|
-| Unit (parser, classifier, FSM, store, scheduler, coordinator) | 6 | 44 | ✅ 44/44 passed |
-| Mock e2e recovery matrix | 1 | 15 | ✅ 15/15 passed |
+| Unit (parser, classifier, FSM, store, scheduler, coordinator, quota/stream regressions) | 7 | 57 | ✅ 57/57 passed |
+| Mock e2e recovery matrix + Phase-7 regressions (Test A/B/D2/E/F/M2) | 2 | 21 | ✅ 21/21 passed |
 | Real-CLI integration | 1 | 17 (11 active) | ✅ 11 passed, ⏸️ 6 SKIPPED (billed-call opt-ins) |
-| **Total** | **8** | **76** | ✅ **70 passed**, ⏸️ **6 skipped** |
+| **Total** | **10** | **95** | ✅ **89 passed**, ⏸️ **6 skipped** |
 
 Typecheck: `tsc --noEmit` clean. Build: `tsc -p` clean.
+
+## Clean-install verification (Test J)
+
+`npm pack` → `npm install -g <tarball> --prefix <clean-dir>` → from that prefix:
+
+- `limitless --help` / `--version` ✅
+- `limitless doctor` ✅ (codex 0.163.0 / claude 2.1.263 / gemini 0.53.1; tier-2 honestly labeled)
+- `limitless sessions` ✅ (clean db)
+- `limitless setup < /dev/null` ✅ — EOF-safe (non-interactive defaults applied, existing dbs preserved)
+- `limitless daemon start/status/stop` ✅ — running pid reported, then stopped, sessions restored from a seeded waiting row before stop
+- `limitless test --mock` ✅ — from a dev checkout; from a package install it exits with clear guidance (dev suite, not shippable mocks)
 
 ## Mock e2e matrix (spec §16)
 
@@ -50,9 +61,24 @@ SKIPPED ≠ FAILED: per spec §17, flows that need real auth or spend are not cl
 
 ## Notable defects found & fixed during validation
 
+**Phase-1→8 hardening round (2026-10-17):**
+- Fresh headless launches dropped the original prompt (`prompt: undefined`) → prompt now flows CLI→RunSpec→supervisor→adapter; persisted for headless runs so restart recovery can re-deliver it (Test A/D2).
+- **Detached children loaded the user default config** (ignoring `--config`/`--state-file` given after the subcommand) and could launch a *real* agent — `--config/--state-file/--auto-resume` are now hoisted to the program level in any argv position (Test B caught this).
+- `--detach` force-enabled `--auto-resume` → now passes only the user's own configured preference.
+- Scheduler keyed one-timer-per-session: a heartbeat **cancelled pending quota-reset wakes** → timers now keyed `<session>:<reason>` (§1.8).
+- Interactive TUI clean exit was recorded as COMPLETED → interactive exit 0 now parks as WAITING_FOR_USER (never inferred completion from a user closing a terminal); non-interactive exit 0 still completes.
+- Codex `rate_limits` telemetry classified as quota exhaustion → now INFO unless a window-full indicator (used ≥100% / is_window_full / limited) is present; HTTP-429 wording maps to transient limits, not subscription exhaustion (Test G).
+- Gemini resume fell back to `latest` → exact-UUID→index matching via `--list-screens`-style parsing; unverifiable identity parks the session (Test F); no silent resumption of the newest conversation.
+- Vague “try again in …” wording scheduled automatic recovery on conservative guess → such rules require a resolvable reset time (§1.7); otherwise they park for the user.
+- `resolveExecutable`-based spawn with argument fidelity: pipe spawn used `shell:true`, destroying prompts with spaces/commas through cmd’s tokenizer → resolved-binary spawn + cmd `/d /c` with separate-tokens array (Test A); ConPTY .cmd wrapper likewise.
+- Multi-byte UTF-8 split across pipe chunks → `Utf8ChunkDecoder` with final-flush (Test I).
+- Manual `limitless resume <id>` closed the store and exited without supervising → now a real supervised process owns the session until terminal state (Test E).
+- Daemon self-exited (all timers unref’d) → rescan timer holds the loop; restart recovery claims only sessions whose owner is provably gone; PAUSED rows never auto-reactivate.
+- Limitless store: `findWaitingNeedingWake` included PAUSED rows; recovery schema migration (task_prompt, resume_count) added idempotently.
+**Earlier round (kept for history):**
 - Windows `.cmd` shims & ConPTY strip newlines between JSON objects → newline-tolerant stream drainer (`streamBuffer.ts`).
 - Stdout tail loss: `exit` beats the last chunks on Windows → switched to `close` + flush-on-exit + delayed re-flush.
-- Stale-children race: old child's late `close` corrupted `RESUMING`/resume-op state → monotonic child tokens.
+- Stale-children race: old child’s late `close` corrupted `RESUMING`/resume-op state → monotonic child tokens.
 - Mock used `process.exit()` before stdout flush → natural exit + `process.exitCode`.
 - `updateSession`/apply dropped `usageWindow` in state transitions; `events` rows returned snake_case → strict mapping.
 - Zod conservative-delay floor too high for accelerated tests → configurable floor with safe default.

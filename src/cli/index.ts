@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { loadConfig, saveConfig, configTemplate, resolveHome, type AppConfig } from "../config/config.ts";
 import { loadOrCreateStore } from "./bootstrap.ts";
 import { SessionManager } from "../supervisor/manager.ts";
@@ -9,6 +10,11 @@ import { getAdapter, listAdapters, listTier2 } from "../providers/registry.ts";
 import { runDashboard, type DashboardAction } from "../dashboard/dashboard.ts";
 import { SessionSupervisor } from "../supervisor/sessionSupervisor.ts";
 import { attachInteractiveAsync, type AttachResult } from "../supervisor/terminal.ts";
+import { isTerminal } from "../core/stateMachine.ts";
+import { daemonStatus, startDaemon, stopDaemon, runDaemonInternal } from "../daemon/daemon.ts";
+import { installLoginAutostart, uninstallLoginAutostart } from "../daemon/autostart.ts";
+import { existsSync } from "node:fs";
+import { createInterface } from "node:readline";
 import type { ProviderId } from "../detect/rules.ts";
 
 const PROVIDER_IDS = ["codex", "claude", "gemini"] as const;
@@ -21,9 +27,101 @@ function makeLogger(cfg: AppConfig): StructuredLogger {
   });
 }
 
+function createReadline(): ReturnType<typeof createInterface> {
+  return createInterface({ input: process.stdin, output: process.stdout });
+}
+
 /** Await the interactive child's exit through the AttachResult surface. */
 function awaitAttachExit(attach: AttachResult): Promise<{ code: number | null; signal: string | null }> {
   return new Promise(resolve => attach.onExit(resolve));
+}
+
+interface RunOpts extends Record<string, unknown> {
+  workspace?: string;
+  prompt?: string;
+  headless?: boolean;
+  detach?: boolean;
+  budgetMs?: number;
+  detachedInternal?: boolean;
+}
+
+/** Shared body of `limitless run` and the `codex|claude|gemini` shortcuts. */
+async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: string[], program: Command): Promise<void> {
+  // --config/--state-file are program-level options (hoisted to the front of
+  // argv by main()); command-level instances are also accepted.
+  const configPath = (cmdOpts as { config?: string }).config ?? (program.opts().config as string | undefined);
+  const load = loadConfig(configPath);
+  const config: AppConfig = load.config;
+  if (program.opts().autoResume || cmdOpts.detachedInternal) {
+    config.autoResume = true;
+  }
+  const workspace = String(cmdOpts.workspace ?? process.cwd());
+  const prompt = cmdOpts.prompt as string | undefined;
+  const interactive = !cmdOpts.headless;
+  const spec = {
+    provider, workspace, prompt,
+    interactive,
+    adapterArgs: agentArgs ?? [],
+    budgetMs: ((cmdOpts.budgetMs as number) || undefined),
+  };
+
+  if (cmdOpts.detach && !cmdOpts.detachedInternal) {
+    const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile);
+    const mgr = new SessionManager(config, store, new RealClock(), makeLogger(config));
+    const { pid, logFile } = mgr.detachRun(spec, { configPath, stateFile: program.opts().stateFile });
+    store.close();
+    console.error(`Detached: supervisor pid ${pid}, logs: ${logFile}`);
+    console.error("Inspect: limitless sessions");
+    return;
+  }
+
+  const log = makeLogger(config);
+  const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile);
+  const mgr = new SessionManager(config, store, new RealClock(), log);
+
+  if (interactive) {
+    const adapter = getAdapter(provider);
+    const probe = await adapter.probe(config.providers[provider]?.bin);
+    if (!probe.available) {
+      console.error(`${adapter.displayName} is not installed or not runnable: ${probe.detail ?? "(not found on PATH)"}.`);
+      console.error("Install the provider CLI first, or set providers.<id>.bin in the config to its exact executable path.");
+      process.exitCode = 1;
+      store.close();
+      return;
+    }
+    const session = store.createSession({
+      provider,
+      providerVersion: probe.version,
+      displayName: adapter.displayName,
+      workspace,
+      taskRef: prompt?.slice(0, 80),
+      logPath: undefined,
+    });
+    console.error(`Launching ${adapter.displayName}${probe.version ? ` (${probe.version})` : ""} — supervising session ${session.id.slice(0, 8)}`);
+    const specFull = adapter.launch({
+      workspace, prompt, mode: "interactive",
+      adapterArgs: agentArgs ?? [], binOverride: config.providers[provider]?.bin,
+    });
+    process.stderr.write(`(command: ${specFull.argv.join(" ")} in ${workspace})\n\n`);
+    const attach = await attachInteractiveAsync(specFull, log);
+    // ONE child process serves both the user's terminal and the supervisor.
+    const sup = new SessionSupervisor(mgr.ctxFor(provider, true), session);
+    sup.session = store.getSession(session.id)!;
+    sup.session.workspace = workspace;
+    await sup.startWithAttach(attach);
+    const exit = await awaitAttachExit(attach);
+    attach.cleanup();
+    console.error(`\nagent exited (code ${exit.code}${exit.signal ? `, signal ${exit.signal}` : ""}); state persisted in ${store.file}`);
+    console.error("Resume later with: limitless sessions && limitless resume <id>");
+    store.close();
+    return;
+  }
+
+  // Headless run: supervisor manages the child and its wake timers.
+  await mgr.run(spec);
+  console.error("Headless supervision running. Ctrl+C to stop (state is persisted; sessions recover on restart).");
+  console.error("Tip: run `limitless daemon start` so supervision survives this terminal closing.");
+  await new Promise(() => { /* run until signal */ });
 }
 
 export function buildProgram(): Command {
@@ -39,7 +137,7 @@ export function buildProgram(): Command {
   /* ---------------- run ---------------- */
   program
     .command("run")
-    .description("launch a coding agent under supervision: limitless run --provider codex -- claude")
+    .description("launch a coding agent under supervision: limitless run --provider codex")
     .requiredOption("--provider <id>", "codex | claude | gemini")
     .option("-w, --workspace <dir>", "working directory (default: cwd)")
     .option("-p, --prompt <text>", "initial task instructions for the agent")
@@ -49,76 +147,30 @@ export function buildProgram(): Command {
     .option("--detached-internal", "internal flag used by detach re-exec", false)
     .argument("[agentargs...]", "extra arguments forwarded to the provider CLI")
     .action(async (agentArgs: string[], cmdOpts: Record<string, unknown>) => {
-      const load = loadConfig((cmdOpts as { config?: string }).config);
-      const config: AppConfig = load.config;
-      if (program.opts().autoResume || (cmdOpts as { detachedInternal?: boolean }).detachedInternal) {
-        config.autoResume = true;
-      }
       const provider = String(cmdOpts.provider) as ProviderId;
       if (!PROVIDER_IDS.includes(provider)) {
-        console.error(`unknown provider "${provider}". Supported: ${PROVIDER_IDS.join(", ")}`);
+        console.error(`Unknown provider "${provider}". Supported: ${PROVIDER_IDS.join(", ")} (example: limitless run --provider codex)`);
         process.exitCode = 1;
         return;
       }
-      const workspace = String(cmdOpts.workspace ?? process.cwd());
-      const prompt = cmdOpts.prompt as string | undefined;
-      const interactive = !cmdOpts.headless;
-      const spec = {
-        provider, workspace, prompt,
-        interactive,
-        adapterArgs: agentArgs ?? [],
-        budgetMs: ((cmdOpts.budgetMs as number) || undefined),
-      };
-
-      if (cmdOpts.detach && !(cmdOpts as { detachedInternal?: boolean }).detachedInternal) {
-        const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile);
-        const mgr = new SessionManager(config, store, new RealClock(), makeLogger(config));
-        const { pid, logFile } = mgr.detachRun(spec);
-        store.close();
-        console.error(`Detached: supervisor pid ${pid}, logs: ${logFile}`);
-        console.error("Inspect: limitless sessions");
-        return;
-      }
-
-      const log = makeLogger(config);
-      const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile);
-      const mgr = new SessionManager(config, store, new RealClock(), log);
-
-      if (interactive) {
-        const adapter = getAdapter(provider);
-        const probe = await adapter.probe(config.providers[provider]?.bin);
-        const session = store.createSession({
-          provider,
-          providerVersion: probe.version,
-          displayName: adapter.displayName,
-          workspace,
-          taskRef: prompt?.slice(0, 80),
-          logPath: undefined,
-        });
-        console.error(`Launching ${adapter.displayName}${probe.version ? ` (${probe.version})` : ""} — supervising session ${session.id.slice(0, 8)}`);
-        const specFull = adapter.launch({
-          workspace, prompt, mode: "interactive",
-          adapterArgs: agentArgs ?? [], binOverride: config.providers[provider]?.bin,
-        });
-        process.stderr.write(`(command: ${specFull.argv.join(" ")} in ${workspace})\n\n`);
-        const attach = await attachInteractiveAsync(specFull, log);
-        // ONE child process serves both the user's terminal and the supervisor.
-        const sup = new SessionSupervisor(mgr.ctxFor(provider, true), session);
-        sup.session = store.getSession(session.id)!;
-        sup.session.workspace = workspace;
-        await sup.startWithAttach(attach);
-        const exit = await awaitAttachExit(attach);
-        attach.cleanup();
-        console.error(`\nagent exited (code ${exit.code}${exit.signal ? `, signal ${exit.signal}` : ""}); state persisted in ${store.file}`);
-        store.close();
-        return;
-      }
-
-      // Headless run: supervisor manages the child and its wake timers.
-      await mgr.run(spec);
-      console.error("Headless supervision running. Ctrl+C to stop (state is persisted; sessions recover on restart).");
-      await new Promise(() => { /* run until signal */ });
+      await runAction(provider, cmdOpts as RunOpts, agentArgs, program);
     });
+
+  /* ---------------- provider shortcuts (Phase 2.3) ---------------- */
+  for (const id of PROVIDER_IDS) {
+    program
+      .command(id)
+      .description(`launch ${id} under supervision (shorthand for run --provider ${id})`)
+      .option("-w, --workspace <dir>", "working directory (default: cwd)")
+      .option("-p, --prompt <text>", "initial task instructions for the agent")
+      .option("--headless", "non-interactive execution")
+      .option("--detach", "keep supervising in the background")
+      .option("--budget-ms <n>", "unattended runtime budget in ms", Number)
+      .argument("[agentargs...]", "extra arguments forwarded to the provider CLI")
+      .action(async (agentArgs: string[], cmdOpts: Record<string, unknown>) => {
+        await runAction(id, cmdOpts as RunOpts, agentArgs, program);
+      });
+  }
 
   /* ---------------- control commands ---------------- */
   program.command("sessions").description("list persisted sessions").action(() => {
@@ -161,14 +213,62 @@ export function buildProgram(): Command {
     console.error(`paused ${id}`);
   });
 
-  program.command("resume <id>").description("manually resume supervision now").action(async (id: string) => {
+  program.command("resume <id>").description("manually resume supervision now (keeps supervising until the task ends)")
+    .option("--once", "hand the session to the daemon instead of supervising here")
+    .action(async (id: string, opts: { once?: boolean }) => {
+      const { config } = loadConfig(program.opts().config);
+      const stateFile = program.opts().stateFile ?? config.stateFile;
+      const store = loadOrCreateStore(stateFile, true);
+      const sid = findSessionId(store, id);
+      store.close();
+
+      const daemon = daemonStatus(config);
+      if (opts.once && daemon.running) {
+        // Let the live daemon pick it up on its next orphan scan.
+        console.error(`resumed ${id}: the background daemon will take over within ~30s`);
+        return;
+      }
+      const wStore = loadOrCreateStore(stateFile, true);
+      const rec0 = wStore.getSession(sid);
+      if (!rec0) { console.error(`session not found: ${id}`); process.exitCode = 1; wStore.close(); return; }
+      wStore.close();
+
+      // A REAL supervised process must own this session until it terminates.
+      const sStore = loadOrCreateStore(stateFile);
+      const mgr = new SessionManager(config, sStore, new RealClock(), makeLogger(config));
+      await mgr.resumeManual(sid);
+      console.error(`resumed ${id} — supervising until the session completes (Ctrl+C to stop in the foreground)`);
+      const watch = setInterval(() => {
+        const rec = sStore.getSession(sid);
+        if (!rec || isTerminal(rec.state)) {
+          clearInterval(watch);
+          void mgr.pause(sid).catch(() => sStore.releaseSession(sid));
+          console.error(`\nsession ${sid.slice(0, 8)} reached terminal state ${rec?.state ?? "(unknown)"}; exiting supervisor.`);
+          sStore.close();
+          process.exit(0);
+        }
+      }, 2000);
+      const cleanupOnSignal = () => {
+        console.error("\nforeground supervision stopped (session state is persisted)");
+        sStore.close();
+        process.exit(0);
+      };
+      process.on("SIGINT", cleanupOnSignal);
+      process.on("SIGTERM", cleanupOnSignal);
+    });
+
+  program.command("stop <id>").description("stop/cancel supervision of a session (alias for cancel)").action(async (id: string) => {
     const { config } = loadConfig(program.opts().config);
     const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile, true);
     const sid = findSessionId(store, id);
-    const mgr = new SessionManager(config, store, new RealClock(), makeLogger(config));
-    await mgr.resumeManual(sid);
+    const state = store.getSession(sid)?.state;
     store.close();
-    console.error(`resumed ${id}`);
+    if (state && isTerminal(state)) { console.error(`session ${id} is already ${state}`); return; }
+    const cStore = loadOrCreateStore(program.opts().stateFile ?? config.stateFile);
+    const mgr = new SessionManager(config, cStore, new RealClock(), makeLogger(config));
+    await mgr.cancel(sid);
+    cStore.close();
+    console.error(`stopped (cancelled) ${id}`);
   });
 
   program.command("cancel <id>").description("cancel a session permanently").action(async (id: string) => {
@@ -189,6 +289,108 @@ export function buildProgram(): Command {
     }
     store.close();
   });
+
+  /* ---------------- background daemon (Phase 3) ---------------- */
+  const daemonCmd = program.command("daemon").description("background supervisor lifecycle");
+  daemonCmd.command("start")
+    .description("start the background supervisor (restores orphaned sessions)")
+    .action(async () => {
+      const { config } = loadConfig(program.opts().config);
+      const st = daemonStatus(config);
+      if (st.running) { console.log(`daemon already running (pid ${st.pid})`); return; }
+      const r = startDaemon(config, { configPath: program.opts().config, stateFile: program.opts().stateFile });
+      if ("alreadyRunning" in r) { console.log(`daemon already running (pid ${r.pid})`); return; }
+      console.log(`daemon started (pid ${r.pid}); logs: ${r.logFile}`);
+      console.log("Restoring persisted sessions… use `limitless daemon status` or `limitless sessions` to inspect.");
+    });
+  daemonCmd.command("stop")
+    .description("stop the background supervisor (wake times stay persisted)")
+    .action(async () => {
+      const { config } = loadConfig(program.opts().config);
+      const r = await stopDaemon(config);
+      console.log(r.stopped ? `daemon stopped (was pid ${r.pid})` : "daemon is not running");
+    });
+  daemonCmd.command("restart")
+    .description("restart the background supervisor")
+    .action(async () => {
+      const { config } = loadConfig(program.opts().config);
+      await stopDaemon(config);
+      const r = startDaemon(config, { configPath: program.opts().config, stateFile: program.opts().stateFile });
+      console.log(`daemon restarted (pid ${(r as { pid: number }).pid})`);
+    });
+  daemonCmd.command("status")
+    .description("show whether the background supervisor is running")
+    .action(() => {
+      const { config } = loadConfig(program.opts().config);
+      const st = daemonStatus(config);
+      console.log(st.running ? `daemon: RUNNING (pid ${st.pid})` : "daemon: not running (start with: limitless daemon start)");
+    });
+  daemonCmd.command("run-internal") // hidden from normal help usage
+    .description("internal: daemon process body")
+    .option("--state-file <path>", "state db path override")
+    .action(async (opts: { stateFile?: string }) => {
+      const { config } = loadConfig(program.opts().config);
+      const stateFile = opts.stateFile ?? program.opts().stateFile ?? config.stateFile;
+      const log = new StructuredLogger({ level: config.logging.level, file: resolveHome(config.logging.fileDir) + "/daemon.log", quiet: true });
+      await runDaemonInternal(config, log, stateFile);
+    });
+
+  /* ---------------- first-time setup (Phase 2.2) ---------------- */
+  program.command("setup")
+    .description("guided first-time setup: detect providers, init config and database, choose preferences")
+    .action(async () => {
+      const load = loadConfig(program.opts().config);
+      let config: AppConfig = load.config;
+      const hadFile = existsSync(load.path);
+      const rl = createReadline();
+      // EOF-safe: a piped / closed stdin (CI, scripts) resolves with "" and
+      // setup finishes harmlessly with defaults instead of hanging.
+      let stdinClosed = !process.stdin.isTTY;
+      rl.on("close", () => { stdinClosed = true; });
+      const question = (q: string): Promise<string> =>
+        stdinClosed ? Promise.resolve("") : new Promise(res => rl.question(q, a => { res(a.trim().toLowerCase()); }));
+
+      console.log("LIMITLESS RESUME — setup");
+      console.log(`platform: ${process.platform} · node ${process.version}`);
+      if (!hadFile) {
+        saveConfig(JSON.parse(configTemplate()) as AppConfig, load.path);
+        config = loadConfig(program.opts().config).config;
+      }
+      console.log("");
+      console.log("Detected coding agents:");
+      for (const a of listAdapters()) {
+        const p = await a.probe(config.providers[a.id]?.bin);
+        console.log(`  ${p.available ? "[OK]" : "[  ]"} ${a.displayName}${p.version ? ` (${p.version})` : ""}${p.available ? "" : ` — install it, then re-run setup`}`);
+      }
+      console.log("");
+      // Initialize the state database.
+      const st = loadOrCreateStore(program.opts().stateFile ?? config.stateFile, true);
+      console.log(`state database: ${st.file} (${st.findSessions().length} existing sessions preserved)`);
+      st.close();
+      console.log("");
+      console.log("Unattended limits (changed defaults only apply per run): max 3 retries, max 5 quota windows, 24h budget — no provider bypass, no auto-approval.");
+      const a1 = await question("Enable automatic resumption after quota resets? [y/N] ");
+      const a2 = await question("Install login autostart for the background supervisor? [y/N] ");
+      rl.close();
+      if (a1 === "y" || a1 === "yes") {
+        config.autoResume = true;
+        saveConfig(config, load.path);
+        console.log("autoResume: true — resumption happens automatically at reset.");
+      } else {
+        console.log("autoResume stays disabled — the supervisor will wait for `limitless resume <id>`.");
+      }
+      if (a2 === "y" || a2 === "yes") {
+        const r = installLoginAutostart(program.opts().config);
+        console.log(r.ok ? `login autostart: ${r.detail}` : `login autostart could not be installed: ${r.detail}`);
+      } else {
+        console.log("login autostart not installed.");
+      }
+      console.log("");
+      console.log("Setup complete. Start a supervised agent with:");
+      console.log("  limitless codex      (or: claude / gemini)");
+      console.log("Background supervision: limitless daemon start");
+      console.log("Status at any time:    limitless sessions / status / dashboard");
+    });
 
   /* ---------------- dashboard / doctor ---------------- */
   program.command("dashboard").description("interactive terminal dashboard").action(async () => {
@@ -243,9 +445,18 @@ export function buildProgram(): Command {
 
   /* ---------------- test ---------------- */
   program.command("test")
-    .description("run the built-in mock e2e suite (no real quota used)")
+    .description("run the built-in mock e2e suite (no real quota used; requires a dev checkout)")
     .option("--mock", "use built-in simulated providers", true)
     .action(() => {
+      try { createRequire(import.meta.url).resolve("vitest", { paths: [process.cwd()] }); }
+      catch {
+        console.error("limitless test runs the development test suite (vitest + in-repo mocks).");
+        console.error("Install the repository instead of the npm package to use it:");
+        console.error("  git clone <repo> && cd limitless-resume && npm install && npm run build");
+        console.error("  npx vitest run tests   # or: npm test");
+        process.exitCode = 1;
+        return;
+      }
       console.error("running mock e2e suite via vitest…");
       const r = spawnSync("npx", ["vitest", "run", "tests"], { stdio: "inherit", shell: process.platform === "win32" });
       process.exitCode = r.status ?? 1;
@@ -261,8 +472,48 @@ function findSessionId(store: { findSessions(): Array<{ id: string }> }, prefix:
   return hit.id;
 }
 
+/**
+ * Program-level options (--config, --state-file, --auto-resume) must work in
+ * ANY position: after a subcommand too (a detached child re-executes with them
+ * appended). Hoist them to the front before parsing (spec §1.2 fix).
+ */
+function hoistGlobals(argv: string[]): string[] {
+  // The bin entry passes the full process.argv (node + script first); keep
+  // those two entries leading so commander's implicit slicing stays valid.
+  const isExecPath = (a: string): boolean => /^[A-Za-z]:[\\/]/.test(a) || a === "node" || a === process.execPath;
+  const pre = (argv.length >= 2 && isExecPath(argv[0]) && !argv[1].startsWith("-")) ? argv.slice(0, 2) : [];
+  const user = argv.slice(pre.length);
+  const globals: string[] = [];
+  const rest: string[] = [];
+  const globalFlags = new Set(["--config", "--state-file", "--auto-resume"]);
+  let i = 0;
+  while (i < user.length) {
+    const a = user[i];
+    if (globalFlags.has(a)) {
+      globals.push(a);
+      if (a !== "--auto-resume" && i + 1 < user.length) { globals.push(user[i + 1]); i++; }
+      i++;
+      continue;
+    }
+    if (a === "--") { rest.push(...user.slice(i)); break; }
+    rest.push(a);
+    i++;
+  }
+  return [...pre, ...globals, ...rest];
+}
+
 /** Program entrypoint used by bin/limitless.mjs. */
 export async function main(argv: string[]): Promise<void> {
   const program = buildProgram();
-  await program.parseAsync(argv);
+  argv = hoistGlobals(argv);
+  try {
+    await program.parseAsync(argv);
+  } catch (e) {
+    // Friendly top-level errors (spec §2.4): correction guidance over stack traces.
+    const msg = e instanceof Error ? e.message : String(e);
+    if (/option: --workspace/i.test(msg)) { console.error("Error: --workspace needs a directory path, e.g. limitless run --provider codex -w C:\\projects\\my-app"); }
+    else if (/unknown command/i.test(msg)) { console.error(`Error: ${msg}\nTry: limitless --help (or limitless setup to get started)`); }
+    else { console.error(`Error: ${msg}`); }
+    process.exitCode = 1;
+  }
 }

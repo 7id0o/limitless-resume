@@ -6,32 +6,56 @@ import type { AsyncHandle, Clock, Logger } from "../core/types.ts";
  * requests — zero quota consumption.
  */
 export class Scheduler {
-  private timers = new Map<string, { handle: AsyncHandle; at: number; reason: string }>();
+  /** Keyed by `<session>:<reason>`: a heartbeat never replaces a pending
+   * quota-reset wake and vice versa (spec §1.8). */
+  private timers = new Map<string, { handle: AsyncHandle; at: number; reason: string; sessionId: string }>();
 
   constructor(private clock: Clock, private log: Logger) {}
 
+  private key(sessionId: string, reason: string): string { return `${sessionId}\u0000${reason}`; }
+
   schedule(sessionId: string, atMs: number, reason: string, fn: (sessionId: string, reason: string) => void): void {
-    this.cancel(sessionId);
+    this.cancelReason(sessionId, reason);
     const delay = Math.max(0, atMs - this.clock.nowMs());
+    const key = this.key(sessionId, reason);
     const handle = this.clock.setTimeoutCancellable(() => {
-      this.timers.delete(sessionId);
+      this.timers.delete(key);
       fn(sessionId, reason);
     }, delay);
-    this.timers.set(sessionId, { handle, at: atMs, reason });
+    this.timers.set(key, { handle, at: atMs, reason, sessionId });
     this.log.debug("scheduled wake", { sessionId, atMs: new Date(atMs).toISOString(), delay, reason });
   }
 
-  cancel(sessionId: string): void {
-    const t = this.timers.get(sessionId);
+  cancelReason(sessionId: string, reason: string): void {
+    const t = this.timers.get(this.key(sessionId, reason));
     if (t) {
       t.handle.cancel();
-      this.timers.delete(sessionId);
+      this.timers.delete(this.key(sessionId, reason));
     }
   }
 
-  pending(sessionId: string): { at: number; reason: string } | undefined {
-    const t = this.timers.get(sessionId);
-    return t ? { at: t.at, reason: t.reason } : undefined;
+  /** Cancel every timer of a session (terminal/pause/cancel paths). */
+  cancel(sessionId: string): void {
+    for (const [k, t] of [...this.timers]) {
+      if (t.sessionId === sessionId) {
+        t.handle.cancel();
+        this.timers.delete(k);
+      }
+    }
+  }
+
+  pending(sessionId: string, reason?: string): { at: number; reason: string } | undefined {
+    if (reason) {
+      const t = this.timers.get(this.key(sessionId, reason));
+      return t ? { at: t.at, reason: t.reason } : undefined;
+    }
+    // Earliest pending timer of the session.
+    let best: { at: number; reason: string } | undefined;
+    for (const t of this.timers.values()) {
+      if (t.sessionId !== sessionId) continue;
+      if (!best || t.at < best.at) best = { at: t.at, reason: t.reason };
+    }
+    return best;
   }
 
   dispose(): void {

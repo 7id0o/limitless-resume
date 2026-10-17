@@ -1,8 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { spawnSync } from "node:child_process";
 import type { Clock, Logger, ResumeOp, SessionRecord } from "../core/types.ts";
 import type { Store } from "../persist/store.ts";
-import type { ProviderAdapter } from "../providers/types.ts";
 import { isPidAlive } from "../persist/store.ts";
 
 /**
@@ -91,6 +89,7 @@ export class ResumeCoordinator {
   markConfirmed(op: ResumeOp): void {
     this.store.updateResumeOp(op.id, { state: "confirmed", ackAtMs: this.clock.nowMs() });
     this.store.updateSession(op.sessionId, { resumeOpState: "confirmed" });
+    this.store.bumpResumeCount(op.sessionId);
   }
 
   markSupersededOrAbandoned(op: ResumeOp, state: "superseded" | "abandoned", session?: SessionRecord): void {
@@ -104,22 +103,21 @@ export function newResumeOpId(): string {
   return `rop_${randomUUID().slice(0, 8)}`;
 }
 
-/** Resolve Gemini session index by matching our injected UUID inside --list-sessions output. */
-export function resolveGeminiIndex(adapter: ProviderAdapter, ws: string): string | undefined {
-  const bin = "gemini";
-  try {
-    const r = spawnSync(bin, ["--list-sessions"], { cwd: ws, encoding: "utf8", timeout: 20000, shell: process.platform === "win32" });
-    if (r.status !== 0) return undefined;
-    const out = r.stdout ?? "";
-    return idxFromListing(out);
-  } catch {
-    return undefined;
+/**
+ * Exact-match a session UUID inside gemini --list-sessions output.
+ * Lines look like: `1. 2026-10-15T10:22:33.444Z (uuid)`.
+ * Returns the index ONLY when the UUID appears on exactly one line;
+ * any ambiguity or absence must force manual review, never "latest".
+ */
+export function exactIndexFromListing(out: string, uuid: string): string | undefined {
+  if (!uuid) return undefined;
+  const hits = new Set<string>();
+  for (const line of out.split(/\r?\n/)) {
+    if (!line.includes(uuid)) continue;
+    const m = /^(\d+)\s*\./.exec(line.trim());
+    if (m) hits.add(m[1]);
   }
-}
-
-export function idxFromListing(out: string): string | undefined {
-  /* --list-sessions prints e.g. "1. 2026-10-15T10:22:33.444Z (uuid)"
-     Parse first (newest) index unless caller matched uuid externally. */
-  const m = /^(\d+)\./m.exec(out);
-  return m ? m[1] : undefined;
+  // Distinct index numbers containing that UUID must be exactly one.
+  if (hits.size !== 1) return undefined;
+  return [...hits][0];
 }

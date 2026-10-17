@@ -65,3 +65,26 @@ export function drainStreamBuffer(buf: string): { lines: string[]; rest: string 
   }
   return { lines, rest: cur };
 }
+
+/**
+ * UTF-8 safe chunk assembler (spec §1.5): byte-wise pipe output can split a
+ * multi-byte character across chunks. Feeding Buffers in yields clean strings;
+ * `final()` emits the pending incomplete sequence exactly once and resets.
+ */
+export class Utf8ChunkDecoder {
+  private dec?: InstanceType<typeof TextDecoder>;
+
+  feed(chunk: Buffer | string): string {
+    if (typeof chunk === "string") return chunk;
+    this.dec ??= new TextDecoder("utf8", { fatal: false });
+    return this.dec.decode(chunk, { stream: true });
+  }
+
+  /** Flush any pending partial character. Undefined-safe. */
+  final(): string {
+    if (!this.dec) return "";
+    const rest = this.dec.decode();
+    this.dec = undefined;
+    return rest;
+  }
+}

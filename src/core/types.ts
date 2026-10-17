@@ -53,6 +53,8 @@ export interface ClassifiedEvent {
   summary: string;
   /** Raw matched text (bounded) for diagnostics. */
   raw?: string;
+  /** Recovery should only proceed automatically if a reset time is resolvable. */
+  requiresReset?: boolean;
   rulesetVersion: number;
 }
 
@@ -131,6 +133,12 @@ export interface SessionRecord {
   sessionRef?: string;      // provider session id / thread id / uuid we supplied
   workspace: string;
   taskRef?: string;         // original objective summary (by user or first prompt hash)
+  /** Full original prompt. Persisted ONLY for headless/detached runs (restart
+   * recovery must be able to re-deliver the task); interactive sessions keep it
+   * in memory only (avoids plaintext-at-rest duplication of user content). */
+  taskPrompt?: string;
+  /** Confirmed automatic resumptions performed for this session. */
+  resumeCount: number;
   state: SessionState;
   stateReason?: string;
   lastKind?: EventKind;
