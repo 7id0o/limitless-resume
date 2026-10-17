@@ -14,6 +14,19 @@ Run date: 2026-10-17 (post Phase-1→8 hardening).
 
 Typecheck: `tsc --noEmit` clean. Build: `tsc -p` clean.
 
+## Final-hardening round (2026-10-17, session 2)
+
+| Check | Status |
+|---|---|
+| Full suite after hardening | ✅ 89 passed / 6 skipped (10 files), typecheck + build clean |
+| Windows autostart, non-elevated | ✅ `daemon install` → schtasks ONLOGON correctly attempted first (denied non-elevated) → Startup-folder `.vbs` fallback; `limitless daemon uninstall` removes it; leftover `LimitlessResumeDaemon` task absent |
+| Windows autostart actually launches the daemon | ✅ ran the installed `.vbs` (cscript): `daemon: RUNNING (pid …)`; `daemon stop` clean |
+| scheduled-task `daemon install/uninstall` CLI | ✅ new subcommands wired to the autostart module |
+| Gemini `latest` fallback | ✅ eliminated — `resumeExec` throws without an exact resolved index; supervisor was already parking on ambiguity (e2e Test F) |
+| Gemini `--skip-trust` | ✅ removed from resume delivery (silent workspace-trust bypass); trust prompts classified `APPROVAL_REQUIRED` and parked |
+| Windows shell-arg handling in autostart | ✅ schtasks called without `shell:true` (nested `/TR` quoting broke it before) |
+| stray db row from smoke test | ✅ `4de53c68` cancelled (real user rows untouched) |
+
 ## Clean-install verification (Test J)
 
 `npm pack` → `npm install -g <tarball> --prefix <clean-dir>` → from that prefix:

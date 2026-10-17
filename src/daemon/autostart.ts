@@ -24,31 +24,62 @@ function binPath(): string {
   return process.argv[1] ?? resolve("bin/limitless.mjs");
 }
 
+function startupFolder(): string {
+  return process.env.APPDATA?.trim()
+    ? join(process.env.APPDATA, "Microsoft", "Windows", "Start Menu", "Programs", "Startup")
+    : join(homedir(), "AppData", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs", "Startup");
+}
+
 function run(cmd: string, args: string[]): AutostartResult {
-  const r = spawnSync(cmd, args, { encoding: "utf8", shell: process.platform === "win32", timeout: 30_000 });
+  // IMPORTANT: shell:false. With shell:true, Windows argument re-quoting
+  // mangles /TR values that contain quotes/spaces (schtasks sees '/c').
+  // spawnSync's native argv building quotes each element exactly once, which
+  // is what Windows argument parsing expects.
+  const r = spawnSync(cmd, args, { encoding: "utf8", shell: false, windowsVerbatimArguments: false, timeout: 30_000 });
   const ok = r.status === 0;
-  const detail = ((r.stdout ?? "") + " " + (r.stderr ?? "")).trim().slice(0, 200);
+  const detail = ((r.stdout ?? "") + " " + (r.stderr ?? "")).trim().slice(0, 300);
   return { ok, detail: ok ? detail : `${cmd} failed: ${detail || `exit ${r.status}`}` };
 }
 
 export function installLoginAutostart(configPath?: string): AutostartResult {
   const node = process.execPath;
   const bin = binPath();
-  const extra = configPath ? ` ${JSON.stringify(configPath)}` : "";
-  const cmdline = `"${node}" "${bin}"${extra} daemon start`;
+  // Referenced in ExecStart (systemd) — quote when the path has spaces so the
+  // shell words stay single arguments.
+  const shQ = (p: string) => (/[\s]/.test(p) && !p.startsWith('"') ? `"${p}"` : p);
   switch (process.platform) {
     case "win32": {
-      // schtasks needs the inner quotes; wrap the TR with escaped quotes.
-      const tr = `cmd /c ${cmdline}`;
+      // The task runs node.exe directly — no cmd wrapper, so no nested-quoting
+      // problems inside /TR. Node's own argv quoting (shell:false) gives
+      // schtasks exactly one /TR argument.
+      const trArgs = [node, bin];
+      if (configPath) trArgs.push("--config", configPath);
+      trArgs.push("daemon", "start");
+      const tr = trArgs.map(a => (a.includes(" ") ? `"${a}"` : a)).join(" ");
       const r = run("schtasks", ["/Create", "/F", "/SC", "ONLOGON", "/TN", "LimitlessResumeDaemon", "/TR", tr]);
-      return r.ok ? { ok: true, detail: "scheduled task LimitlessResumeDaemon created (runs at logon)" } : r;
+      if (r.ok) return { ok: true, detail: "scheduled task LimitlessResumeDaemon created (runs at logon)" };
+      // Non-elevated shells cannot create logon-trigger tasks (schtasks says
+      // "Access is denied"). Fall back to the per-user Startup folder, which
+      // needs NO admin rights and runs the same hidden detached daemon.
+      const runCmd = `"${node}" "${bin}"${configPath ? ` --config "${configPath}"` : ""} daemon start`;
+      // VBS double-quote escaping: an inner " becomes "" inside the literal.
+      // Do NOT pre-wrap runCmd again — Run must receive exactly:
+      //   "node.exe" "bin" [--config "x"] daemon start
+      const vbsInner = runCmd.replace(/"/g, '""');
+      const vbs = `CreateObject("WScript.Shell").Run "${vbsInner}", 0, False\n`;
+      try {
+        writeFileSync(join(startupFolder(), "LimitlessResumeDaemon.vbs"), vbs);
+      } catch (e) {
+        return { ok: false, detail: `${r.detail}; Startup-folder fallback failed: ${e}` };
+      }
+      return { ok: true, detail: "user Startup-folder script installed (no admin rights required; scheduled task unavailable in non-elevated session)" };
     }
     case "linux": {
       const unitDir = join(homedir(), ".config/systemd/user");
       mkdirSync(unitDir, { recursive: true });
       const unit = [
         "[Unit]", "Description=Limitless Resume background supervisor", "", "[Install]", "WantedBy=default.target", "",
-        "[Service]", `ExecStart=${node} ${bin}${extra} daemon start`, "Restart=on-failure", "RestartSec=10",
+        `[Service]`, `ExecStart=${shQ(node)} ${shQ(bin)}${configPath ? ` --config ${shQ(configPath)}` : ""} daemon start`, "Restart=on-failure", "RestartSec=10",
       ].join("\n") + "\n";
       try { writeFileSync(join(unitDir, "limitless-resume.service"), unit); } catch (e) { return { ok: false, detail: `cannot write unit: ${e}` }; }
       const r = run("systemctl", ["--user", "daemon-reload"]);
@@ -59,7 +90,7 @@ export function installLoginAutostart(configPath?: string): AutostartResult {
     case "darwin": {
       const dir = join(homedir(), "Library/LaunchAgents");
       mkdirSync(dir, { recursive: true });
-      const plist = `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n  <key>Label</key><string>com.limitless.resume.daemon</string>\n  <key>ProgramArguments</key><array><string>${node}</string><string>${bin}</string>${extra ? `<string>${configPath}</string>` : ""}<string>daemon</string><string>start</string></array>\n  <key>RunAtLoad</key><true/>\n</dict></plist>\n`;
+      const plist = `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n  <key>Label</key><string>com.limitless.resume.daemon</string>\n  <key>ProgramArguments</key><array><string>${node}</string><string>${bin}</string>${configPath ? `<string>--config</string><string>${configPath}</string>` : ""}<string>daemon</string><string>start</string></array>\n  <key>RunAtLoad</key><true/>\n</dict></plist>\n`;
       try { writeFileSync(join(dir, "com.limitless.resume.daemon.plist"), plist); } catch (e) { return { ok: false, detail: `cannot write LaunchAgent: ${e}` }; }
       const r = run("launchctl", ["load", join(dir, "com.limitless.resume.daemon.plist")]);
       return r.ok ? { ok: true, detail: "LaunchAgent loaded" } : r;
@@ -72,11 +103,13 @@ export function installLoginAutostart(configPath?: string): AutostartResult {
 export function uninstallLoginAutostart(): AutostartResult {
   switch (process.platform) {
     case "win32": {
-      const r = run("schtasks", ["/Delete", "/F", "/TN", "LimitlessResumeDaemon"]);
-      if (existsSync("C:\\Windows\\System32\\Tasks\\LimitlessResumeDaemon")) {
-        try { rmSync("C:\\Windows\\System32\\Tasks\\LimitlessResumeDaemon"); } catch { /* access */ }
-      }
-      return { ok: true, detail: r.ok ? "scheduled task deleted" : "task not present" };
+      const r = run("schtasks", ["/Delete", "/F", "/TN", "LimitlessResumeDaemon"]); // not present is fine
+      const vbs = join(startupFolder(), "LimitlessResumeDaemon.vbs");
+      let removedStartup = false;
+      if (existsSync(vbs)) { try { rmSync(vbs); removedStartup = true; } catch { /* keep going */ } }
+      if (removedStartup) return { ok: true, detail: "Startup-folder script removed" };
+      if (r.ok) return { ok: true, detail: "scheduled task deleted" };
+      return { ok: true, detail: "task not present and no Startup script found (nothing to remove)" };
     }
     case "linux": {
       const unit = join(homedir(), ".config/systemd/user/limitless-resume.service");

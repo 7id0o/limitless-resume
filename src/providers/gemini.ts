@@ -77,11 +77,20 @@ export class GeminiAdapter implements ProviderAdapter {
     } catch { return undefined; }
   }
 
-  /** Build resume from a resolved list index (from --list-sessions parsing). */
+  /**
+   * Build resume from a resolved list index (from --list-sessions parsing).
+   * Throws when no exact index was resolved — callers must not be able to
+   * silently resume "latest" (that would continue a different conversation).
+   * We do NOT pass --skip-trust: silently trusting the workspace would bypass
+   * the provider's workspace-trust/approval boundary (security §8). If gemini
+   * instead shows its trust prompt, the supervisor parks the session for the
+   * user; users who explicitly want it can add --skip-trust via config.
+   *   providers.gemini.adapterArgs = ["--skip-trust"]
+   */
   resumeExec(opts: ResumeOptions & { index?: string }): LaunchSpec {
-    const idx = opts.index ?? "latest";
+    if (!opts.index) throw new Error("gemini resume requires an exactly-resolved session index — refusing to fall back to 'latest' (resume the session manually or fix identity resolution)");
     return {
-      argv: [bin(opts.binOverride), "-r", idx, "-p", opts.continuation, "--skip-trust"],
+      argv: [bin(opts.binOverride), "-r", opts.index, "-p", opts.continuation, ...(opts.adapterArgs ?? [])],
       cwd: opts.workspace, usePty: false, streamFormat: "text",
     };
   }

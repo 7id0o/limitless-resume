@@ -2,9 +2,11 @@
 
 Verified against: codex-cli 0.161.0, Claude Code 2.1.263, Gemini CLI 0.53.1, Windows 11 (primary test environment), Node 22.19.
 
+**Live-verified during final hardening (2026-10-17):** Windows daemon autostart installs and removes cleanly without elevation (scheduled task attempted first; per-user Startup-folder script fallback); the Startup script demonstrably launches the daemon (verified `daemon: RUNNING`); `daemon install`/`uninstall` CLI commands exist alongside the setup-wizard question.
+
 ## Provider-level
 
-1. **Gemini CLI session resumption is index-based.** `--resume` accepts `latest` or a list index, not a UUID, in 0.53.1. LIMITLESS RESUME supplies its own `--session-id <uuid>` at launch and resolves it against `--list-sessions` at wake time by **exact UUID match only**. If the mapping cannot be verified (deleted session, ambiguous listing), the supervisor parks the session and asks you — it will never silently resume the newest conversation.
+1. **Gemini CLI session resumption is index-based.** `--resume` accepts `latest` or a list index, not a UUID, in 0.53.1. LIMITLESS RESUME supplies its own `--session-id <uuid>` at launch and resolves it against `--list-sessions` at wake time by **exact UUID match only**. The adapter now *throws* rather than defaulting to `latest`, so no code path can resume the newest conversation silently; if the mapping cannot be verified (deleted session, ambiguous listing), the supervisor parks the session and asks you. We also no longer pass `--skip-trust` (it would silently trust the workspace); a folder-trust prompt is classified as an approval prompt and parks the session. Users who explicitly want it can add `--skip-trust` themselves via `providers.gemini.adapterArgs`.
 2. **Codex interactive resume is pick-by-id.** `codex exec resume <id>` works non-interactively; `codex resume <id>` rebuilds a TUI. Attaching to an *external, already-running* interactive TUI process is not attempted; it would require PTY injection into a process the supervisor did not launch (out of scope by design).
 3. **Claude Code structured events** (`stream-json`) include `session_id` — captured. But Claude's textual reset times ("resets at 4:30 PM") lack timestamps of a timezone, so they are resolved under the local-clock assumption, always recorded in `resetBasis`/`assumption` for auditability.
 4. **Provider text rules are version-coupled.** Wording changes in a provider update may weaken text detection temporarily; rewiring the ruleset is one file (`src/detect/rules.ts`), and structured-event detection takes precedence where providers offer it.
@@ -13,7 +15,7 @@ Verified against: codex-cli 0.161.0, Claude Code 2.1.263, Gemini CLI 0.53.1, Win
 ## System-level
 
 6. **Power loss stops waiting.** A supervisor cannot honor a wake time while the machine is off. On restart, sessions persist and resume at the next natural opportunity (the wake time is reloaded from state; a stale time resumes immediately).
-7. **Daemon autostart is opt-in and best-effort.** `limitless daemon start` keeps supervision in one background process, and `limitless setup` can install login autostart (Windows scheduled task / systemd user unit / LaunchAgent) *only with explicit consent*. OS logout/shutdown still stops execution — a supervisor cannot honor wake times while the machine is logged off; wake times persist and are recovered on the next start.
+7. **Daemon autostart is opt-in and two-tier.** `limitless daemon start` keeps supervision in one background process. `limitless daemon install` (or the setup wizard) installs login autostart *only with explicit consent*: a Windows scheduled task when the session is elevated, otherwise a per-user Startup-folder script (no admin rights needed — both verified live); systemd user unit on Linux; LaunchAgent on macOS. OS logout/shutdown still stops execution — a supervisor cannot honor wake times while the machine is logged off; wake times persist and are recovered on the next start.
 8. **Windows `node-pty` build is environment-dependent.** The pipe fallback covers all core behavior without it (including interactive attach); visual TUI fidelity may drop slightly.
 
 ## Guarantee-level
