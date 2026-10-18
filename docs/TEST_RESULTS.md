@@ -65,12 +65,24 @@ Typecheck: `tsc --noEmit` clean. Build: `tsc -p` clean.
 | Check | Codex | Claude | Gemini |
 |---|---|---|---|
 | Executable discovery | ✅ | ✅ | ✅ |
-| Version probe | ✅ 0.161.0 | ✅ 2.1.263 | ✅ 0.53.1 |
+| Version probe | ✅ 0.163.0 (live) | ✅ 2.1.263 (live) | ✅ 0.53.1 (live) |
 | Resume syntax in `--help` | ✅ (`exec resume`, `--last`, `queue`) | ✅ (`--resume`, `--continue`, `stream-json`) | ✅ (`--resume`, `--session-id`, `--list-sessions`) |
 | Supervised child round-trip | ✅ | ✅ | ✅ |
 | Real billable continuation | ⏸️ SKIPPED | ⏸️ SKIPPED | ⏸️ SKIPPED |
 
 SKIPPED ≠ FAILED: per spec §17, flows that need real auth or spend are not claimed as passing without explicit user authorization (`LIMITLESS_ALLOW_REAL=1` is the documented opt-in hook).
+
+## Live probe round — real CLIs, zero billing (2026-10-18, user-authorized)
+
+Probe design: every resume argv shape was executed against the **real installed CLI** with a **fabricated UUID** (valid format, guaranteed nonexistent). The CLI therefore fails at session resolution — before any API turn — proving argv/flag validity and failure ordering without billing.
+
+| Provider | Live verdict |
+|---|---|
+| Codex `codex exec resume <id> <prompt> --json --skip-git-repo-check` | ✅ argv accepted; flags confirmed in live `--help` (0.163.0); fabricated id → `no rollout found for thread id …` (exit path, no turn) |
+| Claude `claude -p --resume <id> --output-format=stream-json --verbose <prompt>` | ✅ argv accepted (2.1.263); CLI emitted the exact `stream-json` `result` event schema our parser consumes: `total_cost_usd: 0`, `num_turns: 0`, errors present |
+| Gemini `--list-sessions` → `exactIndexFromListing` | ✅ real listing from a machine with real gemini history fed through the production parser: exact/exact-dup/absent/fabricated all resolve to the documented behavior (index or `undefined` — never `latest`) |
+
+Residual after this round: gemini's numbered listing format (`1. <ts> (<uuid>)`) is validated from CLI documentation + unit fixtures, but has **not** been captured from a new live billable session (creating one requires a real prompt — still an authorized `LIMITLESS_ALLOW_REAL=1` action). The end-to-end "quota exhaustion → wake → deliver continuation → completion" chain on real provider quota likewise remains mock-verified only by design.
 
 ## Notable defects found & fixed during validation
 

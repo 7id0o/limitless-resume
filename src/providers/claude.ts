@@ -9,6 +9,9 @@ import { extractStructured, type StructuredExtraction } from "./structured.ts";
  *   claude --resume <session-id>               — interactive resume by id
  *   claude -c / --continue                     — continue most recent conversation
  *   claude -p --resume <id> --output-format=stream-json — non-interactive resume
+ * Live probe (2026-10-18, 2.1.263): the resume argv shape is accepted and the
+ * CLI emits the `stream-json` result event consumed by this adapter's parser;
+ * a nonexistent session id is rejected before any API turn (cost 0, turns 0).
  * Auth/permission settings are never modified by this adapter.
  */
 
