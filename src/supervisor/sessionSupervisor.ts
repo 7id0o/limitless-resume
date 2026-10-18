@@ -10,6 +10,7 @@ import { AgentProcessFactory } from "./process.ts";
 import type { AppConfig } from "../config/config.ts";
 import { isTerminal } from "../core/stateMachine.ts";
 import { classify, classifyInteractive, isAutoResumeGrade, kindRequiresUserAttention, type StructuredCandidate } from "../detect/classifier.ts";
+import { splitStructuredSegments } from "../providers/structured.ts";
 import type { ClassifiedEvent, EventKind } from "../core/types.ts";
 import { parseResetTime, formatLocal, formatDuration } from "../time/resetTime.ts";
 import type { ProviderId } from "../detect/rules.ts";
@@ -316,34 +317,40 @@ export class SessionSupervisor {
 
   private handleLine(line: string): void {
     const { adapter, store, clock } = this.ctx;
-    if (adapter.capabilities.structuredEvents && line.trimStart().startsWith("{")) {
-      const ext = adapter.parseStreamLine(line);
-      for (const ref of ext.sessionRefs) {
-        if (ref && ref !== this.res.sessionRef) {
-          store.updateSession(this.session.id, { sessionRef: ref });
-        }
-      }
-      // Confirmation: any agent activity after delivery confirms the op.
-      if (this.res.resumeOpState === "sent-unconfirmed" && ext.candidates.some(c => c.kind !== "INFO")) {
-        const rid = this.res.resumeOpId;
-        if (rid) {
-          const op = this.ctx.store.resumeOp(rid);
-          if (op && op.state === "sent-unconfirmed") {
-            // Single authoritative increment: coordinator.markConfirmed() bumps
-            // exactly once. Duplicate structured events are deduplicated by the
-            // op-state guard; calling bumpResumeCount here would multiply-count
-            // one successful resumption (recorded 3x historically).
-            this.ctx.coordinator.markConfirmed(op);
-            this.applyEvent({
-              kind: "INFO", confidence: 1, source: "structured",
-              summary: "resumed agent activity observed; continuation confirmed", rulesetVersion: 0,
-            });
+    if (adapter.capabilities.structuredEvents && line.includes(`{"`)) {
+      const clean = line.trimStart().startsWith("{");
+      const segs = clean ? [line] : splitStructuredSegments(line);
+      for (const seg of segs) {
+        const ext = adapter.parseStreamLine(seg);
+        for (const ref of ext.sessionRefs) {
+          if (ref && ref !== this.res.sessionRef) {
+            store.updateSession(this.session.id, { sessionRef: ref });
           }
         }
+        // Confirmation: any agent activity after delivery confirms the op.
+        if (this.res.resumeOpState === "sent-unconfirmed" && ext.candidates.some(c => c.kind !== "INFO")) {
+          const rid = this.res.resumeOpId;
+          if (rid) {
+            const op = this.ctx.store.resumeOp(rid);
+            if (op && op.state === "sent-unconfirmed") {
+              // Single authoritative increment: coordinator.markConfirmed() bumps
+              // exactly once. Duplicate structured events are deduplicated by the
+              // op-state guard; calling bumpResumeCount here would multiply-count
+              // one successful resumption (recorded 3x historically).
+              this.ctx.coordinator.markConfirmed(op);
+              this.applyEvent({
+                kind: "INFO", confidence: 1, source: "structured",
+                summary: "resumed agent activity observed; continuation confirmed", rulesetVersion: 0,
+              });
+            }
+          }
+        }
+        const ev = classify(this.res.provider as ProviderId, seg, ext.candidates.filter(c => c.kind !== "INFO"));
+        if (ev) this.applyEvent(ev);
       }
-      const ev = classify(this.res.provider as ProviderId, line, ext.candidates.filter(c => c.kind !== "INFO"));
-      if (ev) this.applyEvent(ev);
-      return;
+      if (clean) return; // clean JSONL line: prose rules add nothing here
+      // Glued blob (newline-stripped stream): fall through so textual rules
+      // still see the prose inside it (interruption wording, reset clock …).
     }
     // Confirmation via plain-text streams too — resumed child said anything meaningful.
     if (this.res.resumeOpState === "sent-unconfirmed" && this.outputBytes > CONFIRM_MIN_OUTPUT_BYTES && !isTerminal(this.res.state)) {

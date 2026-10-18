@@ -129,6 +129,44 @@ function fromObj(obj: Record<string, unknown>): { kind: EventKind; c?: Structure
   return { kind: "INFO", c: { kind: "INFO", summary: `structured event ${t || "unknown"}` } };
 }
 
+/**
+ * Newline-stripped JSONL repair (live codex 0.163.0 finding): Windows pipe
+ * redirection coalesces `exec --json` events into ONE blob without separators
+ * and glues stderr text (including brace-bearing Rust debug output) in front.
+ * A string-aware brace-matching walk recovers each balanced `{...}` object;
+ * JSON.parse gates every candidate, so garbage segments are simply dropped.
+ */
+export function splitStructuredSegments(line: string): string[] {
+  const out: string[] = [];
+  let i = line.indexOf("{");
+  while (i !== -1 && i < line.length) {
+    let depth = 0, inStr = false, esc = false, j = i, closed = false;
+    for (; j < line.length; j++) {
+      const c = line[j];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (c === "\\") esc = true;
+        else if (c === '"') inStr = false;
+        continue;
+      }
+      if (c === '"') { inStr = true; continue; }
+      if (c === "{") depth++;
+      else if (c === "}") {
+        depth--;
+        if (depth === 0) { closed = true; j++; break; }
+      }
+    }
+    if (closed) {
+      const cand = line.slice(i, j);
+      try { JSON.parse(cand); out.push(cand); i = j; continue; } catch { /* not an object; move on */ }
+    }
+    const next = line.indexOf("{", i + 1);
+    if (next === -1) break;
+    i = next;
+  }
+  return out;
+}
+
 /** Best-effort structured line parse; returns nothing for plain text. */
 export function extractStructured(provider: ProviderId, line: string): StructuredExtraction {
   if (!line.startsWith("{")) return { candidates: [], sessionRefs: [] };

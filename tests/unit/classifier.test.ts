@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { classify, isAutoResumeGrade, kindRequiresUserAttention, AUTO_RESUME_THRESHOLD } from "../../src/detect/classifier.ts";
+import { parseResetTime } from "../../src/time/resetTime.ts";
 
 describe("classifier", () => {
   it("A: quota exhaustion text with reset time (codex wording)", () => {
@@ -7,6 +8,27 @@ describe("classifier", () => {
     expect(ev.kind).toBe("QUOTA_EXHAUSTED");
     expect(ev.confidence).toBeGreaterThanOrEqual(AUTO_RESUME_THRESHOLD);
     expect(isAutoResumeGrade(ev)).toBe(true);
+  });
+
+  // Real-world regression (live codex 0.163.0): Windows strips newlines from the
+  // pipe stream, the whole turn arrives as one glued blob, and the reset time
+  // ("... or try again at 7:27 PM.") sits at the TAIL — past every head-only
+  // bound. The stored raw must preserve the tail so the parser can resolve it.
+  it("C-tail: glued blob keeps the reset-time tail; parseResetTime resolves from stored raw", () => {
+    const blob =
+      "Reading additional input from stdin..." +
+      '{"type":"thread.started","thread_id":"01a14f08-a6ef-7431-a342-c40d34d909cd"}' +
+      "2026-10-18T12:42:11.705794Z ERROR rmcp::transport::worker: worker quit with fatal: Transport channel closed, when AuthRequired" +
+      '{"type":"turn.started"}' +
+      '{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Exceeded skills context budget. All skill descriptions were removed and 1097 additional skills were not included."}' +
+      '{"type":"error","message":"You\'ve hit your usage limit. Upgrade to Pro, visit https://chatgpt.com/settings/usage to purchase more credits or try again at 7:27 PM."}';
+    const ev = classify("codex", blob)!;
+    expect(ev.kind).toBe("QUOTA_EXHAUSTED");
+    expect(ev.requiresReset).toBe(true);
+    expect(ev.raw).toContain("7:27 PM");
+    const parsed = parseResetTime(ev.raw!, Date.now(), { wallClockAssumesLocal: true });
+    expect(parsed.atMs).toBeDefined();
+    expect(parsed.basis).toBe("provider-local-clock");
   });
 
   it("structured quota events outrank text rules", () => {

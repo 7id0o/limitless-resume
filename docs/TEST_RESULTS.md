@@ -14,6 +14,25 @@ Run date: 2026-10-18 (bug-audit verification round).
 
 Typecheck: `tsc --noEmit` clean. Build: `tsc -p` clean.
 
+## LIVE real-quota probe round (2026-10-18, explicitly user-authorized)
+
+First REAL quota-exhaustion → wake → auto-resume chain attempt against production codex 0.163.0. Three genuine defects were found on real provider streams and fixed the same hour:
+
+| # | Defect (real-stream finding) | Root cause | Fix + test |
+|---|---|---|---|
+| R1 | Headless run hung forever: real `codex exec` printed `Reading additional input from stdin...` and never started | pipe spawn used `stdio:["pipe","pipe","pipe"]` — stdin stayed open; codex/claude headless read stdin to EOF before anything | stdin → `"ignore"` (nothing ever writes a headless pipe child); `tests/unit/stdinEof.test.ts` (real child signals on EOF, hung-variant times out at code 7) |
+| R2 | Real limit message detected, but reset time NOT extracted → parked `WAITING_FOR_USER` instead of scheduling the wake | the glued blob (Windows strips newlines) hit the classifier's head-only 600-char bound; "…or try again at 7:27 PM." is at the TAIL — truncated before `parseResetTime` saw it | `headTail()` bounds (head 300 + tail 300) in text+interactive classification; `classifier.test.ts` C-tail test on the verbatim real message |
+| R3 | Newline-stripped `exec --json` stream: `thread.started` never parsed → resume would have had NO session id | first glued char isn't `{`, so the whole structured path was skipped | `splitStructuredSegments()`: string-aware brace-matching walk + JSON.parse gate; recovered thread id, turn objects, errors; `quota-stream.test.ts` on the verbatim real blob |
+
+**Live outcome after fixes (session `8c3ec70a…`, workspace `C:\Temp\lr-real-probe`):**
+
+- Real codex child launched under supervision, real task delivered, real quota exhaustion captured from real provider output
+- **Real provider reset time parsed**: "try again at 7:27 PM" → wake armed 07:29PM local (safety margin), `session_ref` = real codex thread id, `resume_count = 0`, state `WAITING_FOR_RESET` — supervision held for 3h 29m without touching quota
+- The armed wake fires at 19:29 JST and executes `codex exec resume <real-thread-id> <continuation> --json --skip-git-repo-check` against the real conversation — the final real-resume verification runs at that time
+- Cross-process `limitless cancel` verified THREE times live on real children (incl. one genuinely deadlocked process): "process tree terminated", `isPidAlive=false`, no zombie left
+
+Suite after R1–R3: **105 passed / 6 skipped (13 files)**, typecheck + build clean.
+
 ## Bug-audit verification round (2026-10-18)
 
 Fresh defect audit against the 8 shipped bugs; one regression was still live and is now fixed with regression tests:
