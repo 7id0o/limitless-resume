@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Store } from "../../src/persist/store.ts";
+import { Store, isPidAlive } from "../../src/persist/store.ts";
 import { SessionManager } from "../../src/supervisor/manager.ts";
 import { SessionSupervisor } from "../../src/supervisor/sessionSupervisor.ts";
 import { FakeClock } from "../../src/core/clock.ts";
@@ -21,6 +21,7 @@ let root: string;
 let store: Store;
 let clock: FakeClock;
 let mgr: SessionManager;
+const startedSups: SessionSupervisor[] = [];
 const log = new StructuredLogger({ level: "error", quiet: true, timestamps: false });
 const RECEIVED_ARGS = ".limitless-received-args.json";
 
@@ -32,7 +33,11 @@ beforeEach(() => {
   mgr = new SessionManager(testConfig(root, "codex", "unused"), store, clock, log);
 });
 
-afterEach(() => {
+afterEach(async () => {
+  // Tree-kill any surviving supervised children first (stop() verifies), so a
+  // failing test never leaks a 120s mock around to poison the next cleanup.
+  for (const s of startedSups) { try { await s.stop(); } catch { /* already stopped */ } }
+  startedSups.length = 0;
   mgr.dispose();
   store.close();
   rmRfRetry(root);
@@ -60,6 +65,7 @@ async function startSession(ws: string, provider: ProviderId, opts: { interactiv
   });
   const sup = new SessionSupervisor(localMgr.ctxFor(provider, opts.interactive ?? false), session);
   sup.taskPrompt = opts.taskPrompt;
+  startedSups.push(sup);
   await sup.start();
   return { session, sup, bin };
 }
@@ -192,5 +198,109 @@ describe("Phase-7 regressions", () => {
     await new Promise(r => setTimeout(r, 100));
     expect(store.getSession(session.id)!.state).toBe("CANCELLED");
     expect(store.countResumeOps(session.id)).toBe(0);
+  });
+
+  // ---------------------------------------------------------------- Test C1
+  it("Test C1 — cross-process cancel TERMINATES the running child (verified), not just a DB row", async () => {
+    const ws = mkdtempSync(join(root, "wsc1-"));
+    const { session, sup } = await startSession(ws, "codex", { scenario: "sleep-long", taskPrompt: "long task" });
+    await waitForState(session.id, "RUNNING");
+    const childPid = (sup as unknown as { activeChildPid?: number }).activeChildPid;
+    expect(childPid).toBeGreaterThan(0);
+    expect(isPidAlive(childPid!)).toBe(true); // a REAL process is running
+
+    // A second store handle stands in for an independent CLI process.
+    const cliStore = new Store(join(root, "state.db"));
+    // The supervisor runs in THIS test process (in-process harness), so ownership
+    // is self: externalOwner() correctly returns undefined (pid === process.pid).
+    // Its foreign-liveness logic is unit-covered in control-plane.test.ts.
+    const owner = cliStore.ownerInfo(session.id);
+    expect(owner).toBeDefined(); // live ownership tracked
+    expect(owner!.pid).toBe(process.pid);
+    const req = cliStore.requestControl(session.id, "cancel");
+    // The owner processes the channel on its heartbeat tick (≤5s cadence in prod);
+    // we invoke the tick handler directly for deterministic test timing.
+    await (sup as unknown as { applyControlRequests: () => Promise<void> }).applyControlRequests();
+    const done = await cliStore.waitForControl(req.id, 15_000);
+    cliStore.close();
+
+    // Verified outcome only — never a DB-write-only success.
+    expect(done?.status).toBe("done");
+    expect(done?.detail ?? "").toContain("terminated");
+    expect(isPidAlive(childPid!)).toBe(false);
+    expect(store.getSession(session.id)!.state).toBe("CANCELLED");
+    // No future continuation: a full day after a hypothetical reset.
+    await clock.advance(24 * 3600 * 1000);
+    await new Promise(r => setTimeout(r, 100));
+    expect(store.countResumeOps(session.id)).toBe(0);
+  });
+
+  // ---------------------------------------------------------------- Test P1
+  it("Test P1 — cross-process pause stops the running child (documented semantics) and re-arming never duplicates it", async () => {
+    const ws = mkdtempSync(join(root, "wsp1-"));
+    writeMockLauncher(ws, "codex", "echo-task");
+    const { session, sup } = await startSession(ws, "codex", { scenario: "sleep-long", taskPrompt: "pausable work" });
+    await waitForState(session.id, "RUNNING");
+    const childPid = (sup as unknown as { activeChildPid?: number }).activeChildPid!;
+    expect(isPidAlive(childPid)).toBe(true);
+
+    const cliStore = new Store(join(root, "state.db"));
+    const req = cliStore.requestControl(session.id, "pause");
+    await (sup as unknown as { applyControlRequests: () => Promise<void> }).applyControlRequests();
+    const done = await cliStore.waitForControl(req.id, 15_000);
+    cliStore.close();
+    expect(done?.status).toBe("done");
+    expect(isPidAlive(childPid)).toBe(false);           // running agent actually stopped
+    expect(store.getSession(session.id)!.state).toBe("PAUSED");
+    // PAUSED must never be auto-reactivated by wake timers (user intent wins).
+    await clock.advance(24 * 3600 * 1000);
+    await new Promise(r => setTimeout(r, 100));
+    expect(store.getSession(session.id)!.state).toBe("PAUSED");
+  });
+
+  // ---------------------------------------------------------------- Test FP2
+  it("Test FP2 — workspace fingerprint survives a supervisor restart; external changes park recovery", async () => {
+    const ws = mkdtempSync(join(root, "wsfp2-"));
+    const { session } = await startSession(ws, "codex", { scenario: "quota-with-reset", taskPrompt: "fp test" });
+    await waitForState(session.id, "WAITING_FOR_RESET");
+    // The quota-pause capture is now PERSISTED (Bug 7).
+    expect((store.getSession(session.id) as unknown as { fpAtQuota?: string }).fpAtQuota).toBeTruthy();
+
+    // Simulate a process restart: brand-new supervisor over the same store.
+    const rec = store.getSession(session.id)!;
+    const sup2 = new SessionSupervisor(mgr.ctxFor("codex", false), rec);
+    await sup2.start();
+
+    // External edit AFTER the quota pause (and after the restart).
+    const before = (store.getSession(session.id) as unknown as { fpAtQuota?: string }).fpAtQuota;
+    writeFileSync(join(ws, "external-change-" + Date.now() + ".txt"), "external edit");
+    const afterPersisted = store.getSession(session.id) as unknown as { fpAtQuota?: string };
+    expect(afterPersisted.fpAtQuota).toBe(before); // untouched by restart
+
+    // Wake fires: the restarted supervisor MUST detect the external change it
+    // inherited from disk and park, never blindly continuing.
+    await (sup2 as unknown as { wakeCheck: (r: string) => Promise<void> }).wakeCheck("test");
+    await new Promise(r => setTimeout(r, 50));
+    const afterWake = store.getSession(session.id)!;
+    expect(afterWake.state).toBe("WAITING_FOR_USER");
+    expect(afterWake.stateReason ?? "").toMatch(/workspace|continuity/i);
+    expect(store.countResumeOps(session.id)).toBe(0); // nothing dispatched
+  });
+
+  // ---------------------------------------------------------------- Test B8
+  it("Test B8 — duplicate structured confirmations count exactly ONE successful resumption", async () => {
+    const ws = mkdtempSync(join(root, "wsb8-"));
+    const { session, sup } = await startSession(ws, "codex", { scenario: "quota-with-reset", taskPrompt: "count-me-once" });
+    await waitForState(session.id, "WAITING_FOR_RESET");
+    await clock.advance(10_000);
+    await waitFor(() => (store.getSession(session.id)?.resumeOpState ?? "") === "sent-unconfirmed", 20_000);
+    // Simulate duplicate delivery confirmations from duplicate structured events
+    // — the guard must collapse them into exactly one counted resumption.
+    const completedLine = JSON.stringify({ type: "turn.completed" });
+    (sup as unknown as { handleLine: (l: string) => void }).handleLine(completedLine);
+    (sup as unknown as { handleLine: (l: string) => void }).handleLine(completedLine);
+    (sup as unknown as { handleLine: (l: string) => void }).handleLine(completedLine);
+    expect(store.getSession(session.id)!.resumeCount).toBe(1); // exactly once (was 3 before the fix)
+    expect(store.getSession(session.id)!.resumeOpState).toBe("confirmed");
   });
 });

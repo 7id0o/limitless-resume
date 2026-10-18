@@ -14,6 +14,8 @@ import type { ClassifiedEvent, EventKind } from "../core/types.ts";
 import { parseResetTime, formatLocal, formatDuration } from "../time/resetTime.ts";
 import type { ProviderId } from "../detect/rules.ts";
 import { drainStreamBuffer, Utf8ChunkDecoder } from "./streamBuffer.ts";
+import { killTreePid } from "./treeKill.ts";
+import { isPidAlive, type SessionRecordWithMeta } from "../persist/store.ts";
 
 /**
  * Session supervisor engine (spec §7): owns one agent session. Runs the FSM,
@@ -46,6 +48,8 @@ export class SessionSupervisor {
   private fpAtQuota?: WorkspaceFingerprint;
   private lowConfidenceRepeat = 0;
   private childKiller?: () => void;
+  /** Handle for verified control-plane termination (cancel/pause). */
+  private activeProc?: { exited: Promise<{ code: number | null; signal: string | null }> };
   /** Original task prompt (in-memory only). Set by the manager from RunSpec. */
   taskPrompt?: string;
 
@@ -72,6 +76,12 @@ export class SessionSupervisor {
     const res = this.res;
     if ((res.state === "WAITING_FOR_RESET" || res.state === "PAUSED" || (res.state === "INITIALIZING" && res.sessionRef))) {
       // Recovery path after supervisor restart (spec §9/§16-Test6).
+      // Restore the persisted quota-pause fingerprint (Bug 7): without it a
+      // restarted supervisor would skip external-change detection entirely.
+      const fpRaw = (this.res as SessionRecordWithMeta).fpAtQuota ?? (this.session as SessionRecordWithMeta).fpAtQuota;
+      if (!this.fpAtQuota && fpRaw) {
+        try { this.fpAtQuota = JSON.parse(fpRaw) as WorkspaceFingerprint; } catch { /* corrupt fp: ignore, proceed with fresh capture */ }
+      }
       this.apply({
         state: "WAITING_FOR_RESET",
         reason: "restored persisted session; wake time reloaded",
@@ -100,6 +110,7 @@ export class SessionSupervisor {
 
     const token = ++this.childToken;
     this.activeChildPid = attach.pid;
+    this.activeProc = { exited: new Promise(resolve => attach.onExit(exit => resolve(exit))) };
     if (attach.pid) store.updateSession(this.session.id, { detachPid: attach.pid, state: "RUNNING" });
     else store.updateSession(this.session.id, { state: "RUNNING" });
     this.outputBytes = 0;
@@ -122,6 +133,8 @@ export class SessionSupervisor {
     const { scheduler, clock, store } = this.ctx;
     if (isTerminal(this.res.state)) { store.releaseSession(this.session.id); return; }
     store.heartbeat(this.session.id);
+    // Cross-process control plane: execute any pending CLI cancel/pause first.
+    await this.applyControlRequests();
     const res = this.res;
     if (res.state === "WAITING_FOR_RESET" && res.nextWakeAtMs && clock.nowMs() >= res.nextWakeAtMs) {
       await this.wakeCheck("quota-reset-watchdog");
@@ -133,9 +146,66 @@ export class SessionSupervisor {
   async stop(_cancel?: boolean): Promise<void> {
     const { scheduler, store } = this.ctx;
     scheduler.cancel(this.session.id);
-    this.childKiller?.();
+    // Real teardown: tree-kill the supervised child and VERIFY it is gone;
+    // releasing ownership without that would leak a running agent client
+    // (Phase 2: never report success on a DB write alone).
+    const pid = this.activeChildPid;
+    if (pid) {
+      const r = await killTreePid(pid, 5_000);
+      store.audit("child-tree-kill", `session=${this.session.id} pid=${pid} killed=${r.killed} (${r.detail})`);
+      this.childKiller?.(); // belt & suspenders for attach-path wrappers
+    }
+    this.activeChildPid = undefined;
+    this.childKiller = undefined;
+    this.activeProc = undefined;
     store.releaseSession(this.session.id);
     store.audit("supervisor-stop", `session=${this.session.id}`);
+  }
+
+  /**
+   * Cross-process control plane (Phase 2): the CLI writes a control_requests
+   * row; the OwNING supervisor — the authoritative process lifecycle owner —
+   * executes it here from its ≤5s heartbeat tick and records a VERIFIED
+   * outcome. The CLI never merely flips DB rows for a live owner.
+   */
+  async applyControlRequests(): Promise<void> {
+    const { store } = this.ctx;
+    const req = store.takePendingControl(this.session.id);
+    if (!req) return;
+    const target = req.action === "cancel" ? "CANCELLED" : "PAUSED";
+    const r = await this.forceStop(target, `${req.action} by user (control channel)`);
+    store.completeControl(req.id, r.verified ? "done" : "failed", r.detail);
+  }
+
+  /** Terminate to a terminal/paused target with tree-kill + exit verification. */
+  private async forceStop(target: "CANCELLED" | "PAUSED", reason: string): Promise<{ verified: boolean; detail: string }> {
+    const { store, scheduler } = this.ctx;
+    scheduler.cancel(this.session.id);
+    const pid = this.activeChildPid;
+    let verified = true;
+    let detail = "no child process";
+    if (pid) {
+      const r = await killTreePid(pid, 5_000);
+      detail = `child pid ${pid}: ${r.detail}`;
+      if (r.killed) {
+        if (this.activeProc) {
+          const loser = { code: null as number | null, signal: "killed-by-controller" };
+          const win = await Promise.race([this.activeProc.exited, new Promise<typeof loser>(resolve => setTimeout(() => resolve(loser), 2_000))]);
+          if (win === loser) { verified = false; detail += "; exit event not observed"; }
+        }
+        if (isPidAlive(pid)) { verified = false; detail += "; pid still alive"; }
+      } else {
+        verified = false;
+      }
+    }
+    this.childKiller?.();
+    this.childKiller = undefined;
+    this.activeChildPid = undefined;
+    this.activeProc = undefined;
+    store.updateSession(this.session.id, { state: target, stateReason: reason, nextWakeAtMs: undefined, wakeReason: undefined });
+    store.releaseSession(this.session.id);
+    store.audit(`control-${target.toLowerCase()}`, `session=${this.session.id} verified=${verified} (${detail})`);
+    return { verified, detail };
   }
 
   /* ================= launching / monitoring ================= */
@@ -172,6 +242,7 @@ export class SessionSupervisor {
     const factory = new AgentProcessFactory(this.log);
     const { proc, onData } = await factory.spawn(spec);
     this.activeChildPid = proc.pid;
+    this.activeProc = proc;
     const token = ++this.childToken;
     this.utf8acer = new Utf8ChunkDecoder();
     this.childKiller = () => { try { proc.kill("SIGKILL"); } catch { /* gone */ } };
@@ -258,9 +329,11 @@ export class SessionSupervisor {
         if (rid) {
           const op = this.ctx.store.resumeOp(rid);
           if (op && op.state === "sent-unconfirmed") {
+            // Single authoritative increment: coordinator.markConfirmed() bumps
+            // exactly once. Duplicate structured events are deduplicated by the
+            // op-state guard; calling bumpResumeCount here would multiply-count
+            // one successful resumption (recorded 3x historically).
             this.ctx.coordinator.markConfirmed(op);
-            this.ctx.store.bumpResumeCount(this.session.id);
-            this.ctx.store.bumpResumeCount(this.session.id);
             this.applyEvent({
               kind: "INFO", confidence: 1, source: "structured",
               summary: "resumed agent activity observed; continuation confirmed", rulesetVersion: 0,
@@ -396,6 +469,7 @@ export class SessionSupervisor {
 
     this.apply({ state: "RATE_LIMITED", reason: why });
     this.fpAtQuota = fingerprint(res.workspace); // capture while agent is idle
+    this.ctx.store.setSessionFingerprint(res.id, JSON.stringify(this.fpAtQuota));
     const withMargin = basis === "conservative-policy" ? at : at + cfg.resumeSafetyMarginMs;
     this.apply({
       state: "WAITING_FOR_RESET", reason: why,
@@ -498,7 +572,10 @@ export class SessionSupervisor {
     const { store, coordinator } = this.ctx;
     const res = this.res;
     const op = coordinator.commit(res, resumeSpec.argv, "exec-resume");
-    store.updateSession(res.id, { state: "RESUMING", retryCount: res.retryCount + 1, lastError: undefined });      this.log.info("resuming session", { sessionId: res.id, op: op.id, argv: resumeSpec.argv.join(" ") });
+    store.updateSession(res.id, { state: "RESUMING", retryCount: res.retryCount + 1, lastError: undefined });
+    // The fingerprint belongs to this quota window only; clear it on delivery
+    // so a later wake re-captures fresh continuity evidence (Bug 7 hygiene).
+    store.setSessionFingerprint(res.id, null);      this.log.info("resuming session", { sessionId: res.id, op: op.id, argv: resumeSpec.argv.join(" ") });
     await this.spawn({ argv: resumeSpec.argv, cwd: resumeSpec.cwd, usePty: resumeSpec.usePty, streamFormat: resumeSpec.streamFormat }, "non-interactive");
     // Delivered only when the child is actually running.
     if (this.activeChildPid) {
