@@ -11,7 +11,7 @@
  * Behavior is driven by an env var LIMITLESS_MOCK_SCENARIO:
  *   completion | quota-with-reset | quota-persistent | quota-no-reset
  *   auth-fail | approval-pending | crash-after-limit | lossy-continue
- *   version-drift
+ *   sleep-long | version-drift
  * Session identity is durably kept in <workspace>/.limitless-mock-sessions/<provider>.json
  */
 
@@ -191,6 +191,17 @@ switch (scenario) {
     out([codexStarted(`echo_${Date.now()}`), JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "PROMPT=" + (args.prompt ?? "") } }), codexCompleted()]);
     process.exitCode = 0; break;
   }
+  case "sleep-long": {
+    // Process-control fixture (cancel/pause of a RUNNING child): starts, emits
+    // structured activity, then stays alive so tests can prove real termination.
+    const s = saveSession();
+    REF = s.ref;
+    out(provider === "codex" ? [codexStarted(s.ref), codexActivity("long-running work")] :
+        provider === "claude" ? [claudeInit(s.ref), claudeResult(true, "working...")] :
+        [geminiHeader(), "working..."]);
+    await sleep(Number(process.env.LIMITLESS_MOCK_SLEEP_MS ?? 120_000));
+    process.exitCode = 0; break;
+  }
   case "version-drift": {
     console.error("error: unknown option '--then-invalid-flag-of-a-future-version'");
     process.exitCode = 2; break;
@@ -204,5 +215,7 @@ switch (scenario) {
 function out(lines) {
   for (const l of lines) console.log(l);
 }
+
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 void dirname; void resolve;

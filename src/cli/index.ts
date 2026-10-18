@@ -13,6 +13,8 @@ import { attachInteractiveAsync, type AttachResult } from "../supervisor/termina
 import { isTerminal } from "../core/stateMachine.ts";
 import { daemonStatus, startDaemon, stopDaemon, runDaemonInternal } from "../daemon/daemon.ts";
 import { installLoginAutostart, uninstallLoginAutostart } from "../daemon/autostart.ts";
+import { killTreePid } from "../supervisor/treeKill.ts";
+import { isPidAlive, type Store } from "../persist/store.ts";
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import type { ProviderId } from "../detect/rules.ts";
@@ -204,13 +206,13 @@ export function buildProgram(): Command {
     store.close();
   });
 
-  program.command("pause <id>").description("pause supervision (wake timer cancelled)").action(async (id: string) => {
+  program.command("pause <id>").description("pause supervision (wake timer cancelled; a running agent is stopped and verified)").action(async (id: string) => {
     const { config } = loadConfig(program.opts().config);
     const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile, true);
-    const mgr = new SessionManager(config, store, new RealClock(), makeLogger(config));
-    await mgr.pause(findSessionId(store, id));
+    const outcome = await controlSession(store, findSessionId(store, id), "pause", config);
     store.close();
-    console.error(`paused ${id}`);
+    console.error(`${outcome.ok ? "paused" : "NOT paused"} ${id}${outcome.detail ? ` — ${outcome.detail}` : ""}`);
+    if (!outcome.ok) process.exitCode = 1;
   });
 
   program.command("resume <id>").description("manually resume supervision now (keeps supervising until the task ends)")
@@ -271,13 +273,13 @@ export function buildProgram(): Command {
     console.error(`stopped (cancelled) ${id}`);
   });
 
-  program.command("cancel <id>").description("cancel a session permanently").action(async (id: string) => {
+  program.command("cancel <id>").description("cancel a session permanently (owned child is tree-terminated and verified)").action(async (id: string) => {
     const { config } = loadConfig(program.opts().config);
     const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile, true);
-    const mgr = new SessionManager(config, store, new RealClock(), makeLogger(config));
-    await mgr.cancel(findSessionId(store, id));
+    const outcome = await controlSession(store, findSessionId(store, id), "cancel", config);
     store.close();
-    console.error(`cancelled ${id}`);
+    console.error(`${outcome.ok ? "cancelled" : "NOT cancelled"} ${id}${outcome.detail ? ` — ${outcome.detail}` : ""}`);
+    if (!outcome.ok) process.exitCode = 1;
   });
 
   program.command("logs <id>").description("recent structured events of a session").action((id: string) => {
@@ -484,6 +486,48 @@ function findSessionId(store: { findSessions(): Array<{ id: string }> }, prefix:
   const hit = store.findSessions().find(s => s.id.startsWith(prefix));
   if (!hit) throw new Error(`session not found for prefix: ${prefix}`);
   return hit.id;
+}
+
+/**
+ * Cross-process session control (Phase 2): a CLI process must never treat a DB
+ * write as "cancelled"/"paused". When a live supervisor in ANOTHER process
+ * owns the session, the request rides the control_requests channel and the
+ * CLI reports the OWNER's VERIFIED outcome (child tree termination included).
+ * No live owner → direct path, with the same verified teardown of any stray
+ * supervised child. Never claims success without real effect.
+ */
+async function controlSession(
+  store: Store,
+  id: string,
+  action: "cancel" | "pause",
+  config: AppConfig
+): Promise<{ ok: boolean; detail: string }> {
+  const rec = store.getSession(id);
+  if (!rec) throw new Error(`session not found: ${id}`);
+  const owner = store.externalOwner(id);
+  if (owner) {
+    const req = store.requestControl(id, action);
+    const done = await store.waitForControl(req.id, 15_000);
+    if (!done) {
+      return { ok: false, detail: `owning supervisor (pid ${owner.pid}) did not answer within 15s; it may be hung — result NOT verified` };
+    }
+    return done.status === "done"
+      ? { ok: true, detail: done.detail ?? "" }
+      : { ok: false, detail: done.detail ?? `${action} failed in owning supervisor` };
+  }
+  // No live external owner: supervise locally (legacy path) after tearing down
+  // any stray child the dead supervisor left behind.
+  if (rec.detachPid && rec.detachPid !== process.pid && isPidAlive(rec.detachPid)) {
+    const r = await killTreePid(rec.detachPid, 5_000);
+    if (!r.killed) return { ok: false, detail: `previous child pid ${rec.detachPid} survived termination: ${r.detail}` };
+  }
+  const mgr = new SessionManager(config, store, new RealClock(), makeLogger(config));
+  if (action === "cancel") await mgr.cancel(id);
+  else await mgr.pause(id);
+  const after = store.getSession(id);
+  const expected = action === "cancel" ? "CANCELLED" : "PAUSED";
+  if (after?.state !== expected) return { ok: false, detail: `state is ${after?.state ?? "unknown"}, expected ${expected}` };
+  return { ok: true, detail: rec.detachPid ? "state persisted and stray child terminated" : "state persisted" };
 }
 
 /**

@@ -89,7 +89,30 @@ CREATE TABLE IF NOT EXISTS ownership (
   owner_pid_start_ms INTEGER NOT NULL,
   heartbeat_at_ms INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS control_requests (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  by_pid INTEGER,
+  status TEXT NOT NULL,
+  detail TEXT,
+  created_at_ms INTEGER NOT NULL,
+  completed_at_ms INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_control_pending ON control_requests (session_id, status);
 `;
+
+/** Cross-process control-plane request (CLI → owning supervisor, Phase 2). */
+export interface ControlRequest {
+  id: string;
+  sessionId: string;
+  action: "cancel" | "pause";
+  byPid?: number;
+  status: "pending" | "done" | "failed";
+  detail?: string;
+  createdAtMs: number;
+  completedAtMs?: number;
+}
 
 export interface CreateSessionInput {
   provider: string;
@@ -140,6 +163,19 @@ export class Store {
     };
     add("task_prompt", "TEXT");
     add("resume_count", "INTEGER NOT NULL DEFAULT 0");
+    add("fp_at_quota", "TEXT");
+    try {
+      this.db.exec(`CREATE TABLE IF NOT EXISTS control_requests (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        action TEXT NOT NULL,
+        by_pid INTEGER,
+        status TEXT NOT NULL,
+        detail TEXT,
+        created_at_ms INTEGER NOT NULL,
+        completed_at_ms INTEGER
+      )`);
+    } catch { /* concurrent migration */ }
   }
 
   close(): void {
@@ -386,11 +422,115 @@ export class Store {
       this.db.prepare(`UPDATE sessions SET resume_count = resume_count + 1, updated_at_ms = ? WHERE id = ?`).run(Date.now(), sessionId);
     } catch { /* closed */ }
   }
+
+  /* ---------- workspace fingerprint persistence (Bug 7) ---------- */
+
+  setSessionFingerprint(sessionId: string, fp: string | null): void {
+    if (!this.ensureOpen()) return;
+    try {
+      this.db.prepare(`UPDATE sessions SET fp_at_quota = ?, updated_at_ms = ? WHERE id = ?`).run(fp, Date.now(), sessionId);
+    } catch { /* closed */ }
+  }
+
+  /* ---------- cross-process control channel (Bugs 3/4) ---------- */
+
+  /** CLI asks the owning supervisor to stop a session. Returns the request id. */
+  requestControl(sessionId: string, action: "cancel" | "pause", byPid = process.pid): ControlRequest {
+    if (!this.ensureOpen()) throw new Error("store closed");
+    const id = randomUUID();
+    const now = Date.now();
+    this.db.exec("BEGIN");
+    this.db.prepare(
+      `INSERT INTO control_requests (id, session_id, action, by_pid, status, detail, created_at_ms, completed_at_ms)
+       VALUES (?,?,?,?,?,?,?,?)`
+    ).run(id, sessionId, action, byPid, "pending", null, now, null);
+    this.db.exec("COMMIT");
+    this.audit("control-request", `session=${sessionId} action=${action} by_pid=${byPid}`);
+    return { id, sessionId, action, byPid, status: "pending", detail: undefined, createdAtMs: now, completedAtMs: undefined };
+  }
+
+  /** Owning supervisor (heartbeat tick, ≤5s cadence): oldest pending request. */
+  takePendingControl(sessionId: string): ControlRequest | undefined {
+    const row = this.db.prepare(
+      `SELECT * FROM control_requests WHERE session_id = ? AND status = 'pending' ORDER BY created_at_ms ASC LIMIT 1`
+    ).get(sessionId) as Record<string, unknown> | undefined;
+    return row ? rowToControlRequest(row) : undefined;
+  }
+
+  completeControl(id: string, status: "done" | "failed", detail?: string): void {
+    this.db.exec("BEGIN");
+    this.db.prepare(`UPDATE control_requests SET status = ?, detail = ?, completed_at_ms = ? WHERE id = ?`)
+      .run(status, detail ?? null, Date.now(), id);
+    this.db.exec("COMMIT");
+  }
+
+  controlRequest(id: string): ControlRequest | undefined {
+    const row = this.db.prepare(`SELECT * FROM control_requests WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    return row ? rowToControlRequest(row) : undefined;
+  }
+
+  /** CLI side: await the OWNER's verified outcome (not just a DB write). */
+  async waitForControl(id: string, timeoutMs = 15_000): Promise<ControlRequest | undefined> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const r = this.controlRequest(id);
+      if (r && r.status !== "pending") return r;
+      await new Promise(resolve => setTimeout(resolve, 150));
+    }
+    return undefined; // owner did not answer within the window
+  }
+
+  /**
+   * Live ownership by a DIFFERENT process on this host (CLI decision point).
+   * Owner identity uses host+pid(+pid start)+heartbeat, never a bare PID.
+   */
+  /** Test hook: deposit a specific ownership row (stale/dead/pid reuse probes). */
+  seedOwnershipForTest(sessionId: string, pid: number, host = this.host): void {
+    this.db.exec("BEGIN");
+    this.db.prepare(
+      `INSERT INTO ownership (session_id, owner_host, owner_pid, owner_pid_start_ms, heartbeat_at_ms)
+       VALUES (?,?,?,?,?)
+       ON CONFLICT(session_id) DO UPDATE SET owner_host=excluded.owner_host, owner_pid=excluded.owner_pid,
+         owner_pid_start_ms=excluded.owner_pid_start_ms, heartbeat_at_ms=excluded.heartbeat_at_ms`
+    ).run(sessionId, host, pid, Date.now(), Date.now());
+    this.db.exec("COMMIT");
+  }
+
+  /** Raw ownership row (diagnostics/tests): who owns this session, if anyone. */
+  ownerInfo(sessionId: string): { pid: number; host: string; heartbeatAtMs: number } | undefined {
+    if (!this.ensureOpen()) return undefined;
+    const o = this.db.prepare(`SELECT * FROM ownership WHERE session_id = ?`).get(sessionId) as Record<string, unknown> | undefined;
+    return o ? { pid: Number(o.owner_pid), host: String(o.owner_host), heartbeatAtMs: Number(o.heartbeat_at_ms) } : undefined;
+  }
+
+  externalOwner(sessionId: string): { pid: number } | undefined {
+    const o = this.db.prepare(`SELECT * FROM ownership WHERE session_id = ?`).get(sessionId) as Record<string, unknown> | undefined;
+    if (!o) return undefined;
+    if (o.owner_host !== this.host) return undefined;
+    const pid = Number(o.owner_pid);
+    if (!isPidAlive(pid) || pid === process.pid) return undefined;
+    return { pid };
+  }
+}
+
+function rowToControlRequest(row: Record<string, unknown>): ControlRequest {
+  return {
+    id: row.id as string,
+    sessionId: row.session_id as string,
+    action: row.action as ControlRequest["action"],
+    byPid: (row.by_pid ?? undefined) as number | undefined,
+    status: row.status as ControlRequest["status"],
+    detail: (row.detail ?? undefined) as string | undefined,
+    createdAtMs: row.created_at_ms as number,
+    completedAtMs: (row.completed_at_ms ?? undefined) as number | undefined,
+  };
 }
 
 export interface SessionRecordWithMeta extends SessionRecord {
   logPath?: string;
   detachPid?: number;
+  /** JSON WorkspaceFingerprint captured at the last quota pause (Bug 7). */
+  fpAtQuota?: string;
 }
 
 function rowToSession(row: Record<string, unknown>): SessionRecord & SessionRecordWithMeta {
@@ -424,6 +564,7 @@ function rowToSession(row: Record<string, unknown>): SessionRecord & SessionReco
     updatedAtMs: row.updated_at_ms as number,
     logPath: (row.log_path ?? undefined) as string | undefined,
     detachPid: (row.detach_pid ?? undefined) as number | undefined,
+    fpAtQuota: (row.fp_at_quota ?? undefined) as string | undefined,
   };
 }
 

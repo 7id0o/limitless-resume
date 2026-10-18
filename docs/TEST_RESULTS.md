@@ -1,24 +1,46 @@
 # Test Results Report
 
 Environment: Windows 11 Pro (MINGW64/Git Bash), Node v22.19.0, vitest 3.2.7, TypeScript 5.9.3.
-Run date: 2026-10-17 (post Phase-1→8 hardening).
+Run date: 2026-10-18 (bug-audit verification round).
 
 ## Summary
 
 | Suite | Files | Tests | Result |
 |---|---|---|---|
-| Unit (parser, classifier, FSM, store, scheduler, coordinator, quota/stream regressions) | 7 | 57 | ✅ 57/57 passed |
-| Mock e2e recovery matrix + Phase-7 regressions (Test A/B/D2/E/F/M2) | 2 | 21 | ✅ 21/21 passed |
+| Unit (parser, classifier, FSM, store, scheduler, coordinator, quota/stream, tree-kill, control-plane) | 9 | 66 | ✅ 66/66 passed |
+| Mock e2e recovery matrix + Phase-7 regressions (Test A/B/C1/D2/E/F/M2/P1/FP2/B8) | 2 | 26 | ✅ 26/26 passed |
 | Real-CLI integration | 1 | 17 (11 active) | ✅ 11 passed, ⏸️ 6 SKIPPED (billed-call opt-ins) |
-| **Total** | **10** | **95** | ✅ **89 passed**, ⏸️ **6 skipped** |
+| **Total** | **12** | **108** | ✅ **102 passed**, ⏸️ **6 skipped** |
 
 Typecheck: `tsc --noEmit` clean. Build: `tsc -p` clean.
 
-## Final-hardening round (2026-10-17, session 2)
+## Bug-audit verification round (2026-10-18)
+
+Fresh defect audit against the 8 shipped bugs; one regression was still live and is now fixed with regression tests:
+
+| Bug | Verified state | New regression tests |
+|---|---|---|
+| 1 — detach overrides auto-resume | ✅ already fixed: `detachRun` forwards `--auto-resume` only from user config | existing Test A/B coverage |
+| 2 — manual resume with auto-resume off | ✅ already fixed | existing Test E |
+| 3 — cancel does not kill the child | ✅ NOW FIXED (residual): CLI cancel/pause only updated DB rows; owning supervisor's child survived. New: SQLite `control_requests` channel + `treeKill.ts` (Windows `taskkill /T /F`, POSIX process-group `SIGTERM→SIGKILL` escalation, PID-start-time reuse guard) + verified stop before "done" status → `tests/unit/treeKill.test.ts`, `tests/unit/control-plane.test.ts`, e2e **Test C1** (real child killed by an independent store process, verified `isPidAlive=false`, no resurrection after 24h) |
+| 4 — pause semantics | ✅ NOW FIXED (residual): same channel; documented semantics — pausing a running child stops it and rearming never duplicates; PAUSED never auto-reactivates by wake timers → e2e **Test P1** |
+| 5 — provider args lost | ✅ already fixed (resolved-binary spawn, no shell tokenization) | argv snapshots with commas already asserted in Test A row 2 |
+| 6 — restart recovery misses orphaned RUNNING | ✅ already fixed (owner liveliness claim logic) | existing Test D2 |
+| 7 — fingerprints not persisted | ✅ NOW FIXED (residual): `fpAtQuota` was captured to DB but never restored — a restarted supervisor skipped external-change detection entirely; now restored from the persisted JSON on the recovery path → e2e **Test FP2** (restart → external edit → wake parks with continuity diagnostics, zero resume ops) |
+| 8 — resume counter ×3 | ✅ NOW FIXED (residual): `handleLine` + `markConfirmed` triple-bumped on duplicate `turn.completed` events; markConfirmed reshaped into the single authoritative confirmation point with op-state-guarded dedup → e2e **Test B8** (3 duplicate confirmations → `resumeCount === 1`) |
+
+Typecheck + build clean after the fixes; full suite re-run on final content:
 
 | Check | Status |
 |---|---|
-| Full suite after hardening | ✅ 89 passed / 6 skipped (10 files), typecheck + build clean |
+| Full suite after bug-audit fixes | ✅ 102 passed / 6 skipped (12 files), typecheck + build clean |
+| Live tree-kill (real grandchild process, cross-platform paths) | ✅ unit: killTreePid terminates a spawned 30s sleeper and reports it dead |
+
+## Earlier final-hardening round (2026-10-17, session 2)
+
+| Check | Status |
+|---|---|
+| Full suite after that hardening | ✅ 89 passed / 6 skipped (10 files), typecheck + build clean |
 | Windows autostart, non-elevated | ✅ `daemon install` → schtasks ONLOGON correctly attempted first (denied non-elevated) → Startup-folder `.vbs` fallback; `limitless daemon uninstall` removes it; leftover `LimitlessResumeDaemon` task absent |
 | Windows autostart actually launches the daemon | ✅ ran the installed `.vbs` (cscript): `daemon: RUNNING (pid …)`; `daemon stop` clean |
 | scheduled-task `daemon install/uninstall` CLI | ✅ new subcommands wired to the autostart module |
