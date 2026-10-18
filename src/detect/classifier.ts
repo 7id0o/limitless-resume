@@ -32,6 +32,19 @@ function bounded(s: string, n: number): string {
   return s.length <= n ? s : s.slice(0, n - 1) + "…";
 }
 
+/**
+ * Reset-time evidence lives at the END of provider interruption messages
+ * ("… or try again at 7:27 PM."), while a head-only bound (say 600 chars)
+ * truncates exactly that tail away before the reset parser ever sees it
+ * (found on real codex output: Windows strips newlines, so the whole turn
+ * arrives as one blob; the head was MCP preamble, the tail was the reset).
+ * Keep both ends instead.
+ */
+function headTail(s: string, head: number, tail: number): string {
+  if (s.length <= head + tail + 3) return s;
+  return s.slice(0, head) + "…" + s.slice(-tail);
+}
+
 /** Classify a chunk of agent output. Returns the best (most severe) event, or null for noise. */
 export function classify(
   provider: ProviderId,
@@ -77,9 +90,10 @@ export function classify(
         confidence: rule.confidence,
         source: "text",
         summary: `${rule.kind.toLowerCase().replace(/_/g, " ")} (rule: ${bounded(String(rule.pattern), 40)})`,
-        // Preserve the COMPLETE original line: reset-time parsers need the
-        // surrounding timestamp, not only the matched phrase (spec §1.7).
-        raw: bounded(raw, 600),
+        // Preserve BOTH ends of the original output: reset-time parsers need
+        // the surrounding tail ("try again at 7:27 PM"), not only the matched
+        // phrase, and not a head-truncated blob (spec §1.7).
+        raw: headTail(raw, 300, 300),
         requiresReset: rule.requiresReset,
         rulesetVersion: RULESET_VERSION,
       });
@@ -138,7 +152,7 @@ export function classifyInteractive(provider: ProviderId, line: string): Classif
   void provider; // TUI rules are provider-agnostic; shared wording settles most vendors
   for (const r of tuiRules) {
     if (r.re.test(line)) {
-      return { kind: r.kind, confidence: r.confidence, source: "text", summary: `${r.kind.toLowerCase().replace(/_/g, " ")} (interactive)`, raw: bounded(line, 160), rulesetVersion: RULESET_VERSION };
+      return { kind: r.kind, confidence: r.confidence, source: "text", summary: `${r.kind.toLowerCase().replace(/_/g, " ")} (interactive)`, raw: headTail(line, 90, 90), rulesetVersion: RULESET_VERSION };
     }
   }
   return null;

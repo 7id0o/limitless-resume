@@ -4,11 +4,39 @@
  */
 import { describe, it, expect } from "vitest";
 import { classify } from "../../src/detect/classifier.ts";
-import { extractStructured } from "../../src/providers/structured.ts";
+import { extractStructured, splitStructuredSegments } from "../../src/providers/structured.ts";
 import { drainStreamBuffer, Utf8ChunkDecoder } from "../../src/supervisor/streamBuffer.ts";
 import { parseResetTime } from "../../src/time/resetTime.ts";
 
 describe("quota classification (§1.7)", () => {
+  // Real-world regression (live codex 0.163.0 on Windows): pipe redirection
+  // strips every newline, so `exec --json` output arrives as one glued blob
+  // with stderr text in front. The thread.started object inside it MUST still
+  // be recovered (resume needs the exact thread id).
+  it("newline-stripped JSONL: splitStructuredSegments recovers glued objects incl. thread id", () => {
+    const blob =
+      "Reading additional input from stdin..." +
+      '{"type":"thread.started","thread_id":"01a14f08-a6ef-7431-a342-c40d34d909cd"}' +
+      "2026-10-18T12:42:11.705794Z ERROR rmcp::transport::worker: worker quit with fatal: Transport channel closed" +
+      '{"type":"turn.started"}' +
+      '{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Exceeded skills context budget."}' +
+      '{"type":"error","message":"You\'ve hit your usage limit. ... or try again at 7:27 PM."}';
+    const segs = splitStructuredSegments(blob);
+    const joined = segs.join("|");
+    expect(joined).toContain("01a14f08");
+    expect(joined).toContain("thread.started");
+    expect(joined).toContain("usage limit");
+
+    const thread = segs.map(s => extractStructured("codex", s)).flatMap(e => e.sessionRefs);
+    expect(thread).toContain("01a14f08-a6ef-7431-a342-c40d34d909cd");
+
+    // Recoverable objects are recovered even with prose glued at the front;
+    // unknown schema types yield no session refs (INFO-only in the classifier).
+    expect(splitStructuredSegments(`x{"a":1}`)).toEqual([`{"a":1}`]);
+    const clean = JSON.stringify({ type: "turn.completed" });
+    expect(extractStructured("codex", clean).sessionRefs).toEqual([]); // still parses cleanly
+  });
+
   // Test G — rate-limit telemetry is NOT exhaustion.
   it("rate_limits telemetry with remaining allowance stays INFO and keeps the reset metadata", () => {
     const line = JSON.stringify({

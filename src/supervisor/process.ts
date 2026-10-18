@@ -90,19 +90,24 @@ export class AgentProcessFactory {
       const resolved = resolveExecutable(spec.argv[0]);
       const isWin = process.platform === "win32";
       const ext = isWin ? resolved.slice(-4).toLowerCase() : "";
+      // Headless stdin lifecycle: `codex exec` and `claude -p` read stdin to EOF
+      // whenever it is not a tty ("Reading additional input from stdin..."). A
+      // pipe spawn that never closes stdin deadlocks the child forever. Nothing
+      // ever writes to a headless pipe child (continuation prompts go via argv),
+      // so stdin is attached to the null device: the child sees EOF instantly.
       if (isWin && (ext === ".cmd" || ext === ".bat")) {
         // Separate array elements: node quotes each token itself — verified
         // to preserve prompts with spaces/commas through cmd's tokenizer.
         child = spawn(process.env.ComSpec ?? "cmd.exe", ["/d", "/c", resolved, ...spec.argv.slice(1)], {
           cwd: spec.cwd,
           env: { ...process.env, ...(spec.env ?? {}) } as NodeJS.ProcessEnv,
-          stdio: ["pipe", "pipe", "pipe"],
+          stdio: ["ignore", "pipe", "pipe"],
         });
       } else {
         child = spawn(resolved, spec.argv.slice(1), {
           cwd: spec.cwd,
           env: { ...process.env, ...(spec.env ?? {}) } as NodeJS.ProcessEnv,
-          stdio: ["pipe", "pipe", "pipe"],
+          stdio: ["ignore", "pipe", "pipe"],
         });
       }
     } catch (e) {
