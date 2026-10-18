@@ -1,8 +1,10 @@
 # Known Limitations
 
-Verified against: codex-cli 0.161.0, Claude Code 2.1.263, Gemini CLI 0.53.1, Windows 11 (primary test environment), Node 22.19.
+Verified against: codex-cli 0.161.0 (resume path re-probed live on 0.163.0), Claude Code 2.1.263, Gemini CLI 0.53.1, Windows 11 (primary test environment), Node 22.19.
 
 **Live-verified during final hardening (2026-10-17):** Windows daemon autostart installs and removes cleanly without elevation (scheduled task attempted first; per-user Startup-folder script fallback); the Startup script demonstrably launches the daemon (verified `daemon: RUNNING`); `daemon install`/`uninstall` CLI commands exist alongside the setup-wizard question.
+
+**Live-probed with user authorization (2026-10-18, zero billing):** the resume argv shapes for codex (`exec resume <id> <prompt> --json --skip-git-repo-check`, verified against live codex-cli 0.163.0) and claude (`-p --resume <id> --output-format=stream-json --verbose`, live 2.1.263, which returned the real `stream-json` result event at zero cost) were executed against the real CLIs with a fabricated session UUID and rejected at session resolution — proving parse/flag validity provably precedes billing. Gemini `--list-sessions` and the `exactIndexFromListing` parser were exercised on real machine state. Remaining honest gaps: the gemini numbered listing format is doc-validated (not yet captured from a live billable session), and the full real-quota recovery chain (exhaustion → wake → deliver → complete) remains mock-verified unless you run the `LIMITLESS_ALLOW_REAL=1` opt-in.
 
 ## Provider-level
 

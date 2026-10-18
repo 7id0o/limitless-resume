@@ -15,6 +15,10 @@ import { exactIndexFromListing } from "../resume/coordinator.ts";
  * documented. We inject our own session UUID at launch and match it at resume
  * time via --list-sessions output, then resume by the matching index. This chain
  * is the documented supported path; direct uuid resume is flagged experimental.
+ * Live probe (2026-10-18, 0.53.1): `--list-sessions` output fed through
+ * exactIndexFromListing returns undefined on real (unresolvable) listings;
+ * the numbered `1. <ts> (<uuid>)` format itself is captured from the CLI's
+ * documented output, not yet from a live billable session.
  */
 
 const DEFAULT_CONTINUATION = "Continue the original unfinished task using the existing conversation and current project state. Preserve all previous requirements and decisions. Check what has already been completed before making changes. Do not redo finished work or repeat potentially destructive operations. Continue from the last verified point. Stop if explicit user authorization is required.";

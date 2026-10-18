@@ -4,7 +4,11 @@ import { extractStructured, type StructuredExtraction } from "./structured.ts";
 
 /**
  * OpenAI Codex CLI adapter.
- * Verified against codex-cli 0.161.0 (2026-10):
+ * Verified against codex-cli 0.161.0 (2026-10); `exec resume --help` flag
+ * surface and the `exec resume <id> <prompt> --json --skip-git-repo-check`
+ * argv shape re-probed live against codex-cli 0.163.0 (2026-10-18): the
+ * launcher reaches thread resolution and fails cleanly ("no rollout found")
+ * for a nonexistent id, i.e. parse/flag validation provably precedes billing.
  *   codex exec [PROMPT]          — non-interactive, `--json` emits JSONL events
  *   codex exec resume <ID> [P]   — non-interactive exact-session resume
  *   codex exec resume --last     — not used when an exact id exists (spec §2)
