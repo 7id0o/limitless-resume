@@ -1,4 +1,5 @@
 import { chmodSync, writeFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AppConfig } from "../../src/config/config.ts";
@@ -66,15 +67,38 @@ export async function waitFor(cond: () => boolean, timeoutMs = 8000): Promise<vo
   if (!cond()) throw new Error("timeout waiting for condition");
 }
 
-/** Windows-safe recursive delete with brief retries (EBUSY from lingering handles). */
-export function rmRfRetry(p: string, attempts = 5): void {
+/**
+ * Kill any LIVE process whose command line references the fixture root (mock
+ * Agent descendants whose cwd locks a workspace dir on Windows). Idempotent:
+ * WS-dependent tests call this in their cleanup hook BEFORE rmRfRetry.
+ */
+export function killFixtureProcs(root: string): void {
+  // Base64-encoded UTF-16LE PowerShell avoids catastrophic quoting on Win bash.
+  const cmd = [
+    `$PROOT = $env:LIMITLESS_FIXTURE_ROOT;`,
+    `Get-CimInstance Win32_Process -Filter "Name='node.exe' or Name='cmd.exe'" |`,
+    `Where-Object { $_.CommandLine -and $_.CommandLine.Contains($PROOT) } |`,
+    `ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop } catch {} }`,
+  ].join("\n");
+  const b64 = Buffer.from(cmd, "utf16le").toString("base64");
+  execFileSync("powershell", ["-NoProfile", "-EncodedCommand", b64], {
+    env: { ...process.env, LIMITLESS_FIXTURE_ROOT: root },
+    stdio: "ignore",
+    timeout: 10_000,
+  });
+}
+
+/**
+ * Windows-safe recursive delete with RETRIES (ENOENT-or-EBUSY from freshly-killed
+ * tree handles / indexers). REAL awaited sleeps between attempts — a busy-spin
+ * starves the kernel's handle-release path and just burns CPU.
+ */
+export async function rmRfRetry(p: string, attempts = 10): Promise<void> {
   for (let i = 0; i < attempts; i++) {
     try { rmSync(p, { recursive: true, force: true }); return; }
     catch (e) {
       if (i === attempts - 1) throw e;
-      const wait = 100 * (i + 1);
-      const end = Date.now() + wait;
-      while (Date.now() < end) { /* spin-wait */ }
+      await new Promise(r => setTimeout(r, 250 * (i + 1))); // 250ms .. ~2.5s
     }
   }
 }

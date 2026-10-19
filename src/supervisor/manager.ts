@@ -12,6 +12,8 @@ import type { AppConfig } from "../config/config.ts";
 import { SessionSupervisor, type SupervisorContext } from "./sessionSupervisor.ts";
 import { isTerminal } from "../core/stateMachine.ts";
 import type { ProviderId } from "../detect/rules.ts";
+import { killTreePid } from "./treeKill.ts";
+import { isPidAlive } from "../persist/store.ts";
 
 /**
  * Multi-agent orchestration (spec §10): many independent sessions, each with its
@@ -79,11 +81,21 @@ export class SessionManager {
       throw new Error(`concurrent session limit reached (${this.config.concurrency.maxActiveSessions}); pause or cancel an existing session first`);
     }
     const adapter = getAdapter(spec.provider);
-    if (!spec.adapterArgs) {
-      spec.adapterArgs = this.config.providers[spec.provider]?.adapterArgs ?? [];
-    }
+    // NOTE: spec.adapterArgs (per-session user intent) is deliberately NOT
+    // defaulted here — the supervisor merges provider defaults and per-session
+    // overrides with clear precedence (mergeAdapterArgs).
     const probeInfo = await adapter.probe(this.config.providers[spec.provider]?.bin);
     const headless = !spec.interactive;
+    // Detached/headless input validation (audit §4): a FRESH launch with NO
+    // assignment and NO provider conversation reference must fail loudly
+    // before anything is persisted — never silently launch an agent that has
+    // nothing to do. Interactive runs are exempt (the live user supplies the
+    // assignment in the TUI itself).
+    if (headless && !spec.prompt && !spec.attachExistingSessionRef) {
+      throw new Error(
+        "headless launch requires an assignment: pass -p '<prompt>' (or -w <workspace> plus a prompt), or attach to an existing provider session"
+      );
+    }
     const session = this.store.createSession({
       provider: spec.provider,
       providerVersion: probeInfo.version,
@@ -100,8 +112,14 @@ export class SessionManager {
     if (spec.budgetMs) {
       this.store.updateSession(session.id, { budgetExpiresAtMs: this.clock.nowMs() + spec.budgetMs });
     }
+    // Persist the per-session argv so restart recovery re-launches with the
+    // SAME options (release-blocker: argument forwarding) — not just locally.
+    if (spec.adapterArgs && spec.adapterArgs.length > 0) {
+      this.store.updateSession(session.id, { adapterArgs: [...spec.adapterArgs] });
+    }
     const sup = new SessionSupervisor(this.ctxFor(spec.provider, spec.interactive), session);
     sup.taskPrompt = spec.prompt;
+    sup.adapterArgs = spec.adapterArgs;
     this.supervisors.set(session.id, sup);
     await sup.start();
     return this.store.getSession(session.id)!;
@@ -118,52 +136,89 @@ export class SessionManager {
   async pause(id: string): Promise<void> {
     const rec = this.store.getSession(id);
     if (!rec) throw new Error(`session not found: ${id}`);
+    const sup = this.supervisors.get(id);
+    if (sup) {
+      // Authoritative teardown through the owning supervisor, VERIFIED:
+      // state moves to PAUSED only after the child is provably gone.
+      const r = await sup.forceStop("PAUSED", "paused by user; wake timer cancelled");
+      this.supervisors.delete(id);
+      if (!r.verified) throw new Error(`pause not verified: ${r.detail}`);
+      return;
+    }
     this.scheduler.cancel(id);
-    const updated = this.store.updateSession(id, {
+    this.store.updateSession(id, {
       state: "PAUSED",
       stateReason: "paused by user; wake timer cancelled",
       nextWakeAtMs: rec.nextWakeAtMs,
     });
+    this.store.releaseSession(id);
     this.store.audit("pause", `session=${id}`);
-    const sup = this.supervisors.get(id);
-    if (sup) { await sup.stop(); this.supervisors.delete(id); }
-    return void updated;
   }
 
-  /** Manual resume: re-arm supervision for a persisted session immediately. */
+  /**
+   * Manual resume (release-blocker: explicit user resumption works even with
+   * autoResume disabled). One-shot intent (manualWake) authorizes EXACTLY ONE
+   * continuation attempt without ever enabling automatic resumption. Claim
+   * FIRST: an ownership conflict must be reported without touching the other
+   * supervisor's session state.
+   */
   async resumeManual(id: string): Promise<void> {
     const rec = this.store.getSession(id);
     if (!rec) throw new Error(`session not found: ${id}`);
     if (isTerminal(rec.state)) throw new Error(`session already terminal (${rec.state})`);
     if (this.supervisors.has(id)) throw new Error("session already supervised in this process");
-    // Wake now (respecting config gates; resumeManual counts as user consent for this attempt).
-    const sup = new SessionSupervisor(this.ctxFor(rec.provider as ProviderId), rec);
-    this.supervisors.set(id, sup);
-    const updated = this.store.updateSession(id, {
+    if (!this.store.claimSession(id, { heartbeatMs: 15_000 })) {
+      const owner = this.store.ownerInfo(id);
+      this.store.audit("ownership-conflict", `session=${id} manual resume refused: owned by pid ${owner?.pid} on ${owner?.host ?? "(remote)"}`);
+      throw new Error(`already owned by another running supervisor (pid ${owner?.pid}); the owning process was not touched`);
+    }
+    // One authorized, supervised continuation: wake NOW with the one-shot flag.
+    this.store.updateSession(id, {
       state: "WAITING_FOR_RESET",
       nextWakeAtMs: this.clock.nowMs(),
       wakeReason: "manual resume requested",
       stateReason: "manual resume requested",
+      manualWake: true,
     });
-    void updated;
-    await sup.start();
+    const sup = new SessionSupervisor(this.ctxFor(rec.provider as ProviderId), rec);
+    sup.taskPrompt = rec.taskPrompt;
+    sup.adapterArgs = rec.adapterArgs;
+    this.supervisors.set(id, sup);
+    try {
+      await sup.start(); // recovery branch schedules the immediate manual wake
+    } catch (e) {
+      this.supervisors.delete(id);
+      this.store.releaseSession(id);
+      throw e;
+    }
   }
 
   async cancel(id: string): Promise<void> {
     const rec = this.store.getSession(id);
     if (!rec) throw new Error(`session not found: ${id}`);
     if (isTerminal(rec.state)) throw new Error(`session already terminal (${rec.state})`);
-    this.scheduler.cancel(id);
-    this.store.updateSession(id, { state: "CANCELLED", stateReason: "cancelled by user", nextWakeAtMs: undefined, wakeReason: undefined });
-    this.store.releaseSession(id);
-    this.store.audit("cancel", `session=${id}`);
     const sup = this.supervisors.get(id);
     if (sup) {
-      sup.session = rec; // so stop() sees fresh state
-      sup.session = this.store.getSession(id)!;
-      await sup.stop();
+      // Authoritative teardown through the owning supervisor, VERIFIED: the
+      // state moves to CANCELLED only after the child tree is provably gone.
+      const r = await sup.forceStop("CANCELLED", "cancelled by user");
       this.supervisors.delete(id);
+      if (!r.verified) throw new Error(`termination not verified: ${r.detail}`);
+      return;
     }
+    this.scheduler.cancel(id);
+    // Tear down any stray child a dead supervisor left behind — verified.
+    if (rec.detachPid && isPidAlive(rec.detachPid)) {
+      const k = await killTreePid(rec.detachPid, 5_000);
+      if (!k.killed) {
+        this.store.audit("cancel-unverified", `session=${id} child pid ${rec.detachPid} survived: ${k.detail}`);
+        throw new Error(`child pid ${rec.detachPid} survived termination: ${k.detail}; session state left at ${rec.state}`);
+      }
+      this.store.updateSession(id, { detachPid: undefined });
+    }
+    this.store.updateSession(id, { state: "CANCELLED", stateReason: "cancelled by user", nextWakeAtMs: undefined, wakeReason: undefined, manualWake: false });
+    this.store.releaseSession(id);
+    this.store.audit("cancel", `session=${id}`);
   }
 
   /* ---------- background (detach) ---------- */
@@ -198,6 +253,34 @@ export class SessionManager {
     return { pid: child.pid!, logFile };
   }
 
+  /**
+   * Detach manual supervision: spawns an independent CLI supervisor process
+   * (`limitless resume <id>`) that owns and supervises the session from now
+   * on. Used by viewers (dashboard) that must never host supervision in their
+   * own process. NOT silent: the caller verifies the handoff took effect.
+   */
+  detachResume(id: string, opts: { configPath?: string; stateFile?: string; bin?: string } = {}): { pid: number; logFile: string } {
+    const rec = this.store.getSession(id);
+    if (!rec) throw new Error(`session not found: ${id}`);
+    const logFile = this.logFilePath("resume");
+    const args: string[] = [];
+    if (opts.configPath) args.push("--config", opts.configPath);
+    if (opts.stateFile) args.push("--state-file", opts.stateFile);
+    args.push("resume", id);
+    const out = openSync(logFile, "a");
+    const child = nodeSpawn(process.execPath, [opts.bin ?? process.argv[1] ?? join(process.cwd(), "bin", "limitless.mjs"), ...args], {
+      cwd: rec.workspace,
+      detached: true,
+      stdio: ["ignore", out, out],
+      env: process.env,
+      shell: false,
+    });
+    child.unref();
+    closeSync(out);
+    this.store.audit("detach-resume", `session=${id} supervisor pid=${child.pid} log=${logFile}`);
+    return { pid: child.pid!, logFile };
+  }
+
   /* ---------- restart recovery (spec §9/§16-Test6, §1.3) ---------- */
 
   /**
@@ -216,9 +299,19 @@ export class SessionManager {
       if (!rec) { this.store.releaseSession(s.id); continue; }
       const sup = new SessionSupervisor(this.ctxFor(rec.provider as ProviderId), rec);
       sup.taskPrompt = rec.taskPrompt;
+      sup.adapterArgs = rec.adapterArgs;
       this.supervisors.set(s.id, sup);
+      try {
+        await sup.start();
+      } catch (e) {
+        // Ownership conflict (claim raced with another supervisor): the other
+        // process's session state must stay untouched; we just back off.
+        this.supervisors.delete(s.id);
+        this.store.releaseSession(s.id);
+        this.log.warn("recovery contestant lost the claim", { sessionId: s.id, error: e instanceof Error ? e.message : String(e) });
+        continue;
+      }
       this.store.audit("recovery", `reclaimed restart-orphaned session=${s.id} (state=${s.state})`);
-      await sup.start();
       recovered.push(s.id);
     }
     return recovered;

@@ -1,5 +1,5 @@
 import { spawn as nodeSpawn } from "node:child_process";
-import { existsSync, openSync, closeSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, closeSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { isPidAlive } from "../persist/store.ts";
 import { loadOrCreateStore } from "../cli/bootstrap.ts";
@@ -48,6 +48,7 @@ export function startDaemon(config: AppConfig, opts: { configPath?: string; stat
   const st = daemonStatus(config);
   if (st.running) return { alreadyRunning: true, pid: st.pid };
   const logDir = resolveHome(config.background.logDir.replace(/\/$/, ""));
+  mkdirSync(logDir, { recursive: true }); // fresh configs have no log dir yet
   const logFile = `${logDir}/daemon.log`;
   const bin = process.argv[1] ?? resolve("bin/limitless.mjs");
   const args: string[] = ["daemon", "run-internal"];

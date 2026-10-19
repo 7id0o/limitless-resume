@@ -111,6 +111,7 @@ export class AgentProcessFactory {
         });
       }
     } catch (e) {
+      this.log.error("pipe spawn failed", { argv: spec.argv.join(" "), cwd: spec.cwd, error: String(e) });
       const exited = Promise.resolve({ code: -1, signal: null, ptError: e as Error });
       return { proc: { pid: undefined, exited, kill: () => {} }, write: () => {}, onData: () => {} };
     }

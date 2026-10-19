@@ -15,7 +15,7 @@ import { SessionSupervisor } from "../../src/supervisor/sessionSupervisor.ts";
 import { getAdapter } from "../../src/providers/registry.ts";
 import type { SessionRecord, SessionState } from "../../src/core/types.ts";
 import type { ProviderId } from "../../src/detect/rules.ts";
-import { writeMockLauncher, testConfig, waitFor, rmRfRetry } from "./helpers.ts";
+import { writeMockLauncher, testConfig, waitFor, rmRfRetry, killFixtureProcs } from "./helpers.ts";
 
 let root: string;
 let store: Store;
@@ -55,10 +55,11 @@ describe("mock e2e recovery matrix", () => {
     store = new Store(join(root, "state.db"));
     mgr = new SessionManager(testConfig(root, "codex", "unused"), store, clock, log);
   });
-  afterEach(() => {
+  afterEach(async () => {
     mgr.dispose();
     store.close();
-    rmRfRetry(root);
+    try { killFixtureProcs(root); } catch { /* best-effort */ }
+    await rmRfRetry(root);
   });
 
   it("Test 1 — normal completion: COMPLETED, no continuation sent", async () => {

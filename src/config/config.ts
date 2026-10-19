@@ -91,6 +91,20 @@ export function resolveHome(p: string): string {
   return resolve(p);
 }
 
+/**
+ * Effective auto-resume preference (release-blocker: detached re-exec must not
+ * change permission).
+ *   - The user's SAVED setting is the baseline.
+ *   - An explicit `--auto-resume` CLI override is honored (true wins).
+ *   - The internal detached-launch re-execution flag (--detached-internal)
+ *     NEVER grants permission; only user memory (config file) or the explicit
+ *     override does — and those survive the re-exec verbatim.
+ */
+export function effectiveAutoResume(configured: boolean, flagOverride: boolean | undefined, detachedInternal?: boolean): boolean {
+  void detachedInternal; // deliberately ignored: internal flags have no authority
+  return flagOverride === true ? true : configured;
+}
+
 export function loadConfig(path?: string): { config: AppConfig; path: string } {
   const p = resolve(path ?? resolveHome(DEFAULT_CONFIG_PATH));
   if (!existsSync(p)) {
