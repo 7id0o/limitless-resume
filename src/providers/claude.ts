@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import type { ProviderCapabilities, ProviderAdapter, LaunchSpec, LaunchOptions, ResumeOptions, ProviderProbe } from "./types.ts";
 import { extractStructured, type StructuredExtraction } from "./structured.ts";
+import { mergeAdapterArgs } from "./argv.ts";
 
 /**
  * Anthropic Claude Code adapter.
@@ -46,12 +47,15 @@ export class ClaudeAdapter implements ProviderAdapter {
   }
 
   launch(opts: LaunchOptions): LaunchSpec {
-    const argv: string[] = [bin(opts.binOverride)];
+    const argv: string[] = [bin(opts.binOverride), ...(opts.adapterArgs ?? [])];
     if (opts.mode === "non-interactive") {
+      // An exact persisted session ref must always resume THAT conversation,
+      // including outside the interactive attach path (restart recovery).
+      if (opts.sessionRef) argv.push("--resume", opts.sessionRef);
       argv.push("-p", "--output-format=stream-json", "--verbose");
       if (opts.prompt) argv.push(opts.prompt);
     } else {
-      if (opts.adapterArgs) argv.push(...opts.adapterArgs);
+      if (opts.sessionRef) argv.push("--resume", opts.sessionRef);
       if (opts.prompt) argv.push(opts.prompt);
     }
     return {
@@ -71,7 +75,7 @@ export class ClaudeAdapter implements ProviderAdapter {
       };
     }
     return {
-      argv: [bin(opts.binOverride), "-p", "--resume", opts.sessionRef, "--output-format=stream-json", "--verbose", opts.continuation],
+      argv: [bin(opts.binOverride), ...mergeAdapterArgs(undefined, opts.adapterArgs), "-p", "--resume", opts.sessionRef, "--output-format=stream-json", "--verbose", opts.continuation],
       cwd: opts.workspace, usePty: false, streamFormat: "jsonl",
     };
   }

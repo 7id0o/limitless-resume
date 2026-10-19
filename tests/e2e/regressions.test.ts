@@ -15,7 +15,7 @@ import { StructuredLogger } from "../../src/logging/logger.ts";
 import { getAdapter } from "../../src/providers/registry.ts";
 import type { AppConfig, SessionRecord, SessionState } from "../../src/core/types.ts";
 import type { ProviderId } from "../../src/detect/rules.ts";
-import { writeMockLauncher, testConfig, waitFor, rmRfRetry } from "./helpers.ts";
+import { writeMockLauncher, testConfig, waitFor, rmRfRetry, killFixtureProcs } from "./helpers.ts";
 
 let root: string;
 let store: Store;
@@ -40,7 +40,8 @@ afterEach(async () => {
   startedSups.length = 0;
   mgr.dispose();
   store.close();
-  rmRfRetry(root);
+  try { killFixtureProcs(root); } catch { /* best-effort */ }
+  await rmRfRetry(root);
 });
 
 async function waitForState(id: string, target: SessionState | SessionState[], timeoutMs = 20_000, st: Store = store): Promise<SessionRecord> {
@@ -160,10 +161,14 @@ describe("Phase-7 regressions", () => {
   // ---------------------------------------------------------------- Test E
   it("Test E — manual resume actually resumes a parked session (real child, supervised)", async () => {
     const ws = mkdtempSync(join(root, "wse-"));
-    const { session } = await startSession(ws, "codex", { scenario: "quota-with-reset", taskPrompt: "manual resume task" });
+    const { session, bin } = await startSession(ws, "codex", { scenario: "quota-with-reset", taskPrompt: "manual resume task" });
     await waitForState(session.id, "WAITING_FOR_RESET");
     store.updateSession(session.id, { state: "PAUSED" });
-    await mgr.resumeManual(session.id);
+    // Manual resume must supervise through a manager that holds the session's
+    // own provider binary (as a real CLI process would); the shared `mgr`
+    // fixture intentionally carries a placeholder bin.
+    const localMgr = new SessionManager(testConfig(root, "codex", bin), store, clock, log);
+    await localMgr.resumeManual(session.id);
     // resumeManual parks the wake at 'now' on the VIRTUAL clock: advance it so
     // the heartbeat fires in test time (real time waits forever otherwise).
     await clock.advance(6000);

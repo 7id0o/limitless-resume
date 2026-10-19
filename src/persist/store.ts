@@ -106,7 +106,7 @@ CREATE INDEX IF NOT EXISTS idx_control_pending ON control_requests (session_id, 
 export interface ControlRequest {
   id: string;
   sessionId: string;
-  action: "cancel" | "pause";
+  action: "cancel" | "pause" | "resume";
   byPid?: number;
   status: "pending" | "done" | "failed";
   detail?: string;
@@ -164,6 +164,8 @@ export class Store {
     add("task_prompt", "TEXT");
     add("resume_count", "INTEGER NOT NULL DEFAULT 0");
     add("fp_at_quota", "TEXT");
+    add("manual_wake", "INTEGER NOT NULL DEFAULT 0");
+    add("adapter_args", "TEXT");
     try {
       this.db.exec(`CREATE TABLE IF NOT EXISTS control_requests (
         id TEXT PRIMARY KEY,
@@ -231,13 +233,21 @@ export class Store {
   }
 
   /**
-   * Sessions eligible for restart recovery: non-terminal, not paused, not
-   * waiting for a user decision, and whose previous owner is provably gone.
+   * Sessions eligible for restart recovery (daemon discovery path). Includes
+   * EVERY recoverable nonterminal state — RUNNING/RESUMING/CHECKING_AVAILABILITY/
+   * RATE_LIMITED orphans were previously invisible to recovery and stayed
+   * stranded. Excludes explicitly PAUSED and WAITING_FOR_USER rows (user
+   * intent / manual intervention required) and all terminal states. The
+   * returned set is ownership-filtered: a row whose owner is alive AND
+   * heartbeat-fresh is never admitted, so a live supervisor's session cannot
+   * be stolen or duplicated.
    */
   findOrphanable(heartbeatMs = 45_000): SessionRecord[] {
     if (!this.ensureOpen()) return [];
     const rows = this.db.prepare(
-      `SELECT * FROM sessions WHERE state IN ('WAITING_FOR_RESET','INITIALIZING') ORDER BY created_at_ms ASC`
+      `SELECT * FROM sessions
+       WHERE state IN ('WAITING_FOR_RESET','INITIALIZING','RUNNING','RESUMING','CHECKING_AVAILABILITY','RATE_LIMITED')
+       ORDER BY created_at_ms ASC`
     ).all() as Record<string, unknown>[];
     const now = Date.now();
     return rows.map(rowToSession).filter(s => {
@@ -264,7 +274,8 @@ export class Store {
         state=?, state_reason=?, last_kind=?, last_confidence=?, reset_at_ms=?, reset_basis=?,
         retry_count=?, usage_window=?, next_wake_at_ms=?, wake_reason=?, budget_expires_at_ms=?,
         unattended_started_at_ms=?,        resume_op_id=?, resume_op_state=?, last_error=?, master_argv=?,
-        log_path=?, detach_pid=?, task_prompt=?, resume_count=?, updated_at_ms=?
+        log_path=?, detach_pid=?, task_prompt=?, resume_count=?, updated_at_ms=?,
+        manual_wake=?, adapter_args=?
        WHERE id=?`
     ).run(
       merged.provider, merged.providerVersion ?? null, merged.displayName, merged.sessionRef ?? null,
@@ -274,7 +285,10 @@ export class Store {
       merged.wakeReason ?? null, merged.budgetExpiresAtMs ?? null, merged.unattendedStartedAtMs ?? null,
       merged.resumeOpId ?? null, merged.resumeOpState ?? null, merged.lastError ?? null,
       merged.masterArgv ?? null, merged.logPath ?? null, merged.detachPid ?? null,
-      merged.taskPrompt ?? null, merged.resumeCount, merged.updatedAtMs, id
+      merged.taskPrompt ?? null, merged.resumeCount, merged.updatedAtMs,
+      merged.manualWake === true ? 1 : 0,
+      merged.adapterArgs === undefined ? null : JSON.stringify(merged.adapterArgs),
+      id
     );
     this.db.exec("COMMIT");
     return merged;
@@ -291,6 +305,7 @@ export class Store {
   }
 
   eventsFor(sessionId: string, limit = 200): EventRow[] {
+    if (!this.ensureOpen()) return [];
     const rows = this.db.prepare(
       `SELECT * FROM events WHERE session_id = ? ORDER BY id DESC LIMIT ?`
     ).all(sessionId, limit) as unknown as Array<Record<string, unknown>>;
@@ -334,6 +349,7 @@ export class Store {
   }
 
   resumeOp(id: string): ResumeOp | undefined {
+    if (!this.ensureOpen()) return undefined; // late stream callbacks after close no-op
     const row = this.db.prepare(`SELECT * FROM resume_ops WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
     if (!row) return undefined;
     return {
@@ -435,7 +451,7 @@ export class Store {
   /* ---------- cross-process control channel (Bugs 3/4) ---------- */
 
   /** CLI asks the owning supervisor to stop a session. Returns the request id. */
-  requestControl(sessionId: string, action: "cancel" | "pause", byPid = process.pid): ControlRequest {
+  requestControl(sessionId: string, action: "cancel" | "pause" | "resume", byPid = process.pid): ControlRequest {
     if (!this.ensureOpen()) throw new Error("store closed");
     const id = randomUUID();
     const now = Date.now();
@@ -565,7 +581,18 @@ function rowToSession(row: Record<string, unknown>): SessionRecord & SessionReco
     logPath: (row.log_path ?? undefined) as string | undefined,
     detachPid: (row.detach_pid ?? undefined) as number | undefined,
     fpAtQuota: (row.fp_at_quota ?? undefined) as string | undefined,
+    manualWake: row.manual_wake === 1 || row.manual_wake === true,
+    adapterArgs: parseJsonStringArray(row.adapter_args as string | null | undefined),
   };
+}
+
+function parseJsonStringArray(v: string | null | undefined): string[] | undefined {
+  if (!v) return undefined;
+  try {
+    const parsed = JSON.parse(v) as unknown;
+    if (Array.isArray(parsed) && parsed.every(x => typeof x === "string")) return parsed as string[];
+    return undefined;
+  } catch { return undefined; }
 }
 
 /** Windows-safe pid liveness (utils/process equivalent). */

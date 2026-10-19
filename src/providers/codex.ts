@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import type { ProviderCapabilities, ProviderAdapter, LaunchSpec, LaunchOptions, ResumeOptions, ProviderProbe } from "./types.ts";
 import { extractStructured, type StructuredExtraction } from "./structured.ts";
+import { mergeAdapterArgs } from "./argv.ts";
 
 /**
  * OpenAI Codex CLI adapter.
@@ -51,10 +52,11 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   launch(opts: LaunchOptions): LaunchSpec {
-    const argv: string[] = [bin(opts.binOverride)];
+    // Global codex flags (e.g. --model) precede the `exec` subcommand and are
+    // passed through as separate argv elements — never joined or re-split.
+    const argv: string[] = [bin(opts.binOverride), ...(opts.adapterArgs ?? [])];
     if (opts.mode === "non-interactive") {
       argv.push("exec", "--json", "--skip-git-repo-check");
-      if (opts.adapterArgs) argv.push(...opts.adapterArgs);
       if (opts.sessionRef) {
         argv.push("resume", opts.sessionRef);
         if (opts.prompt) argv.push(opts.prompt);
@@ -63,7 +65,6 @@ export class CodexAdapter implements ProviderAdapter {
       }
     } else {
       // Interactive TUI; optional positional opening prompt
-      if (opts.adapterArgs) argv.push(...opts.adapterArgs);
       if (opts.prompt) argv.push(opts.prompt);
     }
     return {
@@ -75,7 +76,13 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   resumeExec(opts: ResumeOptions): LaunchSpec {
-    const argv = [bin(opts.binOverride), "exec", "resume", opts.sessionRef, opts.continuation, "--json", "--skip-git-repo-check"];
+    // Per-session adapter args ride along on continuation deliveries too, so a
+    // resumed conversation runs with the same options it was started with.
+    const argv = [
+      bin(opts.binOverride),
+      ...mergeAdapterArgs(undefined, opts.adapterArgs),
+      "exec", "resume", opts.sessionRef, opts.continuation, "--json", "--skip-git-repo-check",
+    ];
     return { argv, cwd: opts.workspace, usePty: false, streamFormat: "jsonl" };
   }
 

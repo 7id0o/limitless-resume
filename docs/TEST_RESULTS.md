@@ -1,18 +1,55 @@
 # Test Results Report
 
 Environment: Windows 11 Pro (MINGW64/Git Bash), Node v22.19.0, vitest 3.2.7, TypeScript 5.9.3.
-Run date: 2026-10-18 (bug-audit verification round).
+Run date: 2026-10-19 (recovery-fix round: orphan discovery + promptless exact restore).
 
 ## Summary
 
 | Suite | Files | Tests | Result |
 |---|---|---|---|
-| Unit (parser, classifier, FSM, store, scheduler, coordinator, quota/stream, tree-kill, control-plane) | 9 | 66 | ✅ 66/66 passed |
-| Mock e2e recovery matrix + Phase-7 regressions (Test A/B/C1/D2/E/F/M2/P1/FP2/B8) | 2 | 26 | ✅ 26/26 passed |
-| Real-CLI integration | 1 | 17 (11 active) | ✅ 11 passed, ⏸️ 6 SKIPPED (billed-call opt-ins) |
-| **Total** | **12** | **108** | ✅ **102 passed**, ⏸️ **6 skipped** |
+| Unit (parser, classifier, FSM, store, scheduler, coordinator, quota/stream, tree-kill, control-plane, audit-fixes unit) | 11 | 83 | ✅ 83/83 passed |
+| Mock e2e recovery matrix + Phase-7 regressions + audit-fixes e2e (19) + termination-failure (3) + orphan-recovery (11, NEW) | 5 | 58 | ✅ 58/58 passed |
+| Cross-process CLI (defects 3/4/5/13, real independent processes) | 1 | 9 | ✅ 9/9 passed |
+| Real-CLI integration | 1 | 17 (11 active) | ✅ 11 passed, ⏸️ 6 SKIPPED (billed-call opt-in `LIMITLESS_ALLOW_REAL=1`) |
+| **Total** | **18** | **167** | ✅ **161 passed**, ⏸️ **6 intentionally skipped** |
 
-Typecheck: `tsc --noEmit` clean. Build: `tsc -p` clean.
+Typecheck: `tsc --noEmit` clean. Build: `tsc -p` clean. Clean install: `npm ci` → `typecheck` → `build` → `npm test` → `npm pack --dry-run` all exit 0; the packed tarball installed into a fresh directory launches (`npx limitless --version` → `0.1.0`).
+
+## Recovery-fix round — orphan discovery + promptless restoration (2026-10-19)
+
+Two independently reproduced recovery defects, fixed and regression-tested **through the full daemon discovery path** (`store.findOrphanable()` → `manager.recoverAndSupervise()` → `supervisor.reconcileInterrupted()` — never the reconciliation method alone):
+
+| # | Defect | Root cause → fix | Regression tests (all in `tests/e2e/orphan-recovery.test.ts` unless noted) |
+|---|---|---|---|
+| A | Orphan discovery ignored RUNNING/RESUMING/CHECKING_AVAILABILITY/RATE_LIMITED — a crashed supervisor left unfinished sessions stranded forever | `findOrphanable()` SQL was restricted to `WAITING_FOR_RESET`+`INITIALIZING`; it now admits **every recoverable nonterminal state**, excludes PAUSED/WAITING_FOR_USER (manual intent) and terminal states, and still refuses rows with a live+heartbeat-fresh owner (no steal/duplicate race) | state-include matrix (all 6 states), state-exclude matrix (PAUSED/WAITING_FOR_USER/COMPLETED/FAILED/CANCELLED untouched by a scan), live-owner-no-steal (real spawned process), dead-owner-discovery; PLUS the full daemon path: a simulated restart (`recoverAndSupervise` on a brand-new manager) claims an abandoned RUNNING orphan and reaches real reconciliation |
+| B | Exact-session restoration blocked without a saved prompt — `reconcileInterrupted()` parked any `!taskPrompt` orphan as "no persisted task prompt to re-deliver safely" even when a valid provider conversation id existed | case ordering fixed: (D) uncertain prior delivery consults the at-most-once coordinator FIRST, never a blind resend; (A) a `sessionRef` enables provider-supported exact resume — the continuation text is the adapter's, not the user's prompt, so a deliberately unpersisted prompt no longer blocks restoration; (B) fresh delivery when the task IS persisted; (C) neither → explicit park; (E) live agent child → parked, never touched | RUNNING orphan with sessionRef + NO prompt resumes the EXACT conversation (op carries the exact ref, completes); RESUMING orphan with sent-unconfirmed op parks, ledger never grows; RUNNING orphan with a LIVE child (real spawned pid) → parked, child untouched, zero agents spawned; no-ref-with-prompt → fresh one-shot delivery of the original task; no-ref-no-prompt → park for manual resume, nothing delivered |
+
+**Detached task-input validation (audit §4):** `limitless <provider> --detach` / `run --detach` with NO prompt now refuses before any detached daemon is spawned: nonzero exit, explicit guidance (`Detached launch requires a task: pass a prompt, e.g. …`), no session row persisted — a detached child never sees a terminal, so it cannot ask later. A matching backstop guard lives in `SessionManager.run()` for any headless fresh launch without prompt or conversation ref. Tested through the real CLI both without a prompt (refuses loudly) and with one (detached supervisor takes over).
+
+**Interactive session identity (audit §3):** verified by source inspection + existing e2e coverage — codex/claude/gemini session ids are captured from structured events in BOTH attach (interactive TUI) and pipe paths and persisted to the session row (codex `thread.started`, claude `session_id`, gemini's launch `--session-id`); gemini wake-time verification refuses without an exact `--list-sessions` match and NEVER falls back to `latest` (e2e Test F). Restored exact-resume now works without the original prompt (case A above). Residual honest gap: a codex/claude interactive TUI that emits no structured id (older versions) still cannot be exactly identified — such sessions park with an explicit reason rather than resume blind.
+
+Suite after this round: **161 passed / 6 skipped (18 files)**, typecheck + build clean, clean-install chain verified.
+
+### Historical: release-gate round — independent audit defects 1–16 (2026-10-19)
+
+Every defect was closed with a regression test that exercises the originally-broken execution path (real child processes, real independent CLI processes, the SQLite control channel — not internal helpers):
+
+| # | Defect | Fix (root cause → change) | Regression test |
+|---|---|---|---|
+| 1 | Manual resume reported `WAITING_FOR_USER (auto-resume not enabled)` even when the user explicitly asked | resume authorization was gated on the global `autoResume` flag at `wakeCheck()`; a **one-shot manual-wake intent** now authorizes exactly one supervised continuation without turning auto-resume on | e2e audit-fixes: manual resume works with `autoResume: false` (exactly 1 op, real supervision); without the manual attempt the wait never self-continues |
+| 2 | Headless fresh launch dropped per-session `adapterArgs` (child got only provider defaults) | the effective argument vector was rebuilt from provider config at `launch()`; `adapterArgs` now persists through CLI → RunSpec → manager → supervisor → adapter, merged with provider defaults (session override wins; conflicting default flags elided; boundaries/Unicode intact) | e2e audit-fixes: `--model <m>` asserted in the **spawned child's received argv** for codex, claude and gemini; precedence test; continuation deliveries keep the args |
+| 3 | `stop` left the supervised child alive while reporting success | `stop` called `manager.cancel()` directly instead of the cross-process channel; `stop` is now a true alias of the same authoritative control path: request → owning supervisor → verified tree-kill → truthful DB state; nonzero exit when termination cannot be verified | e2e cross-process: `limitless stop <id>` from an INDEPENDENT CLI process → child dead (`isPidAlive=false`), state consistent, no resurrection; identical test for `cancel`; nonexistent session fails loudly |
+| 4 | Dashboard pause/resume/cancel wrote sessions directly | all UI actions now go through `buildDashboardActions`, which uses the same control service / channel and a **verified** outcome — never SQLite-updated-as-success | e2e cross-process: dashboard pause reaches the owning process and verifies the child died; dashboard resume rides the channel, ONE continuation delivered, autoResume stays off |
+| 5 | Detached internal flag silently force-enabled auto-resume | `detachedInternal` no longer grants permission; effective preference comes only from saved settings or the explicit `--auto-resume` CLI override, preserved across the detached re-exec | unit preference matrix (normal/detached/explicit-override) + e2e detached re-exec: FALSE stays parked, TRUE actually completes |
+| 6 | `findOrphanable()` missed abandoned RUNNING/transitional sessions | recovery reconciliation now covers all nonterminal states conservatively: verify owner liveness, child liveness, workspace continuity and saved session identity; resume only when provably safe, otherwise park for the user; a losing ownership claim no longer corrupts the live owner's session into `FAILED` | e2e audit-fixes: RUNNING orphan with a LIVE child never duplicated (parked, pid untouched); orphan without prompt parks; orphan with provider thread resumes the EXACT conversation; ownership conflict leaves the live owner's state untouched |
+| 7 | `forceStop()` reported unverified termination while still persisting and releasing ownership | termination and DB state are now coherent: unverified kill → no "verified cancelled", ownership preserved for intervention, explicit failure recorded, auto-continuation prevented, safe retry path | e2e termination-failure (mocked surviving child): no false success anywhere, diagnostic state kept |
+| 8/9 | Distribution: platform-specific `node_modules` in archives; regression tests must hit real paths | release archives exclude `node_modules`; `npm ci`/`build`/`test`/`pack` verified from clean state; packaged CLI launches (`--version` from a fresh install) | clean-install chain above; all new tests run real processes (see rows above) |
+| 11–16 | no-duplicate-resume-after-restart, paused-no-auto-restart, `--once` handoff real, multi-provider isolation, completion stops scheduling, repeated quota windows resume the same conversation | each closed in supervisor/store logic | e2e audit-fixes: defect 11 (restarts add NO second op), defect 12 (PAUSED skipped even with past wakes), defect 14 (codex+claude isolated binaries/args/workspaces), defect 15 (COMPLETED → no wakes), defect 16 (identical session ref on both deliveries), plus `--once` real-handoff e2e (daemon adopts and resumes exactly once; without a daemon it refuses honestly) |
+
+### Test-harness hardening (Windows) in this round
+
+- Fixture cleanup: real-sleep retry loop in `rmRfRetry`; straggler descendant reaping via `killFixtureProcs` before delete; CLI child processes now spawn with the repo as cwd so a freshly-killed child's lagging cwd handle no longer locks the fixture dir (EBUSY root cause).
+- Unit test "live external owner" now seeds ownership from a REAL spawned process instead of a guessed pid (`process.pid + 50_000` may not exist → nondeterministic).
 
 ## LIVE real-quota probe round (2026-10-18, explicitly user-authorized)
 

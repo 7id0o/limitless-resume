@@ -1,7 +1,7 @@
 import { Command } from "commander";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { loadConfig, saveConfig, configTemplate, resolveHome, type AppConfig } from "../config/config.ts";
+import { loadConfig, saveConfig, configTemplate, resolveHome, effectiveAutoResume, type AppConfig } from "../config/config.ts";
 import { loadOrCreateStore } from "./bootstrap.ts";
 import { SessionManager } from "../supervisor/manager.ts";
 import { RealClock } from "../core/clock.ts";
@@ -53,10 +53,16 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
   // argv by main()); command-level instances are also accepted.
   const configPath = (cmdOpts as { config?: string }).config ?? (program.opts().config as string | undefined);
   const load = loadConfig(configPath);
-  const config: AppConfig = load.config;
-  if (program.opts().autoResume || cmdOpts.detachedInternal) {
-    config.autoResume = true;
-  }
+  const config: AppConfig = { ...load.config };
+  // Release-blocker: the INTERNAL detached re-exec flag must never grant the
+  // power to auto-resume. Only the user's saved setting (persisted in the
+  // config file the detached child re-loads) or an explicit `--auto-resume`
+  // override decides.
+  config.autoResume = effectiveAutoResume(
+    load.config.autoResume,
+    program.opts().autoResume === true,
+    cmdOpts.detachedInternal === true,
+  );
   const workspace = String(cmdOpts.workspace ?? process.cwd());
   const prompt = cmdOpts.prompt as string | undefined;
   const interactive = !cmdOpts.headless;
@@ -68,6 +74,17 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
   };
 
   if (cmdOpts.detach && !cmdOpts.detachedInternal) {
+    // Detached input validation (audit §4): the detached supervisor runs
+    // HEADLESS with stdin disconnected — without a prompt (or an attached
+    // conversation ref) the agent would be launched with no assignment.
+    // Fail loudly HERE (before a detached daemon is spawned) with a useful
+    // message instead of a silent do-nothing background agent.
+    if (!prompt) {
+      console.error('Detached launch requires a task: pass a prompt, e.g. `limitless codex --detach -p "build the tool"`');
+      console.error("(A detached child never sees your terminal, so it cannot ask later.)");
+      process.exitCode = 1;
+      return;
+    }
     const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile);
     const mgr = new SessionManager(config, store, new RealClock(), makeLogger(config));
     const { pid, logFile } = mgr.detachRun(spec, { configPath, stateFile: program.opts().stateFile });
@@ -225,9 +242,13 @@ export function buildProgram(): Command {
       store.close();
 
       const daemon = daemonStatus(config);
-      if (opts.once && daemon.running) {
-        // Let the live daemon pick it up on its next orphan scan.
-        console.error(`resumed ${id}: the background daemon will take over within ~30s`);
+      // --once (release-blocker): a REAL handoff, not a report of one.
+      if (opts.once) {
+        const hStore = loadOrCreateStore(stateFile);
+        const out = onceHandoff(hStore, sid, { daemonRunning: daemon.running, daemonPid: daemon.running ? daemon.pid : undefined });
+        hStore.close();
+        console.error(out.detail);
+        if (!out.ok) process.exitCode = 1;
         return;
       }
       const wStore = loadOrCreateStore(stateFile, true);
@@ -259,18 +280,16 @@ export function buildProgram(): Command {
       process.on("SIGTERM", cleanupOnSignal);
     });
 
-  program.command("stop <id>").description("stop/cancel supervision of a session (alias for cancel)").action(async (id: string) => {
+  program.command("stop <id>").description("stop/cancel supervision of a session (verified alias of cancel)").action(async (id: string) => {
     const { config } = loadConfig(program.opts().config);
+    // Release-blocker: stop MUST be the same authoritative, verified control
+    // operation as cancel — same channel, same tree-kill verification, same
+    // truthful exit code. No direct DB-only shortcut.
     const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile, true);
-    const sid = findSessionId(store, id);
-    const state = store.getSession(sid)?.state;
+    const outcome = await controlSession(store, findSessionId(store, id), "cancel", config);
     store.close();
-    if (state && isTerminal(state)) { console.error(`session ${id} is already ${state}`); return; }
-    const cStore = loadOrCreateStore(program.opts().stateFile ?? config.stateFile);
-    const mgr = new SessionManager(config, cStore, new RealClock(), makeLogger(config));
-    await mgr.cancel(sid);
-    cStore.close();
-    console.error(`stopped (cancelled) ${id}`);
+    console.error(`${outcome.ok ? "stopped (cancelled, verified)" : "NOT stopped"} ${id}${outcome.detail ? ` — ${outcome.detail}` : ""}`);
+    if (!outcome.ok) process.exitCode = 1;
   });
 
   program.command("cancel <id>").description("cancel a session permanently (owned child is tree-terminated and verified)").action(async (id: string) => {
@@ -411,14 +430,12 @@ export function buildProgram(): Command {
   /* ---------------- dashboard / doctor ---------------- */
   program.command("dashboard").description("interactive terminal dashboard").action(async () => {
     const { config } = loadConfig(program.opts().config);
-    const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile, true);
-    const actions: DashboardAction[] = [
-      { key: "p", label: "pause", run: async id => { await new SessionManager(config, store, new RealClock(), makeLogger(config)).pause(id); } },
-      { key: "r", label: "resume", run: async id => { await new SessionManager(config, store, new RealClock(), makeLogger(config)).resumeManual(id); } },
-      { key: "c", label: "cancel", run: async id => { await new SessionManager(config, store, new RealClock(), makeLogger(config)).cancel(id); } },
-      { key: "l", label: "logs", run: id => { for (const e of store.eventsFor(id, 12)) console.log(`${new Date(e.atMs).toISOString()} ${e.kind} ${e.summary}`); } },
-      { key: "d", label: "diagnostics", run: id => console.log(JSON.stringify(store.getSession(id), null, 2)) },
-    ];
+    const stateFile = program.opts().stateFile ?? config.stateFile;
+    const store = loadOrCreateStore(stateFile, true);
+    const actions = buildDashboardActions(store, config, {
+      configPath: program.opts().config as string | undefined,
+      stateFile: stateFile as string,
+    });
     await runDashboard(() => store.findSessions(), actions);
     store.close();
   });
@@ -481,6 +498,30 @@ export function buildProgram(): Command {
   return program;
 }
 
+/**
+ * The dashboard's control actions ride the SAME authoritative, verified paths
+ * as the CLI (control channel → owning supervisor → verified outcome). A UI
+ * action is never considered successful merely because a DB row changed.
+ * Exported for end-to-end tests of dashboard-issued control requests.
+ */
+export function buildDashboardActions(
+  store: Store,
+  config: AppConfig,
+  handoff: { configPath?: string; stateFile?: string; bin?: string } = {}
+): DashboardAction[] {
+  const runVerified = async (id: string, action: "pause" | "cancel"): Promise<void> => {
+    const out = await controlSession(store, findSessionId(store, id), action, config);
+    if (!out.ok) throw new Error(out.detail || `${action} failed`);
+  };
+  return [
+    { key: "p", label: "pause", run: id => runVerified(id, "pause") },
+    { key: "r", label: "resume", run: async id => { await resumeSessionExternal(store, findSessionId(store, id), config, handoff); } },
+    { key: "c", label: "cancel", run: id => runVerified(id, "cancel") },
+    { key: "l", label: "logs", run: id => { for (const e of store.eventsFor(id, 12)) console.log(`${new Date(e.atMs).toISOString()} ${e.kind} ${e.summary}`); } },
+    { key: "d", label: "diagnostics", run: id => console.log(JSON.stringify(store.getSession(id), null, 2)) },
+  ];
+}
+
 function findSessionId(store: { findSessions(): Array<{ id: string }> }, prefix: string): string {
   if (prefix.length >= 36) return prefix;
   const hit = store.findSessions().find(s => s.id.startsWith(prefix));
@@ -496,6 +537,98 @@ function findSessionId(store: { findSessions(): Array<{ id: string }> }, prefix:
  * No live owner → direct path, with the same verified teardown of any stray
  * supervised child. Never claims success without real effect.
  */
+/**
+ * One-shot daemon handoff for `resume <id> --once` (release-blocker: the old
+ * code REPORTED a daemon handoff without creating any wake/handoff request).
+ * The decision function is pure so tests can pin every branch.
+ */
+export function onceHandoff(
+  store: Store,
+  id: string,
+  opts: { daemonRunning: boolean; daemonPid?: number }
+): { ok: boolean; detail: string } {
+  if (!opts.daemonRunning) {
+    return { ok: false, detail: "no background daemon running — run `limitless daemon start` first, or omit --once to supervise in this terminal" };
+  }
+  const rec = store.getSession(id);
+  if (!rec) return { ok: false, detail: `session not found: ${id}` };
+  if (isTerminal(rec.state)) return { ok: false, detail: `session already terminal (${rec.state})` };
+  const owner = store.externalOwner(id);
+  if (owner) {
+    return { ok: false, detail: `session is supervised live by pid ${owner.pid} — the daemon cannot adopt a claimed session; pause it first, or use \`limitless resume ${id.slice(0, 8)}\` in that process` };
+  }
+  if (rec.state === "PAUSED") {
+    return { ok: false, detail: "PAUSED sessions are never auto-adopted by the daemon (user intent wins): resume without --once" };
+  }
+  // Honest handoff: the resume REQUEST is persisted (one-shot manual wake);
+  // the daemon adopts WAITING_FOR_RESET/non-owned sessions on its next scan
+  // (≤30s), claims them and consumes the one-shot manualWake intent.
+  store.updateSession(id, {
+    state: "WAITING_FOR_RESET",
+    manualWake: true,
+    nextWakeAtMs: Date.now(),
+    wakeReason: "manual resume requested (--once)",
+    stateReason: "manual resume requested (--once: handed to the daemon)",
+  });
+  store.audit("resume-once-handoff", `session=${id} handed to daemon pid ${opts.daemonPid ?? "?"}`);
+  return { ok: true, detail: `handed to the daemon (pid ${opts.daemonPid ?? "?"}): a manual one-shot resume wakes within ~30s — check with \`limitless sessions\`` };
+}
+
+/**
+ * Dashboard/CLI resume entry that NEVER hosts supervision in the calling
+ * process. Live owner → verified control channel; daemon → handoff; otherwise
+ * a detached supervisor process is spawned and the handoff is verified by
+ * watching the session actually being claimed.
+ */
+export async function resumeSessionExternal(
+  store: Store,
+  id: string,
+  config: AppConfig,
+  deps: { configPath?: string; stateFile?: string; bin?: string; logger?: import("../core/types.ts").Logger } = {}
+): Promise<void> {
+  const rec = store.getSession(id);
+  if (!rec) throw new Error(`session not found: ${id}`);
+  if (isTerminal(rec.state)) throw new Error(`session already terminal (${rec.state})`);
+  const owner = store.externalOwner(id);
+  if (owner) {
+    const req = store.requestControl(id, "resume");
+    const done = await store.waitForControl(req.id, 20_000);
+    if (!done) throw new Error(`owning supervisor (pid ${owner.pid}) did not answer within 20s; resume NOT verified`);
+    if (done.status !== "done") throw new Error(done.detail ?? "resume failed in owning supervisor");
+    return;
+  }
+  const daemon = daemonStatus(config);
+  if (daemon.running) {
+    const out = onceHandoff(store, id, { daemonRunning: true, daemonPid: daemon.pid });
+    if (!out.ok) throw new Error(out.detail);
+    await waitForClaim(store, id, 35_000);
+    return;
+  }
+  const mgr = new SessionManager(config, store, new RealClock(), deps.logger ?? makeLogger(config));
+  const { pid } = mgr.detachResume(id, { configPath: deps.configPath, stateFile: deps.stateFile, bin: deps.bin });
+  void deps.configPath; void deps.stateFile; void deps.bin; void deps.logger;
+  await waitForClaim(store, id, 15_000, pid);
+}
+
+/** Verify the resume handoff actually took (owner appeared / state left WAITING). */
+async function waitForClaim(store: Store, id: string, timeoutMs: number, expectPid?: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const rec = store.getSession(id);
+    const o = store.ownerInfo(id);
+    const claimed = rec && !isTerminal(rec.state) && rec.state !== "WAITING_FOR_RESET" && rec.state !== "PAUSED";
+    const byPid = o && o.pid && (!expectPid || o.pid === expectPid);
+    if (rec && expectPid && o && o.pid === expectPid) return;
+    if (claimed && !expectPid) return;
+    if (expectPid === undefined && rec && (rec.state === "RUNNING" || rec.state === "RESUMING" || rec.state === "CHECKING_AVAILABILITY")) return;
+    if (byPid && claimed) return;
+    await new Promise(r => setTimeout(r, 250));
+  }
+  const rec = store.getSession(id);
+  void store;
+  throw new Error(`resume handoff not verified within ${Math.round(timeoutMs / 1000)}s (state=${rec?.state ?? "unknown"})`);
+}
+
 async function controlSession(
   store: Store,
   id: string,
@@ -515,15 +648,21 @@ async function controlSession(
       ? { ok: true, detail: done.detail ?? "" }
       : { ok: false, detail: done.detail ?? `${action} failed in owning supervisor` };
   }
-  // No live external owner: supervise locally (legacy path) after tearing down
-  // any stray child the dead supervisor left behind.
+  // No live external owner: tear down any stray child the dead supervisor left
+  // behind FIRST (verified), then apply the state through the same manager
+  // methods used by the verified paths — their failures propagate honestly.
   if (rec.detachPid && rec.detachPid !== process.pid && isPidAlive(rec.detachPid)) {
     const r = await killTreePid(rec.detachPid, 5_000);
     if (!r.killed) return { ok: false, detail: `previous child pid ${rec.detachPid} survived termination: ${r.detail}` };
+    store.updateSession(id, { detachPid: undefined });
   }
   const mgr = new SessionManager(config, store, new RealClock(), makeLogger(config));
-  if (action === "cancel") await mgr.cancel(id);
-  else await mgr.pause(id);
+  try {
+    if (action === "cancel") await mgr.cancel(id);
+    else await mgr.pause(id);
+  } catch (e) {
+    return { ok: false, detail: e instanceof Error ? e.message : String(e) };
+  }
   const after = store.getSession(id);
   const expected = action === "cancel" ? "CANCELLED" : "PAUSED";
   if (after?.state !== expected) return { ok: false, detail: `state is ${after?.state ?? "unknown"}, expected ${expected}` };

@@ -57,6 +57,7 @@ export class GeminiAdapter implements ProviderAdapter {
     const argv: string[] = [bin(opts.binOverride)];
     if (opts.mode === "non-interactive") {
       argv.push("-p", opts.prompt ?? "");
+      if (opts.adapterArgs) argv.push(...opts.adapterArgs);
       if (opts.sessionRef) argv.push("--session-id", opts.sessionRef);
     } else {
       if (opts.adapterArgs) argv.push(...opts.adapterArgs);

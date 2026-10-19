@@ -17,6 +17,7 @@ import type { ProviderId } from "../detect/rules.ts";
 import { drainStreamBuffer, Utf8ChunkDecoder } from "./streamBuffer.ts";
 import { killTreePid } from "./treeKill.ts";
 import { isPidAlive, type SessionRecordWithMeta } from "../persist/store.ts";
+import { mergeAdapterArgs } from "../providers/argv.ts";
 
 /**
  * Session supervisor engine (spec §7): owns one agent session. Runs the FSM,
@@ -53,6 +54,16 @@ export class SessionSupervisor {
   private activeProc?: { exited: Promise<{ code: number | null; signal: string | null }> };
   /** Original task prompt (in-memory only). Set by the manager from RunSpec. */
   taskPrompt?: string;
+  /** Per-session adapter args (user intent for THIS run; overrides provider defaults). */
+  adapterArgs?: string[];
+
+  /** Effective adapter argv for launches: per-session override > provider defaults. */
+  private adapterArgsForLaunch(): string[] {
+    return mergeAdapterArgs(
+      this.ctx.config.providers[this.res.provider]?.adapterArgs,
+      this.adapterArgs ?? this.res.adapterArgs,
+    );
+  }
 
   private get log(): Logger { return this.ctx.log; }
 
@@ -68,13 +79,23 @@ export class SessionSupervisor {
   async start(): Promise<void> {
     const { store, scheduler, clock } = this.ctx;
     if (!store.claimSession(this.session.id, { heartbeatMs: 15_000 })) {
-      this.fail("already owned by another running supervisor");
-      return;
+      // Ownership conflict (release-blocker): the OTHER supervisor's session
+      // must not be mutated into FAILED just because we failed to claim it.
+      const owner = store.ownerInfo(this.session.id);
+      this.log.warn("refusing to start: session already owned by a live supervisor", { sessionId: this.session.id, ownerPid: owner?.pid });
+      store.audit("ownership-conflict", `session=${this.session.id} already owned by pid ${owner?.pid} on ${owner?.host ?? "(remote)"}; existing session state left untouched`);
+      throw new Error(`already owned by another running supervisor (pid ${owner?.pid}); stopping does not affect that supervisor`);
     }
     scheduler.schedule(this.session.id, clock.nowMs() + 5_000, "heartbeat", () => { void this.heartbeatTick(); });
     store.audit("supervisor-start", `session=${this.session.id}`);
 
     const res = this.res;
+    if (res.manualWake) {
+      // One-shot manual resume intent survived a restart/handoff: replace the
+      // reload wake with an immediate attempt (the flag itself is consumed by
+      // wakeCheck, so exactly one authorized continuation follows).
+      scheduler.schedule(this.session.id, clock.nowMs() + 100, "quota-reset", () => { void this.wakeCheck("manual resume requested"); });
+    }
     if ((res.state === "WAITING_FOR_RESET" || res.state === "PAUSED" || (res.state === "INITIALIZING" && res.sessionRef))) {
       // Recovery path after supervisor restart (spec §9/§16-Test6).
       // Restore the persisted quota-pause fingerprint (Bug 7): without it a
@@ -89,6 +110,12 @@ export class SessionSupervisor {
         nextWakeAtMs: res.nextWakeAtMs ?? (res.resetAtMs ? res.resetAtMs + this.ctx.config.resumeSafetyMarginMs : clock.nowMs() + this.ctx.config.retry.noResetTimeDelayMs),
         wakeReason: "recovered after restart",
       });
+      return;
+    }
+    if (["RUNNING", "RESUMING", "CHECKING_AVAILABILITY", "RATE_LIMITED"].includes(res.state)) {
+      // Restart reconciliation for interrupted transitional states: never
+      // blindly restart — verify what happened, then resume only when safe.
+      await this.reconcileInterrupted();
       return;
     }
     // Fresh launch.
@@ -144,23 +171,92 @@ export class SessionSupervisor {
     scheduler.schedule(this.session.id, clock.nowMs() + 5_000, "heartbeat", () => { void this.heartbeatTick(); });
   }
 
-  async stop(_cancel?: boolean): Promise<void> {
+  async stop(_cancel?: boolean): Promise<{ verified: boolean; detail: string }> {
     const { scheduler, store } = this.ctx;
     scheduler.cancel(this.session.id);
     // Real teardown: tree-kill the supervised child and VERIFY it is gone;
     // releasing ownership without that would leak a running agent client
     // (Phase 2: never report success on a DB write alone).
     const pid = this.activeChildPid;
+    let verified = true;
+    let detail = "no child process";
     if (pid) {
       const r = await killTreePid(pid, 5_000);
+      detail = `child pid ${pid}: ${r.detail}`;
+      verified = r.killed && !isPidAlive(pid);
       store.audit("child-tree-kill", `session=${this.session.id} pid=${pid} killed=${r.killed} (${r.detail})`);
       this.childKiller?.(); // belt & suspenders for attach-path wrappers
     }
     this.activeChildPid = undefined;
     this.childKiller = undefined;
     this.activeProc = undefined;
+    if (!verified) {
+      // The child was NOT verifiably terminated: keep ownership and process
+      // metadata so a retried control request / intervention still routes here.
+      store.updateSession(this.session.id, { lastError: `supervisor stop did not verify child termination — ${detail}` });
+      store.audit("supervisor-stop-unverified", `session=${this.session.id} (${detail}); ownership and pid metadata PRESERVED`);
+      return { verified: false, detail };
+    }
     store.releaseSession(this.session.id);
-    store.audit("supervisor-stop", `session=${this.session.id}`);
+    store.audit("supervisor-stop", `session=${this.session.id} (${detail})`);
+    return { verified: true, detail };
+  }
+
+  /**
+   * Restart reconciliation for a session left in a transitional state by a
+   * crashed/restarted supervisor (release-blocker: orphan recovery).
+   * Conservative ladder:
+   *   1. the original child process was checked before anything is re-run;
+   *   2. a still-alive child is NEVER duplicated — the session is parked for
+   *      human review while the agent keeps its pid recorded;
+   *   3. delivery happens through the at-most-once coordinator, so an unclear
+   *      continuation parks instead of re-sending blindly;
+   *   4. only then is the work continued (exact-session resume when the
+   *      provider thread exists; fresh prompt re-delivery when it does not;
+   *      park when nothing persisted can be re-delivered safely).
+   */
+  private async reconcileInterrupted(): Promise<void> {
+    const { store } = this.ctx;
+    const res = this.res;
+    if (res.detachPid && isPidAlive(res.detachPid)) {
+      store.audit("recovery-parked", `session=${res.id} supervisor crashed while agent pid ${res.detachPid} is STILL running`);
+      this.apply({
+        state: "WAITING_FOR_USER",
+        reason: `supervisor crashed while agent (pid ${res.detachPid}) is still running; the agent was left untouched — verify it manually, then resume`,
+        lastError: undefined,
+      });
+      return;
+    }
+    if (res.detachPid) store.updateSession(res.id, { detachPid: undefined });
+    // Unclear continuation delivery (case D FIRST): the at-most-once
+    // coordinator decides — wait-for-user when the previous op is
+    // sent-unconfirmed without confirming evidence, never a blind resend.
+    const decision = this.ctx.coordinator.decide(res);
+    if (decision.action === "wait-for-user") {
+      this.apply({ state: "WAITING_FOR_USER", reason: decision.reason, lastError: decision.reason });
+      return;
+    }
+    if (res.sessionRef) {
+      // Exact-session restoration (case A): a provider-supported resume does
+      // NOT require the original prompt — the continuation prompt is the
+      // adapter's, and the conversation identity is the saved sessionRef.
+      // The old rule ("no prompt → park") stranded interactive sessions whose
+      // prompt was deliberately not persisted.
+      if (!res.taskPrompt) {
+        this.log.info("recovery: exact-session restore without a persisted prompt (sessionRef present)", { sessionId: res.id, sessionRef: res.sessionRef });
+      }
+      await this.deliverResume();
+      return;
+    }
+    if (res.taskPrompt) {      // Fresh task delivery (case B): no provider thread to keep continuity,
+      // but the original task IS persisted — the coordinator has already
+      // reconciled uncertain prior deliveries above, so re-delivery of the
+      // task itself is not an unconfirmed continuation resend.
+      await this.launch("fresh", undefined);
+      return;
+    }    // Neither persisted (case C): nothing safe to (re)deliver — park for
+    // manual resumption instead of guessing.
+    this.apply({ state: "WAITING_FOR_USER", reason: "supervisor crashed; no persisted task prompt and no provider conversation id — resume manually", lastError: undefined });
   }
 
   /**
@@ -173,14 +269,46 @@ export class SessionSupervisor {
     const { store } = this.ctx;
     const req = store.takePendingControl(this.session.id);
     if (!req) return;
+    if (req.action === "resume") {
+      const r = await this.resumeNow("resume by user (control channel)");
+      store.completeControl(req.id, r.ok ? "done" : "failed", r.detail);
+      return;
+    }
     const target = req.action === "cancel" ? "CANCELLED" : "PAUSED";
     const r = await this.forceStop(target, `${req.action} by user (control channel)`);
     store.completeControl(req.id, r.verified ? "done" : "failed", r.detail);
   }
 
+  /**
+   * One authorized manual continuation attempt, executed by the process that
+   * already owns this session. Consumes the one-shot manualWake intent and
+   * reports the OUTCOME (delivery/park), not a mere DB write.
+   */
+  async resumeNow(reason: string): Promise<{ ok: boolean; detail: string }> {
+    const { store, clock } = this.ctx;
+    const res = this.res;
+    if (isTerminal(res.state)) return { ok: false, detail: `session already terminal (${res.state})` };
+    if (res.state === "RUNNING" || res.state === "RESUMING" || res.state === "CHECKING_AVAILABILITY") {
+      return { ok: true, detail: "supervised agent already active; continuing to supervise it here" };
+    }
+    store.updateSession(res.id, {
+      state: "WAITING_FOR_RESET",
+      stateReason: reason,
+      wakeReason: "manual resume requested",
+      manualWake: true,
+      nextWakeAtMs: clock.nowMs(),
+    });
+    await this.wakeCheck(reason);
+    const after = this.res;
+    if (after.state === "RESUMING" || after.state === "RUNNING") {
+      return { ok: true, detail: "continuation delivered; supervision continues here" };
+    }
+    return { ok: false, detail: `resume attempt did not continue (state=${after.state}, reason=${after.stateReason ?? ""})` };
+  }
+
   /** Terminate to a terminal/paused target with tree-kill + exit verification. */
-  private async forceStop(target: "CANCELLED" | "PAUSED", reason: string): Promise<{ verified: boolean; detail: string }> {
-    const { store, scheduler } = this.ctx;
+  async forceStop(target: "CANCELLED" | "PAUSED", reason: string): Promise<{ verified: boolean; detail: string }> {
+    const { store, scheduler, clock } = this.ctx;
     scheduler.cancel(this.session.id);
     const pid = this.activeChildPid;
     let verified = true;
@@ -201,11 +329,28 @@ export class SessionSupervisor {
     }
     this.childKiller?.();
     this.childKiller = undefined;
+
+    if (!verified) {
+      // Failed-termination coherence (release-blocker): the DB must never say
+      // the agent is stopped while the process is still alive. Keep the prior
+      // state and ownership, record the failure, cancel every future wake, and
+      // keep the heartbeat alive so a retried control request still reaches us.
+      store.updateSession(this.session.id, {
+        lastError: `${reason} NOT completed: ${detail}`,
+        nextWakeAtMs: undefined,
+        wakeReason: undefined,
+        manualWake: false,
+      });
+      store.audit(`control-${target.toLowerCase()}-unverified`, `session=${this.session.id} (${detail}); session state LEFT UNCHANGED at ${this.res.state}`);
+      scheduler.schedule(this.session.id, clock.nowMs() + 1_000, "heartbeat", () => { void this.heartbeatTick(); });
+      return { verified: false, detail: `termination not verified — ${detail}; session left in ${this.res.state}` };
+    }
+
     this.activeChildPid = undefined;
     this.activeProc = undefined;
-    store.updateSession(this.session.id, { state: target, stateReason: reason, nextWakeAtMs: undefined, wakeReason: undefined });
+    store.updateSession(this.session.id, { state: target, stateReason: reason, nextWakeAtMs: undefined, wakeReason: undefined, detachPid: undefined, manualWake: false });
     store.releaseSession(this.session.id);
-    store.audit(`control-${target.toLowerCase()}`, `session=${this.session.id} verified=${verified} (${detail})`);
+    store.audit(`control-${target.toLowerCase()}`, `session=${this.session.id} verified (${detail})`);
     return { verified, detail };
   }
 
@@ -222,7 +367,7 @@ export class SessionSupervisor {
         ? (this.taskPrompt ?? this.res.taskPrompt)
         : undefined,
       mode: (kind === "resume" ? "non-interactive" : this.ctx.interactive ? "interactive" : "non-interactive") as "interactive" | "non-interactive",
-      adapterArgs: config.providers[this.res.provider]?.adapterArgs ?? [],
+      adapterArgs: this.adapterArgsForLaunch(),
       binOverride: config.providers[this.res.provider]?.bin,
       sessionRef: this.res.sessionRef || (adapter.id === "gemini" ? randomUUID() : undefined),
     });
@@ -519,16 +664,20 @@ export class SessionSupervisor {
         return;
       }
     }
-    // 4. mode gates
+    // 4. mode gates — EXCEPT the one-shot manual resume intent: an explicit
+    // user resume is its own authorization for exactly one attempt, even when
+    // automatic resumption is disabled (it never re-enables auto-resume).
+    const manualAttempt = res.manualWake === true;
+    if (manualAttempt) store.updateSession(res.id, { manualWake: false }); // consume: exactly one attempt
     if (config.dryRun) {
       store.audit("dry-run-resume", `session=${res.id}`);
       this.log.info("[dry-run] resume would happen now", { sessionId: res.id });
       this.apply({ state: "PAUSED", reason: "dry-run: resume plan verified, no delivery made" });
       return;
     }
-    if (config.manualOnly || !config.autoResume) {
+    if (!manualAttempt && (config.manualOnly || !config.autoResume)) {
       this.humanize({ kind: "UNKNOWN_ERROR", confidence: 1, source: "inference",
-        summary: config.manualOnly ? "manual-only mode" : "auto-resume not enabled (run `limitless resume <id>` or enable autoResume)", rulesetVersion: 0 });
+        summary: config.manualOnly ? "manual-only mode (automatic resumption disabled; use `limitless resume <id>` for one authorized attempt)" : "auto-resume not enabled (run `limitless resume <id>` or enable autoResume)", rulesetVersion: 0 });
       return;
     }
     // 5. duplicate-delivery safety
@@ -551,7 +700,7 @@ export class SessionSupervisor {
 
     // Gemini requires an EXACT session index match — never "latest" (§1.6).
     if (adapter.id === "gemini") {
-      const spec = geminiResumeSpec(adapter, res, config);
+      const spec = geminiResumeSpec(adapter, res, config, this.adapterArgsForLaunch());
       if (!spec) {
         this.humanize({
           kind: "UNKNOWN_ERROR", confidence: 1, source: "inference",
@@ -571,6 +720,7 @@ export class SessionSupervisor {
       binOverride: config.providers[res.provider]?.bin,
       attempt: res.retryCount + 1,
       mode: "non-interactive",
+      adapterArgs: this.adapterArgsForLaunch(),
     });
     await this.launchResume(resumeSpec);
   }
@@ -747,7 +897,8 @@ function reasonShort(s: string): string { return s.length > 100 ? s.slice(0, 99)
 function geminiResumeSpec(
   adapter: ProviderAdapter,
   res: SessionRecord,
-  config: AppConfig
+  config: AppConfig,
+  adapterArgs?: string[]
 ): { argv: string[]; cwd: string; usePty: boolean; streamFormat: "jsonl" | "text" } | undefined {
   const cont = adapter.continuationPrompt();
   const g = adapter as ProviderAdapter & { resolveResumeIndex?(ws: string, uuid: string): string | undefined };
@@ -762,6 +913,7 @@ function geminiResumeSpec(
     mode: "non-interactive",
     index: idx,
     binOverride: config.providers[res.provider]?.bin,
+    adapterArgs,
   });
   return { argv: spec.argv, cwd: spec.cwd, usePty: spec.usePty, streamFormat: spec.streamFormat };
 }

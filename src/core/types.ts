@@ -160,6 +160,11 @@ export interface SessionRecord {
   logPath?: string;
   /** Store pid of a detached background supervisor/child for liveness checks. */
   detachPid?: number;
+  /** One-shot manual resume authorization (set by an explicit user resume).
+   * Consumed by the next wake attempt; never enables automatic resumption. */
+  manualWake?: boolean;
+  /** Per-session adapter argv (overriding provider defaults where they conflict). */
+  adapterArgs?: string[];
   createdAtMs: number;
   updatedAtMs: number;
   history?: string[];       // capped recent audit summaries
