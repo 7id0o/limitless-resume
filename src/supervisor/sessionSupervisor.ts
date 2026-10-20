@@ -16,6 +16,7 @@ import { parseResetTime, formatLocal, formatDuration } from "../time/resetTime.t
 import type { ProviderId } from "../detect/rules.ts";
 import { drainStreamBuffer, Utf8ChunkDecoder } from "./streamBuffer.ts";
 import { killTreePid } from "./treeKill.ts";
+import { InteractiveEventAccumulator } from "../detect/interactiveAccumulator.ts";
 import { isPidAlive, type SessionRecordWithMeta } from "../persist/store.ts";
 import { mergeAdapterArgs } from "../providers/argv.ts";
 
@@ -41,6 +42,11 @@ export interface SupervisorContext {
 const LOW_CONFIDENCE_REPEAT_LIMIT = 3;
 /** bytes of agent output that count as "the resumed agent acted on our continuation" */
 const CONFIRM_MIN_OUTPUT_BYTES = 40;
+/** Consecutive persistence failures tolerated BEFORE the degraded state is entered (§2). */
+const PERSISTENCE_FAILURE_LIMIT = 5;
+/** Backoff band for persistence-failure heartbeats (bounded, jittered). */
+const PERSISTENCE_RETRY_MIN_MS = 1_000;
+const PERSISTENCE_RETRY_MAX_MS = 2_000;
 
 export class SessionSupervisor {
   private outputBytes = 0;
@@ -52,6 +58,14 @@ export class SessionSupervisor {
   private childKiller?: () => void;
   /** Handle for verified control-plane termination (cancel/pause). */
   private activeProc?: { exited: Promise<{ code: number | null; signal: string | null }> };
+  /**
+   * Interactive terminal event accumulator (§3): reassembles multiline provider
+   * interruption messages (the real Codex quota message spans two lines) across
+   * chunks, ANSI codes and CRLF, deduplicates terminal redraws, and yields ONE
+   * logical event with the associated reset time. Recreated per child launch.
+   */
+  private interactiveAccumulator?: InteractiveEventAccumulator;
+
   /** Original task prompt (in-memory only). Set by the manager from RunSpec. */
   taskPrompt?: string;
   /** Per-session adapter args (user intent for THIS run; overrides provider defaults). */
@@ -76,7 +90,7 @@ export class SessionSupervisor {
 
   /* ================= lifecycle ================= */
 
-  async start(): Promise<void> {
+  async  start(): Promise<void> {
     const { store, scheduler, clock } = this.ctx;
     if (!store.claimSession(this.session.id, { heartbeatMs: 15_000 })) {
       // Ownership conflict (release-blocker): the OTHER supervisor's session
@@ -138,6 +152,7 @@ export class SessionSupervisor {
 
     const token = ++this.childToken;
     this.activeChildPid = attach.pid;
+    this.interactiveAccumulator = undefined; // one accumulator per child generation
     this.activeProc = { exited: new Promise(resolve => attach.onExit(exit => resolve(exit))) };
     if (attach.pid) store.updateSession(this.session.id, { detachPid: attach.pid, state: "RUNNING" });
     else store.updateSession(this.session.id, { state: "RUNNING" });
@@ -152,27 +167,87 @@ export class SessionSupervisor {
     });
     attach.onExit(info => {
       if (token !== this.childToken) return;
+      this.flushInteractive(); // emit any buffered interruption tail (§3)
       store.audit("agent-exit", `session=${this.session.id} code=${info.code} signal=${info.signal}`);
       void this.onAgentExit(info, "interactive");
     });
   }
 
+  /** Heartbeat tick serialization (§2): never two overlapping ticks for this session. */
+  private tickInFlight = false;
+  private persistenceFailures = 0;
+  private degradedNotified = false;
+
   async heartbeatTick(): Promise<void> {
     const { scheduler, clock, store } = this.ctx;
-    if (isTerminal(this.res.state)) { store.releaseSession(this.session.id); return; }
-    store.heartbeat(this.session.id);
-    // Cross-process control plane: execute any pending CLI cancel/pause first.
-    await this.applyControlRequests();
-    const res = this.res;
-    if (res.state === "WAITING_FOR_RESET" && res.nextWakeAtMs && clock.nowMs() >= res.nextWakeAtMs) {
-      await this.wakeCheck("quota-reset-watchdog");
-      return;
+    if (this.tickInFlight) return; // prevent overlapping executions while a tick awaits
+    this.tickInFlight = true;
+    try {
+      if (isTerminal(this.res.state)) { store.releaseSession(this.session.id); return; }
+      try {
+        store.heartbeat(this.session.id);
+        const wasDegraded = this.persistenceFailures > 0;
+        this.persistenceFailures = 0; // any successful write ends the degraded band
+        if (wasDegraded) {
+          this.degradedNotified = false;
+          this.log.info("persistence recovered; heartbeat cadence restored", { sessionId: this.session.id });
+          store.audit("persistence-recovered", `session=${this.session.id}`);
+        }
+      } catch (e) {
+        // Persistence error: NEVER fatal (§2). Classify, log once, retry on a
+        // bounded band, and keep every independent quota-reset timer running.
+        this.persistenceFailures++;
+        this.log.warn(
+          this.persistenceFailures > 1 ? `heartbeat persistence still failing (${this.persistenceFailures}/${PERSISTENCE_FAILURE_LIMIT})`
+          : "heartbeat persistence failed; supervisor stays alive and will retry",
+          { sessionId: this.session.id, error: (e as Error).message });
+        const delay = PERSISTENCE_RETRY_MIN_MS + Math.floor(Math.random() * (PERSISTENCE_RETRY_MAX_MS - PERSISTENCE_RETRY_MIN_MS));
+        scheduler.schedule(this.session.id, clock.nowMs() + delay, "heartbeat", () => { void this.heartbeatTick(); });
+        if (this.persistenceFailures >= PERSISTENCE_FAILURE_LIMIT && !this.degradedNotified) {
+          this.degradedNotified = true;
+          // Safe degraded state (§2): no continuation launches, no ownership
+          // assumptions, no rewrites — history and the quota plan stay durable;
+          // probes continue every ~2s until SQLite becomes available again.
+          try {
+            store.audit("persistence-degraded", `session=${this.session.id} after ${this.persistenceFailures} failed writes; continuing probes without launching continuations`);
+          } catch { /* audit best-effort */ }
+          this.ctx.notifier.notify("persistence-degraded",
+            `state database unavailable for ${this.res.provider} session ${this.session.id.slice(0, 8)} — supervision paused in degraded mode, the session will resume monitoring automatically when SQLite is reachable`);
+          this.log.error(
+            "state database persistently unavailable; entering degraded mode " +
+            "(no auto-continuation while state cannot be persisted; existing session plan preserved)",
+            { sessionId: this.session.id, error: (e as Error).message });
+        }
+        return;
+      }
+      // In degraded mode (failures just cleared below the limit) skip
+      // continuation work until one clean write cycle passed.
+      if (this.persistenceFailures > 0) return; // wait for a clean cycle (never reached: set to 0 above)
+      // Cross-process control plane: execute any pending CLI cancel/pause first.
+      await this.applyControlRequests();
+      const res = this.res;
+      if (res.state === "WAITING_FOR_RESET" && res.nextWakeAtMs && clock.nowMs() >= res.nextWakeAtMs) {
+        await this.wakeCheck("quota-reset-watchdog");
+        return; // wakeCheck reschedules the heartbeat itself on every path
+      }
+      scheduler.schedule(this.session.id, clock.nowMs() + 5_000, "heartbeat", () => { void this.heartbeatTick(); });
+    } catch (e) {
+      // Absolute backstop: a bug or OS error in any step (control plane, wake
+      // check, state write) must not terminate the supervisor process (§2).
+      this.log.error("heartbeat tick failed; supervisor stays alive and retries", { sessionId: this.session.id, error: (e as Error).message });
+      try {
+        scheduler.schedule(this.session.id, clock.nowMs() + PERSISTENCE_RETRY_MIN_MS, "heartbeat", () => { void this.heartbeatTick(); });
+      } catch {
+        this.log.error("could not reschedule heartbeat after tick failure", { sessionId: this.session.id });
+      }
+    } finally {
+      this.tickInFlight = false;
     }
-    scheduler.schedule(this.session.id, clock.nowMs() + 5_000, "heartbeat", () => { void this.heartbeatTick(); });
   }
 
   async stop(_cancel?: boolean): Promise<{ verified: boolean; detail: string }> {
     const { scheduler, store } = this.ctx;
+    this.flushInteractive(); // no buffered interruption may be lost at teardown
     scheduler.cancel(this.session.id);
     // Real teardown: tree-kill the supervised child and VERIFY it is gone;
     // releasing ownership without that would leak a running agent client
@@ -391,6 +466,7 @@ export class SessionSupervisor {
     this.activeProc = proc;
     const token = ++this.childToken;
     this.utf8acer = new Utf8ChunkDecoder();
+    this.interactiveAccumulator = undefined; // one accumulator per child generation
     this.childKiller = () => { try { proc.kill("SIGKILL"); } catch { /* gone */ } };
     if (proc.pid) store.updateSession(this.session.id, { detachPid: proc.pid });
     this.outputBytes = 0;
@@ -405,6 +481,7 @@ export class SessionSupervisor {
       }
       this.feedLines(this.utf8acer?.final() ?? ""); // multi-byte tail, if any
       this.flushLines();
+      this.flushInteractive(); // emit any buffered interruption tail (§3)
       void this.onAgentExit(info, mode);
     });
   }
@@ -434,27 +511,39 @@ export class SessionSupervisor {
 
   /**
    * Interactive (TUI) streams arrive as ANSI-heavy redraws without a stable
-   * line discipline. Keep line-aware classification but never accumulate a
-   * giant buffer of control sequences.
+   * line discipline. Keep line-aware classification, route through the
+   * multiline accumulator (§3), and never accumulate a giant buffer.
    */
   private feedInteractiveText(chunk: string): void {
-    // Classify the raw window; the classifier's rules are line-safe on text.
-    const sample = chunk.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, ""); // strip CSI sequences
-    void sample;
-    let pending = (this.lineBuf + chunk).slice(-4000);
+    let pending = (this.lineBuf + chunk).slice(-8000); // bounded redraw window
     const split = pending.split(/\r?\n/);
     pending = split.pop()!;
     this.lineBuf = pending;
     for (const line of split) {
       this.handleLinePty(line);
     }
-    void sample;
   }
 
   private handleLinePty(line: string): void {
     if (line.trim().length === 0) return;
-    // Adaptive: strong text rules still apply to TUI output.
-    const ev = classifyInteractive(this.res.provider as ProviderId, line);
+    const acc = this.ensureAccumulator();
+    const ev = acc.push(line);
+    if (ev) this.applyEvent(ev);
+  }
+
+  private ensureAccumulator(): InteractiveEventAccumulator {
+    this.interactiveAccumulator ??= new InteractiveEventAccumulator(
+      // provider can upgrade mid-session (CLI re-attach); read it live
+      () => this.res.provider as ProviderId,
+    );
+    return this.interactiveAccumulator;
+  }
+
+  /** Emit any buffered interruption context (child exit path, §3). */
+  private flushInteractive(): void {
+    if (!this.interactiveAccumulator) return;
+    const ev = this.interactiveAccumulator.flush();
+    this.interactiveAccumulator = undefined;
     if (ev) this.applyEvent(ev);
   }
 
@@ -558,6 +647,26 @@ export class SessionSupervisor {
       return;
     }
     if (ev.kind === "QUOTA_EXHAUSTED") {
+      // Duplicate-terminal-event protection (§3/§4): while a quota wait is
+      // already planned, a repeated repaint of the same interruption must not
+      // create a second recovery schedule or consume another usage window.
+      // A LATER event with a DIFFERENT authoritative reset time safely UPDATES
+      // the existing plan instead.
+      if (res.state === "WAITING_FOR_RESET" && res.nextWakeAtMs) {
+        if (ev.resetAtMs && Math.abs(ev.resetAtMs - (res.resetAtMs ?? 0)) > 60_000) {
+          // Authoritative upgrade of the same interruption's reset plan.
+          this.log.info("updating existing quota plan with a later, more precise reset time", {
+            sessionId: res.id, from: res.resetAtMs, to: ev.resetAtMs });
+          const withMargin = ev.resetAtMs + this.ctx.config.resumeSafetyMarginMs;
+          this.apply({ resetAtMs: ev.resetAtMs, resetBasis: ev.resetBasis, nextWakeAtMs: withMargin, wakeReason: "reset time updated from provider output" });
+          this.ctx.store.appendEvent({ sessionId: res.id, kind: "INFO", confidence: 1, source: "inference", summary: `quota reset plan updated to ${new Date(withMargin).toISOString()}` });
+          this.ctx.scheduler.schedule(res.id, withMargin, "quota-reset", () => { void this.wakeCheck("quota-reset"); });
+        } else {
+          this.log.debug("duplicate quota message while a recovery plan is already scheduled — ignored", {
+            sessionId: res.id, plannedWake: res.nextWakeAtMs });
+        }
+        return;
+      }
       const auto = isAutoResumeGrade(ev);
       if (this.res.state === "RESUMING") {
         // Quota again right after a resume — count the extra window and re-plan.
@@ -697,6 +806,23 @@ export class SessionSupervisor {
     const { adapter, coordinator, config } = this.ctx;
     const res = this.res;
     const cont = adapter.continuationPrompt();
+
+    // TWO-AGENTS GUARD (§4): never launch a second coding agent on the same
+    // conversation while the ORIGINAL process is still alive (interactive TUI
+    // that reported quota but stayed open). Spawning a non-interactive resume
+    // here would create two live Codex/Claude/Gemini processes on one task.
+    // The session parks with an explicit, actionable reason instead; the wake
+    // plan stays durable, and once the original process exits (TUI closed), a
+    // later wake or `limitless resume <id>` delivers the exact-session
+    // continuation normally.
+    const originalChildPid = this.activeChildPid ?? res.detachPid;
+    if (originalChildPid && isPidAlive(originalChildPid)) {
+      const reason = `original agent process (pid ${originalChildPid}) is STILL alive — refusing to start a second agent on the same conversation; close the interactive agent or run: limitless resume ${res.id.slice(0, 8)}`;
+      this.apply({ state: "WAITING_FOR_USER", reason, lastError: undefined });
+      this.ctx.store.audit("resume-refused-live-child", `session=${res.id} pid=${originalChildPid}; no duplicate agent launched`);
+      this.ctx.notifier.notify("resume-refused", reason);
+      return;
+    }
 
     // Gemini requires an EXACT session index match — never "latest" (§1.6).
     if (adapter.id === "gemini") {

@@ -1,19 +1,50 @@
 # Test Results Report
 
 Environment: Windows 11 Pro (MINGW64/Git Bash), Node v22.19.0, vitest 3.2.7, TypeScript 5.9.3.
-Run date: 2026-10-19 (recovery-fix round: orphan discovery + promptless exact restore).
+Run date: 2026-10-20 (final stabilization: SQLite concurrency + heartbeat crash-safety + multiline quota detection).
 
-## Summary
+## Summary (after the final stabilization pass)
 
 | Suite | Files | Tests | Result |
 |---|---|---|---|
-| Unit (parser, classifier, FSM, store, scheduler, coordinator, quota/stream, tree-kill, control-plane, audit-fixes unit) | 11 | 83 | ✅ 83/83 passed |
-| Mock e2e recovery matrix + Phase-7 regressions + audit-fixes e2e (19) + termination-failure (3) + orphan-recovery (11, NEW) | 5 | 58 | ✅ 58/58 passed |
+| Unit (parser, classifier, FSM, store, scheduler, coordinator, quota/stream, tree-kill, control-plane, audit-fixes, sqlite-concurrency NEW, multiline-quota NEW, heartbeat-safety NEW) | 14 | 109 | ✅ 109/109 passed |
+| Mock e2e matrix + Phase-7 regressions + audit-fixes e2e + termination-failure + orphan-recovery (11) | 5 | 58 | ✅ 58/58 passed |
 | Cross-process CLI (defects 3/4/5/13, real independent processes) | 1 | 9 | ✅ 9/9 passed |
+| Multi-process DB writers (TEST B/C/D, NEW — 4 real node processes + real cross-process write-lock holder) | 1 | 3 | ✅ 3/3 passed |
 | Real-CLI integration | 1 | 17 (11 active) | ✅ 11 passed, ⏸️ 6 SKIPPED (billed-call opt-in `LIMITLESS_ALLOW_REAL=1`) |
-| **Total** | **18** | **167** | ✅ **161 passed**, ⏸️ **6 intentionally skipped** |
+| **Total** | **22** | **196** | ✅ **190 passed**, ⏸️ **6 intentionally skipped** |
 
-Typecheck: `tsc --noEmit` clean. Build: `tsc -p` clean. Clean install: `npm ci` → `typecheck` → `build` → `npm test` → `npm pack --dry-run` all exit 0; the packed tarball installed into a fresh directory launches (`npx limitless --version` → `0.1.0`).
+Typecheck: `tsc --noEmit` clean. Build: `tsc -p` clean. `npm pack --dry-run` exit 0 (79 files); the packed tarball installed into a fresh directory launches (`npx limitless --version` → `0.1.0`) and `limitless doctor` runs with exit 0.
+
+## Final stabilization round — SQLite lock crash, heartbeat crash-safety, multiline Codex message (2026-10-20)
+
+The user-observed production crash — `Error: database is locked` at `Store.heartbeat` killing the whole supervised session right after Codex hit its limit — was independently reproduced and its mechanism eliminated:
+
+**Reproduction (exact, executable):** two `node:sqlite` connections to one file; connection A's failed statement left `A.isTransaction === true` (no rollback on the exception path); connection B's `heartbeat` then failed with `ERR_SQLITE_ERROR / errcode 5 / "database is locked"` until A was closed.
+
+| # | Defect | Root cause → fix | Regression tests |
+|---|---|---|---|
+| §1 | Unprotected `BEGIN`/`COMMIT` pairs across every Store write method — any constraint/busy error left a HALF-OPEN transaction that locked other processes out of the database | every multi-statement write now runs through a single `withTransaction` wrapper: `BEGIN IMMEDIATE` → work → `COMMIT`, with a **guaranteed `ROLLBACK` on any failure path**; failures rethrow with the operation name + SQLite status (actionable, never silent) | TEST A (`tests/unit/sqlite-concurrency.test.ts`): duplicate resume-op insert through connection A → constraint error; connection B heartbeat/write succeed IMMEDIATELY; connection A itself keeps working (rollback proven); repeated failures don't accumulate state |
+| §1.1 | No busy handling at all — a contended write failed instantly instead of waiting | bounded `PRAGMA busy_timeout = 5000` on every connection + WAL journal + `synchronous = NORMAL`; busy errors are classified (`isSqliteBusy`, SQLITE_BUSY=5/SQLITE_LOCKED=6) so callers handle contention as contention | TEST C (`tests/e2e/multi-process-writers.test.ts`): a REAL process holds `BEGIN IMMEDIATE` for 7s; a heartbeat fired during the hold waits the bounded busy window, fails with a CLASSIFIED busy error (never hangs, never crashes), and recovery succeeds as soon as the lock releases; TEST D: repeated heartbeats under persistent contention stay alive with classified errors and recover |
+| §1.4 | Store constructor ran schema DDL + migrations on every connection with blanket `catch { /* concurrent */ }` suppression | schema init/migration is serialized in one `BEGIN IMMEDIATE` transaction with bounded retries and explicit, actionable errors; readers on an up-to-date DB execute zero DDL (read-only stores verify structural presence instead); `readOnly` now has defined semantics: refuses writes with a clear error, bootstraps schema only on a missing/empty file (first-run display commands), never on an existing non-empty db; control-plane commands (`pause`/`stop`/`cancel`) open writable stores by design | read-only semantics matrix (reads OK, writes refused with actionable error); concurrent startup serialization covered by multi-process suite (4 workers open the same db simultaneously) |
+| §1.5 | `claimSession()` checked ownership BEFORE starting its write transaction and then did an unconditional UPSERT — two competing supervisors could both pass the probe in the check-then-write window and BOTH "win" | the entire claim decision now runs INSIDE `BEGIN IMMEDIATE` (cross-process serialization is SQLite's write lock itself, not a probe window); final write is a CONDITIONAL replace of the exact row that was inspected; fenced by `owner_pid_start_ms` process-start tokens (PID-reuse cannot masquerade; same-process reclaims verify the start token); `releaseSession` deletes only rows owned by THIS host+pid+start-token; `heartbeat` refreshes only OUR row | claim matrix: unowned→claim, live fresh owner→refuse (real spawned process), dead owner→steal, release is scoped (cannot wipe a foreign/fresh row), heartbeat cannot refresh another process's row, PID-start-token fencing; race coverage in multi-process suite (4 workers × claim loops → exactly one live owner per session, zero claim path failures) |
+| §2 | Heartbeats were fire-and-forget async callbacks: a rejected DB op became an UNHANDLED REJECTION that terminated Node (the crash in the stack trace) | `heartbeatTick` is fully exception-guarded: serialized (never overlapping), every failure classified + logged without sensitive data, retried on a bounded jittered band (1–2s), NEVER cancels the independent quota-reset timer, always reschedules unless terminal; after 5 consecutive failures a documented DEGRADED state is entered (notify once, no continuation launches, no false ownership, existing plan preserved, probes continue; auto-recovery when SQLite returns); scheduler timer callbacks catch sync throws AND rejected promises centrally | `tests/unit/heartbeat-safety.test.ts`: transient failures → tick never throws, heartbeat keeps rescheduling, quota timer untouched; persistent failures → degraded mode, session record not corrupted into a false state, recovery clean; a simulated throwing async tick → no escape, quota timer intact |
+| §3 | The real Codex multiline message (`You've hit your usage limit…\n… try again at 10:28 PM.`) detected the quota on line 1 but NEVER associated line 2's reset time; multi-plan risk on terminal redraws | new `InteractiveEventAccumulator` (`src/detect/interactiveAccumulator.ts`): holds ONE pending interruption across a bounded horizon (≤4 lines / 2000 chars), strips ANSI/OSC + `\r` redraws, handles CRLF + random chunk splits, dedupes redraws (one logical interruption → one recovery plan), associates a later line's reset time with the SAME event, provider-rules stay separate (no codex/claude/gemini conflation); supervisor edge: an already-WAITING session treats duplicate quota messages as no-ops and safely UPDATES the existing plan when a later, different authoritative reset time arrives | TEST E (`tests/unit/multiline-quota.test.ts`): the verbatim real message through one-string / two-lines / random chunk splits / ANSI codes / CRLF / redraw repetitions → exactly ONE `QUOTA_EXHAUSTED` event with `reset_at_ms` resolved from "10:28 PM"; horizon flush without reset info emits one event (no unbounded buffering); unrelated conversation text never classified as quota; 200 redraw pushes never grow dedupe memory |
+| §4 | A still-open interactive agent + a scheduled headless resume could produce TWO live coding agents on the same conversation/workspace | `deliverResume` two-agents guard: before ANY continuation delivery, if the original child process (active child pid or recorded `detachPid`) is STILL ALIVE, the supervisor refuses to spawn, parks `WAITING_FOR_USER` with the exact pid + the exact manual command, notifies the user, and commits no resume op; once the original process exits naturally, the pending wake delivers the exact-session continuation normally (documented, no silent process killing) | `tests/unit/heartbeat-safety.test.ts` TEST I: wake with a STILL-ALIVE original child (real spawned process) → `WAITING_FOR_USER` reason contains the pid, ZERO resume ops committed, no mock agent spawned, child untouched |
+
+**Doctor hardening (§11):** `limitless doctor` now checks node ≥22, provider executables + exact-resume capability, state-db readability with non-blocking read probes, stale ownership records + unfinished sessions with a SPECIFIC repair action each (`daemon start` adopts them; never deletes), daemon status, package-vs-built version marker (`src/core/version.ts`), and config/state/log paths. Verified live: reports the real stale record and exit 1 where repair is needed; version check `✓ 0.1.0 matches built bundle`.
+
+**Windows hardening (§7):** all process work in this round is Windows-first by construction (real child-process spawns, real independent node processes for the DB-concurrency suite, tree-kill verification unchanged); the CI matrix now runs Windows + Linux on every push, `npm ci`-based (was `npm install`), including the database-concurrency reproduction and `npm pack --dry-run`.
+
+Clean-install verification this round: `npm pack` → tarball → fresh dir → `npm install <tarball>` → `npx limitless --version` (0.1.0) → `npx limitless doctor` — all exit 0.
+
+Real-provider integration status is UNCHANGED by this round (no new billable calls): codex/claude/gemini probes + zero-billing argv verification remain as documented below; real billed quota-reset recovery remains mock-verified only, `LIMITLESS_ALLOW_REAL=1` gated.
+
+## Previous summary (recovery-fix round, 2026-10-19)
+
+| Suite | Files | Tests | Result |
+|---|---|---|---|
+| **Total (before this round)** | **18** | **167** | ✅ **161 passed**, ⏸️ **6 intentionally skipped** |
 
 ## Recovery-fix round — orphan discovery + promptless restoration (2026-10-19)
 
