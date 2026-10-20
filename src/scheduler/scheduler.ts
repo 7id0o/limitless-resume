@@ -20,7 +20,19 @@ export class Scheduler {
     const key = this.key(sessionId, reason);
     const handle = this.clock.setTimeoutCancellable(() => {
       this.timers.delete(key);
-      fn(sessionId, reason);
+      // Timer-callback exception safety (§2): a synchronous throw or a rejected
+      // promise inside a wake callback must NEVER become an unhandled rejection
+      // and terminate the whole supervisor process. The failure is logged; the
+      // independently scheduled timers (heartbeats, other sessions' resets)
+      // are untouched.
+      try {
+        const r = fn(sessionId, reason) as unknown;
+        if (r instanceof Promise) {
+          (r as Promise<void>).catch(e => this.log.error("scheduled wake rejected", { sessionId, reason, error: (e as Error).message }));
+        }
+      } catch (e) {
+        this.log.error("scheduled wake callback failed", { sessionId, reason, error: (e as Error).message });
+      }
     }, delay);
     this.timers.set(key, { handle, at: atMs, reason, sessionId });
     this.log.debug("scheduled wake", { sessionId, atMs: new Date(atMs).toISOString(), delay, reason });

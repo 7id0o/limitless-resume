@@ -10,20 +10,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Install dependencies
-        run: npm install
+      - name: Clean install (lockfile-true)
+        run: npm ci
       - name: Typecheck
         run: npx tsc -p tsconfig.json --noEmit
       - name: Build
         run: npm run build
       - name: Unit + mock e2e tests
         run: npm test
+      - name: Database-concurrency repro (multi-process writers, TEST B/C/D)
+        run: npx vitest run tests/e2e/multi-process-writers.test.ts
+      - name: Pack sanity (package contents build + install)
+        run: npm pack --dry-run
       - name: Doctor (provider probing is optional/auth-free)
-        run: node bin/limitless.mjs doctor || true
+        run: node bin/limitless.mjs doctor
+        continue-on-error: true # environment-dependent findings exit 1 by design

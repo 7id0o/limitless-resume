@@ -17,7 +17,9 @@ export type NotifyEvent =
   | "approval-required"
   | "session-completed"
   | "session-paused"
-  | "recovery-failed";
+  | "recovery-failed"
+  | "persistence-degraded"
+  | "resume-refused";
 
 const HEADLINES: Record<NotifyEvent, string> = {
   "quota-exhausted": "Usage limit reached — supervision maintained",
@@ -29,6 +31,8 @@ const HEADLINES: Record<NotifyEvent, string> = {
   "session-completed": "Session completed",
   "session-paused": "Session paused — resume anytime with limitless resume",
   "recovery-failed": "Recovery failed — manual intervention needed",
+  "persistence-degraded": "State database unavailable — supervision degraded, will auto-recover",
+  "resume-refused": "Resume refused — original agent process still running",
 };
 
 export class Notifier {

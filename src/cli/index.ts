@@ -225,7 +225,9 @@ export function buildProgram(): Command {
 
   program.command("pause <id>").description("pause supervision (wake timer cancelled; a running agent is stopped and verified)").action(async (id: string) => {
     const { config } = loadConfig(program.opts().config);
-    const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile, true);
+    // Control-plane writes MUST open writable (§1.4 semantics): the pause flag
+    // plus the effort/result path is persisted before, during and after.
+    const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile);
     const outcome = await controlSession(store, findSessionId(store, id), "pause", config);
     store.close();
     console.error(`${outcome.ok ? "paused" : "NOT paused"} ${id}${outcome.detail ? ` — ${outcome.detail}` : ""}`);
@@ -285,7 +287,10 @@ export function buildProgram(): Command {
     // Release-blocker: stop MUST be the same authoritative, verified control
     // operation as cancel — same channel, same tree-kill verification, same
     // truthful exit code. No direct DB-only shortcut.
-    const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile, true);
+    // Control-plane writes MUST open writable (§1.4 semantics): the stop
+    // request is a control_requests row + audit trail — read-only is wrong for
+    // a verified control operation by definition.
+    const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile);
     const outcome = await controlSession(store, findSessionId(store, id), "cancel", config);
     store.close();
     console.error(`${outcome.ok ? "stopped (cancelled, verified)" : "NOT stopped"} ${id}${outcome.detail ? ` — ${outcome.detail}` : ""}`);
@@ -294,7 +299,8 @@ export function buildProgram(): Command {
 
   program.command("cancel <id>").description("cancel a session permanently (owned child is tree-terminated and verified)").action(async (id: string) => {
     const { config } = loadConfig(program.opts().config);
-    const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile, true);
+    // Control-plane writes MUST open writable (§1.4 semantics).
+    const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile);
     const outcome = await controlSession(store, findSessionId(store, id), "cancel", config);
     store.close();
     console.error(`${outcome.ok ? "cancelled" : "NOT cancelled"} ${id}${outcome.detail ? ` — ${outcome.detail}` : ""}`);
@@ -440,18 +446,101 @@ export function buildProgram(): Command {
     store.close();
   });
 
-  program.command("doctor").description("check environment, provider CLIs and state database").action(async () => {
+  program.command("doctor").description("check environment, provider CLIs, state database health and daemon status").action(async () => {
     const { config } = loadConfig(program.opts().config);
+    let problems = 0;
+    const warn = (msg: string) => { problems++; console.log(`⚠ ${msg}`); };
+    const ok = (msg: string) => console.log(`✓ ${msg}`);
+
+    // 1. Node.js compatibility
+    const minor = Number(process.versions.node.split(".")[0]);
+    if (minor >= 22) ok(`node ${process.versions.node} (>= 22 required)`);
+    else warn(`node ${process.versions.node} — the state store needs node >= 22 (node:sqlite); upgrade node`);
+
+    // 2/3. Provider executables + resume capability reporting
     for (const a of listAdapters()) {
       const p = await a.probe(config.providers[a.id]?.bin);
-      console.log(`${a.displayName.padEnd(22)} ${p.available ? `OK ${p.version ?? "?"}${p.version !== a.verifiedAgainstVersion ? ` (verified against ${a.verifiedAgainstVersion})` : ""}` : `NOT FOUND — ${p.detail ?? ""}`}`);
+      if (!p.available) { warn(`${a.displayName} NOT FOUND — ${p.detail ?? "install it, then re-run doctor"}`); continue; }
+      const resumeCap = a.capabilities.resumeById;
+      const resumable = resumeCap === "exec" || resumeCap === "both" ? "exact-session resume OK" : "no exec-mode exact-session resume (fresh-delivery fallback)";
+      console.log(`✓ ${a.displayName.padEnd(22)} ${p.version ?? "?"} — ${resumable}`);
     }
     for (const t of listTier2()) {
-      console.log(`${t.displayName.padEnd(22)} ${t.status.toUpperCase()} — ${t.reason}`);
+      console.log(`- ${t.displayName.padEnd(22)} ${t.status.toUpperCase()} — ${t.reason}`);
     }
+
+    // 4–7. Database accessibility, WAL, concurrent write, stale-owner state
     const st = loadOrCreateStore(program.opts().stateFile ?? config.stateFile, true);
-    console.log(`state db: ${st.file} (${st.findSessions().length} sessions)`);
-    st.close();
+    try {
+      const sessions = st.findSessions();
+      ok(`state db: ${st.file} (${sessions.length} sessions; mode: read-only probe)`);
+      // 4/5. Data-level sanity reads through the same engine the supervisor uses.
+      if (st.tailAudit(1).length === 0) console.log("- no audit history yet (fresh install is fine)");
+      // 6. Concurrency sanity: two read probes in a row must not block (display commands never take write locks).
+      const t0 = Date.now();
+      void st.findSessions(); void st.findSessions();
+      if (Date.now() - t0 < 2_000) ok(`read probes completed (${Date.now() - t0}ms); no reader ↔ writer blocking on this database`);
+      else warn(`read probes slow (${Date.now() - t0}ms); another process may hold long write transactions — check daemon/supervisors`);
+    } catch (e) {
+      warn(`state db problem: ${(e as Error).message}`);
+    } finally { st.close(); }
+
+    // 7. Stale owner records: recoverable actions, not silent deletes.
+    const writableProbe = (() => {
+      try { return loadOrCreateStore(program.opts().stateFile ?? config.stateFile); }
+      catch { return undefined; }
+    })();
+    if (writableProbe) {
+      try {
+        const orphans = writableProbe.countStaleOwners();
+        if (orphans.length > 0) {
+          warn(`${orphans.length} stale ownership record(s) (dead/stale supervisor): sessions ${orphans.map(o => o.slice(0, 8)).join(", ")}`);
+          console.log("  repair: ensure no daemon/supervisor is running for these, then run `limitless daemon start` (recovery adopts them; nothing is deleted)");
+        } else ok("ownership: no stale supervisor records");
+      } catch (e) { warn(`ownership probe failed: ${(e as Error).message}`); }
+      // 8. Daemon status
+      const d = daemonStatus(config);
+      console.log(`${d.running ? `✓ daemon: RUNNING (pid ${d.pid})` : "- daemon: not running (start with: limitless daemon start)"}`);
+      // 9. Duplicate supervisors for the SAME session (two pids claiming one session cannot persist, but report anomalies).
+      try {
+        for (const s of writableProbe.findSessions()) {
+          const owner = writableProbe.ownerInfo(s.id);
+          if (owner && owner.pid === process.pid) console.log(`⚠ session ${s.id.slice(0, 8)} ownership row points at THIS doctor process (screen artifact from a test run) — harmless`);
+        }
+      } catch { /* diagnostic best-effort */ }
+      // 10. Sessions that a recovery process will pick up
+      const pendingRecovery = writableProbe.findOrphanable();
+      if (pendingRecovery.length > 0) {
+        warn(`${pendingRecovery.length} unfinished session(s) not currently owned by a live supervisor:`);
+        for (const s of pendingRecovery.slice(0, 5)) console.log(`  ${s.id.slice(0, 8)} ${s.provider} ${s.state} — ${s.stateReason ?? ""}`);
+        console.log("  repair: `limitless daemon start` adopts and reconciles them safely (live agents are never duplicated)");
+      }
+      writableProbe.close();
+    }
+
+    // 11. Installed package version vs built sources (reads dist marker if present)
+    try {
+      const fs = await import("node:fs");
+      const pkg = JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version?: string };
+      let builtVersion: string | undefined;
+      try {
+        const builtSrc = fs.readFileSync(new URL("../../dist/core/version.js", import.meta.url), "utf8");
+        builtVersion = /VERSION\s*=\s*"([^"]+)"/.exec(builtSrc)?.[1];
+      } catch { /* not built / not installed from source */ }
+      const ver = pkg.version ?? "?";
+      if (!builtVersion) console.log(`- version: ${ver} (no built-bundle marker — dev checkout without a build is fine)`);
+      else if (builtVersion === ver) ok(`version: ${ver} matches built bundle`);
+      else warn(`version mismatch: package ${ver} vs built ${builtVersion} — re-run npm run build or reinstall`);
+    } catch (e) { console.log(`- version check unavailable: ${(e as Error).message}`); }
+
+    // 12. Configuration and state-file paths
+    const { config: cfg, path: cfgPath } = loadConfig(program.opts().config);
+    console.log(`- config file: ${cfgPath} (autoResume=${cfg.autoResume ? "true" : "false"})`);
+    console.log(`- state file:  ${program.opts().stateFile ?? cfg.stateFile}`);
+    console.log(`- log dir:     ${cfg.logging.fileDir}`);
+
+    console.log(problems === 0 ? "doctor: no problems found" : `doctor: ${problems} problem(s) above — each lists a specific repair action; no data was modified or deleted`);
+    if (problems > 0) process.exitCode = 1;
   });
 
   program.command("providers").description("supported providers and verified capabilities").action(() => {

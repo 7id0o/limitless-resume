@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import os from "node:os";
 import { randomUUID } from "node:crypto";
@@ -7,9 +7,22 @@ import type { EventKind, ResumeOp, ResumeOpState, SessionRecord, SessionState } 
 
 /**
  * Durable state (spec §8). node:sqlite with transactional writes. One active
- * supervisor *owner* per session; ownership uses pid+liveness+heartbeat so a
- * restart never yields two supervisors resuming the same task.
+ * supervisor *owner* per session; ownership uses host+pid(+owner process start
+ * time)+heartbeat so a restart never yields two supervisors resuming the same
+ * task.
+ *
+ * Concurrency design (final stabilization §1):
+ *  - WAL journal mode + bounded busy_timeout on every connection.
+ *  - All multi-statement writes run through `withTransaction` (BEGIN IMMEDIATE
+ *    → work → COMMIT, with a guaranteed ROLLBACK on any failure), so a failed
+ *    statement can NEVER leave the connection holding the database lock.
+ *  - Ownership claims are decided INSIDE the write transaction: two competing
+ *    processes serialize through SQLite itself, not through a check-then-write
+ *    window.
  */
+
+/** Epoch ms at which the current process started (PID-reuse fencing). */
+const PROCESS_START_MS = Date.now() - Math.round(process.uptime() * 1000);
 
 export interface EventRow {
   id: number;
@@ -20,6 +33,28 @@ export interface EventRow {
   source: string;
   summary: string;
   raw?: string;
+}
+
+/**
+ * SQLite busy_timeout: a statement contending for the write lock is retried
+ * by SQLite itself for up to this long (bounded, C-level; never an infinite
+ * loop). Same value as the scheduler heartbeat cadence band — writer queuing
+ * stays well under any user-observable delay.
+ */
+export const SQLITE_BUSY_TIMEOUT_MS = 5_000;
+
+/** Classify a SQLite contention error (SQLITE_BUSY=5 / SQLITE_LOCKED=6). */
+export function isSqliteBusy(e: unknown): boolean {
+  const err = e as { code?: string; errcode?: number; errstr?: string; message?: string } | undefined;
+  if (!err) return false;
+  if (err.errcode === 5 || err.errcode === 6) return true;
+  const msg = `${err.errstr ?? ""} ${err.message ?? ""}`;
+  return err.code === "ERR_SQLITE_ERROR" && /database (is|tables?) locked|locked|busy/i.test(msg);
+}
+
+function failStatus(e: unknown): string {
+  const err = e as { code?: string; errcode?: number; errstr?: string; message?: string } | undefined;
+  return err ? `${err.code ?? "?"} (errcode ${err.errcode ?? "?"}): ${err.errstr ?? err.message ?? "unknown"}` : "unknown error";
 }
 
 const SCHEMA = `
@@ -134,18 +169,138 @@ export class Store {
   readonly host: string = os.hostname();
 
   private isClosed = false;
+  /** Guard for nested withTransaction calls (nested writes join the open txn). */
+  private txDepth = 0;
+
+  /** Epoch ms at which THIS process started — ownership fencing token (§1.5). */
+  readonly processStartMs = PROCESS_START_MS;
 
   constructor(file: string, opts: { readOnly?: boolean } = {}) {
     this.file = resolve(file);
     if (opts.readOnly) this.readOnly = true;
     mkdirSync(dirname(this.file), { recursive: true });
     this.db = new DatabaseSync(this.file);
-    this.db.exec("PRAGMA journal_mode = WAL;");
-    this.db.exec("PRAGMA synchronous = NORMAL;");
-    this.db.exec("BEGIN");
-    this.db.exec(SCHEMA);
-    this.migrateColumns();
-    this.db.exec("COMMIT");
+    // Bounded SQLite contention handling FIRST — every later statement (including
+    // BEGIN IMMEDIATE below) waits up to this long for the write lock instead of
+    // failing instantly with "database is locked" (final stabilization §1.1).
+    this.db.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS};`);
+    if (!this.readOnly) {
+      this.db.exec("PRAGMA journal_mode = WAL;");
+      this.db.exec("PRAGMA synchronous = NORMAL;");
+    }
+    this.initializeSchemaSafe();
+  }
+
+  /** True when this Store was opened read-only (writes are rejected). */
+  get openedReadOnly(): boolean {
+    return this.readOnly;
+  }
+
+  /**
+   * Schema creation + column migration (§1.4):
+   *  - runs inside BEGIN IMMEDIATE so concurrent process startups serialize
+   *    (a contending writer waits via busy_timeout, then retries);
+   *  - pure `IF NOT EXISTS` / ADD COLUMN DDL — idempotent, retry-safe, and
+   *    never destructive to existing rows;
+   *  - an up-to-date database gets a no-op write transaction (ordinary readers
+   *    acquire no long-lived write locks);
+   *  - failures are explicit: retried a bounded number of times, then rethrown
+   *    with an actionable message (no blanket suppression; no half-open txn).
+   */
+  private initializeSchemaSafe(): void {
+    let lastError: string | undefined;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        this.withTransaction(() => {
+          this.db.exec(SCHEMA);
+          this.migrateColumns();
+        }, "init schema");
+        return;
+      } catch (e) {
+        // withTransaction already rolled back — the connection is usable again.
+        lastError = failStatus(e);
+        if (this.readOnly) {
+          // Read-only connections: DATA writes and no-op schema attempts are
+          // impossible by design. Two legitimate bootstrap cases remain:
+          //  1. schema ALREADY complete → nothing to do (the normal display
+          //     command against an initialized database: zero DDL, zero locks);
+          //  2. file ABSENT OR EMPTY (first-run `limitless sessions`/`doctor` on
+          //     a fresh install) → create the schema ONCE, directly (no
+          //     data writes; concurrent creators serialize via SQLite DDL
+          //     locking + busy_timeout). An EXISTING non-empty database missing
+          //     schema is a real problem and stays a hard error.
+          if (this.schemaPresent()) return;
+          if (this.fileMissingOrEmpty()) {
+            this.db.exec(SCHEMA);
+            this.migrateColumns();
+            return;
+          }
+          throw new Error(`read-only Store found a non-empty database without expected schema on ${this.file}: ${lastError ?? "schema absent"} — the file may be corrupt or from a different tool; nothing was deleted`);
+        }
+        if (!this.ensureOpen()) throw e; // closed underneath us: surface immediately
+        if (!isSqliteBusy(e) || attempt === 3) break;
+      }
+    }
+    throw new Error(`state database initialization failed on ${this.file}: ${lastError ?? "unknown"} — close other processes using this database and retry (the file is preserved; nothing was deleted)`);
+  }
+
+  /** File missing or zero bytes (read-only bootstrap eligibility). */
+  private fileMissingOrEmpty(): boolean {
+    try { const st = statSync(this.file); return st.size === 0; }
+    catch { return true; } // ENOENT
+  }
+
+  /** True when every structural table exists (read-only verification path). */
+  private schemaPresent(): boolean {
+    const required = ["sessions", "events", "resume_ops", "audit", "ownership"];
+    try {
+      const rows = this.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all() as unknown as Array<{ name: string }>;
+      return required.every(t => rows.some(r => r.name === t));
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Transaction wrapper used by EVERY multi-statement write. Guarantees:
+   *  - BEGIN IMMEDIATE (take the write lock up front — no deferred-upgrade
+   *    deadlock);
+   *  - COMMIT on success;
+   *  - ROLLBACK on any failure, so a constraint violation or contention error
+   *    can never leave this connection half-open holding the lock that makes
+   *    OTHER processes' heartbeats fail with "database is locked" (§1.1-Problem B);
+   *  - no internal retries: SQLite busy_timeout absorbs short contention and
+   *    the heartbeat cadence retries at a higher level.
+   */
+  private withTransaction<T>(fn: () => T, op: string): T {
+    if (this.txDepth > 0) {
+      // Nested invocation (method calling another writing method): run inside
+      // the caller's transaction — one commit at the outermost level.
+      return fn();
+    }
+    if (!this.ensureOpen()) throw new Error(`store is closed (${op})`);
+    this.assertWritable(op);
+    this.db.exec("BEGIN IMMEDIATE");
+    this.txDepth = 1;
+    try {
+      const out = fn();
+      this.db.exec("COMMIT");
+      return out;
+    } catch (e) {
+      // GUARANTEED rollback (also when the failure happened mid-statement).
+      try { if (this.db.isTransaction) this.db.exec("ROLLBACK"); }
+      catch { /* close() also releases; never leave a silent open transaction */ }
+      throw new Error(`store write "${op}" failed: ${failStatus(e)}`, { cause: e });
+    } finally {
+      this.txDepth = 0;
+    }
+  }
+
+  /** Read-only connections reject writes with a clear, actionable error. */
+  private assertWritable(op: string): void {
+    if (this.readOnly) {
+      throw new Error(`state database is open read-only (${op}) — control-plane and supervision operations need a writable state store`);
+    }
   }
 
   /**
@@ -157,31 +312,36 @@ export class Store {
       (this.db.prepare("PRAGMA table_info(sessions)").all() as unknown as Array<{ name: string }>).map(c => c.name)
     );
     const add = (col: string, ddl: string): void => {
-      if (!have.has(col)) {
-        try { this.db.exec(`ALTER TABLE sessions ADD COLUMN ${col} ${ddl}`); } catch { /* concurrent */ }
-      }
+      if (!have.has(col)) this.db.exec(`ALTER TABLE sessions ADD COLUMN ${col} ${ddl}`);
+      // Concurrent startup is serialized by BEGIN IMMEDIATE inside
+      // initializeSchemaSafe; a legit missing column is added exactly once and
+      // unexpected ALTER failures propagate (no silent suppression).
     };
     add("task_prompt", "TEXT");
     add("resume_count", "INTEGER NOT NULL DEFAULT 0");
     add("fp_at_quota", "TEXT");
     add("manual_wake", "INTEGER NOT NULL DEFAULT 0");
     add("adapter_args", "TEXT");
-    try {
-      this.db.exec(`CREATE TABLE IF NOT EXISTS control_requests (
-        id TEXT PRIMARY KEY,
-        session_id TEXT NOT NULL,
-        action TEXT NOT NULL,
-        by_pid INTEGER,
-        status TEXT NOT NULL,
-        detail TEXT,
-        created_at_ms INTEGER NOT NULL,
-        completed_at_ms INTEGER
-      )`);
-    } catch { /* concurrent migration */ }
+    this.db.exec(`CREATE TABLE IF NOT EXISTS control_requests (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      action TEXT NOT NULL,
+      by_pid INTEGER,
+      status TEXT NOT NULL,
+      detail TEXT,
+      created_at_ms INTEGER NOT NULL,
+      completed_at_ms INTEGER
+    )`);
   }
 
+  /**
+   * Reliable closure (§1.3): any procedurally-open transaction is rolled back
+   * first, then the handle is closed — supervisor teardown / Ctrl+C never
+   * leaves a WAL lock pattern behind.
+   */
   close(): void {
     this.isClosed = true;
+    try { if (this.db.isTransaction) this.db.exec("ROLLBACK"); } catch { /* best effort */ }
     try { this.db.close(); } catch { /* already closed */ }
   }
 
@@ -195,14 +355,14 @@ export class Store {
   createSession(input: CreateSessionInput): SessionRecord {
     const id = randomUUID();
     const now = Date.now();
-    this.db.exec("BEGIN");
-    this.db.prepare(
-      `INSERT INTO sessions (id, provider, provider_version, display_name, session_ref, workspace, task_ref, task_prompt, state, master_argv, log_path, host, created_at_ms, updated_at_ms)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(id, input.provider, input.providerVersion ?? null, input.displayName, input.sessionRef ?? null,
-      input.workspace, input.taskRef ?? null, input.taskPrompt ?? null, input.state ?? "INITIALIZING", input.masterArgv ?? null,
-      input.logPath ?? null, this.host, now, now);
-    this.db.exec("COMMIT");
+    this.withTransaction(() => {
+      this.db.prepare(
+        `INSERT INTO sessions (id, provider, provider_version, display_name, session_ref, workspace, task_ref, task_prompt, state, master_argv, log_path, host, created_at_ms, updated_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(id, input.provider, input.providerVersion ?? null, input.displayName, input.sessionRef ?? null,
+        input.workspace, input.taskRef ?? null, input.taskPrompt ?? null, input.state ?? "INITIALIZING", input.masterArgv ?? null,
+        input.logPath ?? null, this.host, now, now);
+    }, "createSession");
     return this.getSession(id)!;
   }
 
@@ -264,33 +424,35 @@ export class Store {
       // Store already closed (e.g. supervisor stopped): late updates do not persist.
       return { ...patch, id, provider: (patch.provider ?? "unknown"), workspace: (patch.workspace ?? ""), state: (patch.state ?? "FAILED"), createdAtMs: 0, updatedAtMs: 0 } as SessionRecord;
     }
-    const cur = this.getSession(id);
-    if (!cur) throw new Error(`session not found: ${id}`);
-    const merged = { ...cur, ...patch, id, createdAtMs: cur.createdAtMs, updatedAtMs: Date.now() };
-    this.db.exec("BEGIN");
-    this.db.prepare(
-      `UPDATE sessions SET
-        provider=?, provider_version=?, display_name=?, session_ref=?, workspace=?, task_ref=?,
-        state=?, state_reason=?, last_kind=?, last_confidence=?, reset_at_ms=?, reset_basis=?,
-        retry_count=?, usage_window=?, next_wake_at_ms=?, wake_reason=?, budget_expires_at_ms=?,
-        unattended_started_at_ms=?,        resume_op_id=?, resume_op_state=?, last_error=?, master_argv=?,
-        log_path=?, detach_pid=?, task_prompt=?, resume_count=?, updated_at_ms=?,
-        manual_wake=?, adapter_args=?
-       WHERE id=?`
-    ).run(
-      merged.provider, merged.providerVersion ?? null, merged.displayName, merged.sessionRef ?? null,
-      merged.workspace, merged.taskRef ?? null, merged.state, merged.stateReason ?? null,
-      merged.lastKind ?? null, merged.lastConfidence ?? null, merged.resetAtMs ?? null,
-      merged.resetBasis ?? null, merged.retryCount, merged.usageWindow, merged.nextWakeAtMs ?? null,
-      merged.wakeReason ?? null, merged.budgetExpiresAtMs ?? null, merged.unattendedStartedAtMs ?? null,
-      merged.resumeOpId ?? null, merged.resumeOpState ?? null, merged.lastError ?? null,
-      merged.masterArgv ?? null, merged.logPath ?? null, merged.detachPid ?? null,
-      merged.taskPrompt ?? null, merged.resumeCount, merged.updatedAtMs,
-      merged.manualWake === true ? 1 : 0,
-      merged.adapterArgs === undefined ? null : JSON.stringify(merged.adapterArgs),
-      id
-    );
-    this.db.exec("COMMIT");
+    const merged = this.withTransaction(() => {
+      const cur = this.getSession(id);
+      if (!cur) throw new Error(`session not found: ${id}`);
+      const m = { ...cur, ...patch, id, createdAtMs: cur.createdAtMs, updatedAtMs: Date.now() };
+      this.db.prepare(
+        `UPDATE sessions SET
+          provider=?, provider_version=?, display_name=?, session_ref=?, workspace=?, task_ref=?,
+          state=?, state_reason=?, last_kind=?, last_confidence=?, reset_at_ms=?, reset_basis=?,
+          retry_count=?, usage_window=?, next_wake_at_ms=?, wake_reason=?, budget_expires_at_ms=?,
+          unattended_started_at_ms=?,
+          resume_op_id=?, resume_op_state=?, last_error=?, master_argv=?,
+          log_path=?, detach_pid=?, task_prompt=?, resume_count=?, updated_at_ms=?,
+          manual_wake=?, adapter_args=?
+         WHERE id=?`
+      ).run(
+        m.provider, m.providerVersion ?? null, m.displayName, m.sessionRef ?? null,
+        m.workspace, m.taskRef ?? null, m.state, m.stateReason ?? null,
+        m.lastKind ?? null, m.lastConfidence ?? null, m.resetAtMs ?? null,
+        m.resetBasis ?? null, m.retryCount, m.usageWindow, m.nextWakeAtMs ?? null,
+        m.wakeReason ?? null, m.budgetExpiresAtMs ?? null, m.unattendedStartedAtMs ?? null,
+        m.resumeOpId ?? null, m.resumeOpState ?? null, m.lastError ?? null,
+        m.masterArgv ?? null, m.logPath ?? null, m.detachPid ?? null,
+        m.taskPrompt ?? null, m.resumeCount, m.updatedAtMs,
+        m.manualWake === true ? 1 : 0,
+        m.adapterArgs === undefined ? null : JSON.stringify(m.adapterArgs),
+        id
+      );
+      return m;
+    }, "updateSession");
     return merged;
   }
 
@@ -298,10 +460,12 @@ export class Store {
 
   appendEvent(e: { sessionId: string; kind: EventKind; confidence: number; source: string; summary: string; raw?: string; atMs?: number }): number {
     if (!this.ensureOpen()) return -1;
-    const r = this.db.prepare(
-      `INSERT INTO events (session_id, at_ms, kind, confidence, source, summary, raw) VALUES (?,?,?,?,?,?,?)`
-    ).run(e.sessionId, e.atMs ?? Date.now(), e.kind, e.confidence, e.source, e.summary, e.raw ?? null);
-    return Number(r.lastInsertRowid);
+    return this.withTransaction(() => {
+      const r = this.db.prepare(
+        `INSERT INTO events (session_id, at_ms, kind, confidence, source, summary, raw) VALUES (?,?,?,?,?,?,?)`
+      ).run(e.sessionId, e.atMs ?? Date.now(), e.kind, e.confidence, e.source, e.summary, e.raw ?? null);
+      return Number(r.lastInsertRowid);
+    }, "appendEvent");
   }
 
   eventsFor(sessionId: string, limit = 200): EventRow[] {
@@ -325,27 +489,33 @@ export class Store {
 
   createResumeOp(op: Omit<ResumeOp, "id"> & { id?: string }): ResumeOp {
     const full: ResumeOp = { ...op, id: op.id ?? randomUUID() } as ResumeOp;
-    this.db.exec("BEGIN");
-    this.db.prepare(
-      `INSERT INTO resume_ops (id, session_id, command, continuation_hash, state, committed_at_ms, delivered_at_ms, ack_at_ms, delivery_mode)
-       VALUES (?,?,?,?,?,?,?,?,?)`
-    ).run(full.id, full.sessionId, full.command, full.continuationHash, full.state, full.committedAtMs,
-      full.deliveredAtMs ?? null, full.ackAtMs ?? null, full.deliveryMode);
-    this.db.exec("COMMIT");
+    this.withTransaction(() => {
+      this.db.prepare(
+        `INSERT INTO resume_ops (id, session_id, command, continuation_hash, state, committed_at_ms, delivered_at_ms, ack_at_ms, delivery_mode)
+         VALUES (?,?,?,?,?,?,?,?,?)`
+      ).run(full.id, full.sessionId, full.command, full.continuationHash, full.state, full.committedAtMs,
+        full.deliveredAtMs ?? null, full.ackAtMs ?? null, full.deliveryMode);
+    }, "createResumeOp");
     return full;
   }
 
   updateResumeOp(id: string, patch: Partial<Pick<ResumeOp, "state" | "deliveredAtMs" | "ackAtMs">>): void {
-    const cur = this.db.prepare(`SELECT * FROM resume_ops WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
-    if (!cur) throw new Error(`resume op not found: ${id}`);
-    this.db.exec("BEGIN");
-    this.db.prepare(`UPDATE resume_ops SET state=?, delivered_at_ms=?, ack_at_ms=? WHERE id=?`    ).run(
-      (patch.state ?? (cur.state as ResumeOpState)),
-      ((patch.deliveredAtMs ?? (cur.delivered_at_ms as number | undefined)) ?? null) as number | null,
-      ((patch.ackAtMs ?? (cur.ack_at_ms as number | undefined)) ?? null) as number | null,
-      id
-    );
-    this.db.exec("COMMIT");
+    if (!this.ensureOpen()) return; // late callbacks after close no-op
+    try {
+      this.withTransaction(() => {
+        const cur = this.db.prepare(`SELECT * FROM resume_ops WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+        if (!cur) throw new Error(`resume op not found: ${id}`);
+        this.db.prepare(`UPDATE resume_ops SET state=?, delivered_at_ms=?, ack_at_ms=? WHERE id=?`).run(
+          (patch.state ?? (cur.state as ResumeOpState)),
+          ((patch.deliveredAtMs ?? (cur.delivered_at_ms as number | undefined)) ?? null) as number | null,
+          ((patch.ackAtMs ?? (cur.ack_at_ms as number | undefined)) ?? null) as number | null,
+          id
+        );
+      }, "updateResumeOp");
+    } catch (e) {
+      if (!this.ensureOpen()) return; // closing raced an in-flight callback
+      throw e;
+    }
   }
 
   resumeOp(id: string): ResumeOp | undefined {
@@ -361,6 +531,7 @@ export class Store {
   }
 
   lastUnconfirmedResumeOp(sessionId: string): ResumeOp | undefined {
+    if (!this.ensureOpen()) return undefined;
     const row = this.db.prepare(
       `SELECT * FROM resume_ops WHERE session_id = ? AND state = 'sent-unconfirmed' ORDER BY committed_at_ms DESC LIMIT 1`
     ).get(sessionId) as Record<string, unknown> | undefined;
@@ -371,43 +542,86 @@ export class Store {
   /* ---------- ownership ---------- */
 
   /**
-   * Claim exclusive supervision of a session. Succeeds when unowned, owned by
-   * this process, or the previous owner is dead (pid liveness) or stale (heartbeat).
+   * Claim exclusive supervision of a session (atomic, fenced — §1.5).
+   *
+   * The ENTIRE decision runs inside BEGIN IMMEDIATE: two competing processes
+   * serialize on SQLite's write lock, so the old check-then-UPSERT window (both
+   * pass the liveness probe, both "win", two supervisors resume the same
+   * conversation) is structurally removed.
+   *
+   * Fencing rules:
+   *  - a live owner whose heartbeat is fresh is NEVER stolen;
+   *  - heartbeat staleness alone does not prove death — pid liveness is
+   *    checked as well, and BOTH conditions are required to refuse;
+   *  - this process re-claiming its own row verifies owner_pid_start_ms: a
+   *    reused PID cannot masquerade as the previous claim (can't happen for
+   *    our pid unless the process restarted, in which case the start token
+   *    changed and the claim is treated as foreign);
+   *  - the final write is a conditional upsert that only replaces the exact
+   *    row we inspected (owner_pid + owner_host match), so a stale process can
+   *    never clobber a newer supervisor's ownership record.
    */
   claimSession(sessionId: string, opts: { heartbeatMs: number; host?: string }): boolean {
     if (!this.ensureOpen()) return false;
     const host = opts.host ?? this.host;
     const now = Date.now();
-    const cur = this.db.prepare(`SELECT * FROM ownership WHERE session_id = ?`).get(sessionId) as Record<string, unknown> | undefined;
-    if (cur) {
-      const sameProc = cur.owner_host === host && cur.owner_pid === process.pid;
-      if (sameProc) {
-        this.db.prepare(`UPDATE ownership SET heartbeat_at_ms = ? WHERE session_id = ?`).run(now, sessionId);
-        return true;
+    return this.withTransaction(() => {
+      const cur = this.db.prepare(`SELECT * FROM ownership WHERE session_id = ?`).get(sessionId) as Record<string, unknown> | undefined;
+      let rowMatchesCur: { pid: number; hostName: string } | undefined;
+      if (cur) {
+        const rowHost = String(cur.owner_host);
+        const rowPid = Number(cur.owner_pid);
+        const rowStartMs = Number(cur.owner_pid_start_ms ?? 0);
+        if (rowHost === host && rowPid === process.pid) {
+          if (rowStartMs !== this.processStartMs) {
+            // PID reuse: the row vaccinated our pid in a PREVIOUS process life.
+            // Treat as foreign (fall through to liveness/freshness gate).
+            rowMatchesCur = undefined;
+          } else {
+            this.db.prepare(`UPDATE ownership SET heartbeat_at_ms = ? WHERE session_id = ?`).run(now, sessionId);
+            return true;
+          }
+        }
+        const alive = rowHost === host && isPidAlive(rowPid) && rowStartMs !== this.processStartMs;
+        const fresh = (now - Number(cur.heartbeat_at_ms)) < opts.heartbeatMs * 3;
+        if (alive && fresh) return false;
+        rowMatchesCur = { pid: rowPid, hostName: rowHost };
       }
-      const alive = cur.owner_host === host && isPidAlive(cur.owner_pid as number);
-      const fresh = (now - (cur.heartbeat_at_ms as number)) < opts.heartbeatMs * 3;
-      if (alive && fresh) return false;
-    }
-    this.db.exec("BEGIN IMMEDIATE");
-    this.db.prepare(
-      `INSERT INTO ownership (session_id, owner_host, owner_pid, owner_pid_start_ms, heartbeat_at_ms)
-       VALUES (?,?,?,?,?)
-       ON CONFLICT(session_id) DO UPDATE SET owner_host=excluded.owner_host, owner_pid=excluded.owner_pid,
-         owner_pid_start_ms=excluded.owner_pid_start_ms, heartbeat_at_ms=excluded.heartbeat_at_ms`
-    ).run(sessionId, host, process.pid, Date.now(), now);
-    this.db.exec("COMMIT");
-    return true;
+      // Conditional claim: REPLACE ONLY the row we just inspected.
+      const effect = rowMatchesCur
+        ? this.db.prepare(
+            `UPDATE ownership SET owner_host = ?, owner_pid = ?, owner_pid_start_ms = ?, heartbeat_at_ms = ?
+             WHERE session_id = ? AND owner_host = ? AND owner_pid = ?`
+          ).run(host, process.pid, this.processStartMs, now, sessionId, rowMatchesCur.hostName, rowMatchesCur.pid)
+        : this.db.prepare(
+            `INSERT INTO ownership (session_id, owner_host, owner_pid, owner_pid_start_ms, heartbeat_at_ms)
+             VALUES (?,?,?,?,?)`
+          ).run(sessionId, host, process.pid, this.processStartMs, now);
+      return Number(effect.changes) > 0;
+    }, "claimSession");
   }
 
+  /**
+   * Release ONLY ownership this process actually holds (§1.5): a stale/restarted
+   * process can never delete a newer supervisor's claim just because it knows
+   * the session id.
+   */
   releaseSession(sessionId: string): void {
     if (!this.ensureOpen()) return;
-    try { this.db.prepare(`DELETE FROM ownership WHERE session_id = ?`).run(sessionId); } catch { /* late release */ }
+    try {
+      this.withTransaction(() => {
+        this.db.prepare(`DELETE FROM ownership WHERE session_id = ? AND owner_host = ? AND owner_pid = ?`)
+          .run(sessionId, this.host, process.pid);
+      }, "releaseSession");
+    } catch { /* late release after close */ }
   }
 
+  /** Heartbeat is scoped to OUR claim: host + pid (+ start token). */
   heartbeat(sessionId: string): void {
     if (!this.ensureOpen()) return;
-    this.db.prepare(`UPDATE ownership SET heartbeat_at_ms = ? WHERE session_id = ? AND owner_pid = ?`).run(Date.now(), sessionId, process.pid);
+    this.db.prepare(
+      `UPDATE ownership SET heartbeat_at_ms = ? WHERE session_id = ? AND owner_host = ? AND owner_pid = ? AND owner_pid_start_ms = ?`
+    ).run(Date.now(), sessionId, this.host, process.pid, this.processStartMs);
   }
 
   /* ---------- audit ---------- */
@@ -415,18 +629,26 @@ export class Store {
   audit(action: string, detail?: string, actor = "supervisor"): void {
     if (!this.ensureOpen()) return;
     try {
-      this.db.prepare(`INSERT INTO audit (at_ms, actor, action, detail) VALUES (?,?,?,?)`)
-        .run(Date.now(), actor, action, detail ?? null);
-    } catch { /* late audit after close */ }
+      this.withTransaction(() => {
+        this.db.prepare(`INSERT INTO audit (at_ms, actor, action, detail) VALUES (?,?,?,?)`)
+          .run(Date.now(), actor, action, detail ?? null);
+      }, "audit");
+    } catch (e) {
+      if (!this.ensureOpen()) return; // late audit after close
+      if (isSqliteBusy(e)) return;   // audit is a best-effort log sink under contention
+      throw e;
+    }
   }
 
   tailAudit(limit = 50): Array<{ atMs: number; actor: string; action: string; detail?: string }> {
+    if (!this.ensureOpen()) return [];
     const rows = this.db.prepare(`SELECT * FROM audit ORDER BY id DESC LIMIT ?`).all(limit) as unknown as Array<{ at_ms: number; actor: string; action: string; detail: string | null }>;
     return rows.reverse().map(r => ({ atMs: r.at_ms, actor: r.actor, action: r.action, detail: r.detail ?? undefined }));
   }
 
   /** Number of resume ops committed for a session (test/diagnostic helper). */
   countResumeOps(sessionId: string): number {
+    if (!this.ensureOpen()) return 0;
     const rows = this.db.prepare(`SELECT COUNT(*) AS n FROM resume_ops WHERE session_id = ?`).all(sessionId) as unknown as Array<{ n: number }>;
     return Number(rows[0]?.n ?? 0);
   }
@@ -435,8 +657,13 @@ export class Store {
   bumpResumeCount(sessionId: string): void {
     if (!this.ensureOpen()) return;
     try {
-      this.db.prepare(`UPDATE sessions SET resume_count = resume_count + 1, updated_at_ms = ? WHERE id = ?`).run(Date.now(), sessionId);
-    } catch { /* closed */ }
+      this.withTransaction(() => {
+        this.db.prepare(`UPDATE sessions SET resume_count = resume_count + 1, updated_at_ms = ? WHERE id = ?`).run(Date.now(), sessionId);
+      }, "bumpResumeCount");
+    } catch (e) {
+      if (!this.ensureOpen()) return;
+      throw e;
+    }
   }
 
   /* ---------- workspace fingerprint persistence (Bug 7) ---------- */
@@ -444,8 +671,13 @@ export class Store {
   setSessionFingerprint(sessionId: string, fp: string | null): void {
     if (!this.ensureOpen()) return;
     try {
-      this.db.prepare(`UPDATE sessions SET fp_at_quota = ?, updated_at_ms = ? WHERE id = ?`).run(fp, Date.now(), sessionId);
-    } catch { /* closed */ }
+      this.withTransaction(() => {
+        this.db.prepare(`UPDATE sessions SET fp_at_quota = ?, updated_at_ms = ? WHERE id = ?`).run(fp, Date.now(), sessionId);
+      }, "setSessionFingerprint");
+    } catch (e) {
+      if (!this.ensureOpen()) return;
+      throw e;
+    }
   }
 
   /* ---------- cross-process control channel (Bugs 3/4) ---------- */
@@ -455,18 +687,19 @@ export class Store {
     if (!this.ensureOpen()) throw new Error("store closed");
     const id = randomUUID();
     const now = Date.now();
-    this.db.exec("BEGIN");
-    this.db.prepare(
-      `INSERT INTO control_requests (id, session_id, action, by_pid, status, detail, created_at_ms, completed_at_ms)
-       VALUES (?,?,?,?,?,?,?,?)`
-    ).run(id, sessionId, action, byPid, "pending", null, now, null);
-    this.db.exec("COMMIT");
+    this.withTransaction(() => {
+      this.db.prepare(
+        `INSERT INTO control_requests (id, session_id, action, by_pid, status, detail, created_at_ms, completed_at_ms)
+         VALUES (?,?,?,?,?,?,?,?)`
+      ).run(id, sessionId, action, byPid, "pending", null, now, null);
+    }, "requestControl");
     this.audit("control-request", `session=${sessionId} action=${action} by_pid=${byPid}`);
     return { id, sessionId, action, byPid, status: "pending", detail: undefined, createdAtMs: now, completedAtMs: undefined };
   }
 
   /** Owning supervisor (heartbeat tick, ≤5s cadence): oldest pending request. */
   takePendingControl(sessionId: string): ControlRequest | undefined {
+    if (!this.ensureOpen()) return undefined;
     const row = this.db.prepare(
       `SELECT * FROM control_requests WHERE session_id = ? AND status = 'pending' ORDER BY created_at_ms ASC LIMIT 1`
     ).get(sessionId) as Record<string, unknown> | undefined;
@@ -474,13 +707,20 @@ export class Store {
   }
 
   completeControl(id: string, status: "done" | "failed", detail?: string): void {
-    this.db.exec("BEGIN");
-    this.db.prepare(`UPDATE control_requests SET status = ?, detail = ?, completed_at_ms = ? WHERE id = ?`)
-      .run(status, detail ?? null, Date.now(), id);
-    this.db.exec("COMMIT");
+    if (!this.ensureOpen()) return;
+    try {
+      this.withTransaction(() => {
+        this.db.prepare(`UPDATE control_requests SET status = ?, detail = ?, completed_at_ms = ? WHERE id = ?`)
+          .run(status, detail ?? null, Date.now(), id);
+      }, "completeControl");
+    } catch (e) {
+      if (!this.ensureOpen()) return;
+      throw e;
+    }
   }
 
   controlRequest(id: string): ControlRequest | undefined {
+    if (!this.ensureOpen()) return undefined;
     const row = this.db.prepare(`SELECT * FROM control_requests WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
     return row ? rowToControlRequest(row) : undefined;
   }
@@ -501,15 +741,15 @@ export class Store {
    * Owner identity uses host+pid(+pid start)+heartbeat, never a bare PID.
    */
   /** Test hook: deposit a specific ownership row (stale/dead/pid reuse probes). */
-  seedOwnershipForTest(sessionId: string, pid: number, host = this.host): void {
-    this.db.exec("BEGIN");
-    this.db.prepare(
-      `INSERT INTO ownership (session_id, owner_host, owner_pid, owner_pid_start_ms, heartbeat_at_ms)
-       VALUES (?,?,?,?,?)
-       ON CONFLICT(session_id) DO UPDATE SET owner_host=excluded.owner_host, owner_pid=excluded.owner_pid,
-         owner_pid_start_ms=excluded.owner_pid_start_ms, heartbeat_at_ms=excluded.heartbeat_at_ms`
-    ).run(sessionId, host, pid, Date.now(), Date.now());
-    this.db.exec("COMMIT");
+  seedOwnershipForTest(sessionId: string, pid: number, host = this.host, pidStartMs = Date.now()): void {
+    this.withTransaction(() => {
+      this.db.prepare(
+        `INSERT INTO ownership (session_id, owner_host, owner_pid, owner_pid_start_ms, heartbeat_at_ms)
+         VALUES (?,?,?,?,?)
+         ON CONFLICT(session_id) DO UPDATE SET owner_host=excluded.owner_host, owner_pid=excluded.owner_pid,
+           owner_pid_start_ms=excluded.owner_pid_start_ms, heartbeat_at_ms=excluded.heartbeat_at_ms`
+      ).run(sessionId, host, pid, pidStartMs, Date.now());
+    }, "seedOwnershipForTest");
   }
 
   /** Raw ownership row (diagnostics/tests): who owns this session, if anyone. */
@@ -519,7 +759,26 @@ export class Store {
     return o ? { pid: Number(o.owner_pid), host: String(o.owner_host), heartbeatAtMs: Number(o.heartbeat_at_ms) } : undefined;
   }
 
+  /**
+   * Ownership rows whose recorded owner is dead or heartbeat-stale
+   * (diagnostics / doctor §11-item-7): never deletes anything — the caller
+   * suggests a repair action (recovery adoption), never a database wipe.
+   */
+  countStaleOwners(heartbeatMs = 45_000): string[] {
+    if (!this.ensureOpen()) return [];
+    const rows = this.db.prepare(`SELECT session_id, owner_host, owner_pid, heartbeat_at_ms FROM ownership`).all() as unknown as Array<{ session_id: string; owner_host: string; owner_pid: number; heartbeat_at_ms: number }>;
+    const now = Date.now();
+    return rows
+      .filter(r => {
+        const alive = r.owner_host === this.host && isPidAlive(Number(r.owner_pid));
+        const fresh = (now - Number(r.heartbeat_at_ms)) < heartbeatMs * 3;
+        return !(alive && fresh);
+      })
+      .map(r => r.session_id);
+  }
+
   externalOwner(sessionId: string): { pid: number } | undefined {
+    if (!this.ensureOpen()) return undefined;
     const o = this.db.prepare(`SELECT * FROM ownership WHERE session_id = ?`).get(sessionId) as Record<string, unknown> | undefined;
     if (!o) return undefined;
     if (o.owner_host !== this.host) return undefined;
