@@ -297,7 +297,9 @@ describe("Phase-7 regressions", () => {
     const ws = mkdtempSync(join(root, "wsb8-"));
     const { session, sup } = await startSession(ws, "codex", { scenario: "quota-with-reset", taskPrompt: "count-me-once" });
     await waitForState(session.id, "WAITING_FOR_RESET");
-    await clock.advance(10_000);
+    // Advance exactly to the persisted eligibility deadline (margin+extra
+    // included — the wake basics are asserted in quota-timing.test.ts).
+    await clock.advance(store.getSession(session.id)!.nextWakeAtMs! - clock.nowMs() + 5);
     await waitFor(() => (store.getSession(session.id)?.resumeOpState ?? "") === "sent-unconfirmed", 20_000);
     // Simulate duplicate delivery confirmations from duplicate structured events
     // — the guard must collapse them into exactly one counted resumption.

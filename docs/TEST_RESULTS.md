@@ -2,6 +2,7 @@
 
 Environment: Windows 11 Pro (MINGW64/Git Bash), Node v22.19.0, vitest 3.2.7, TypeScript 5.9.3.
 Run date: 2026-10-20 (final stabilization: SQLite concurrency + heartbeat crash-safety + multiline quota detection).
+Update 2026-10-22 (UI + desktop shell round: control-plane hardening for the browser UI, Tauri 2 shell, real-process wake/timing fixes).
 
 ## Summary (after the final stabilization pass)
 
@@ -39,6 +40,28 @@ The user-observed production crash — `Error: database is locked` at `Store.hea
 Clean-install verification this round: `npm pack` → tarball → fresh dir → `npm install <tarball>` → `npx limitless --version` (0.1.0) → `npx limitless doctor` — all exit 0.
 
 Real-provider integration status is UNCHANGED by this round (no new billable calls): codex/claude/gemini probes + zero-billing argv verification remain as documented below; real billed quota-reset recovery remains mock-verified only, `LIMITLESS_ALLOW_REAL=1` gated.
+
+## UI + desktop-shell round — 2026-10-22
+
+| Suite | Files | Tests | Result |
+|---|---|---|---|
+| Unit: 18 files incl. ui-shell (NEW: 13 — bundle/asset correctness, nonce→cookie handoff incl. replay + expiry, unauth 401, SSE push, shell↔CLI contract) | 18 | 159 | ✅ 159/159 |
+| E2E: 11 files incl. acceptance lifecycle | 11 | 85 | ✅ 85/85 |
+| Typecheck | — | — | ✅ `tsc --noEmit` clean |
+
+Fixes this round (real bugs, with regressions):
+
+| # | Defect | Fix | Test |
+|---|---|---|---|
+| 1 | SPA fallback served `index.html` for MISSING assets (`.js`/`.css`) with HTTP 200 — a broken or mistyped UI silently rendered nothing while tests "passed" | fallback now only applies to extension-less navigation paths; missing assets 404 | `tests/unit/ui-shell.test.ts` (asset naming/fallback cases) |
+| 2 | `tests/e2e` auto-continue acceptance tests failed: fixtures inherited the production default `postResetExtraDelayMs = 60_000`, so automatic wakes landed ~62s after the quota while the tests' accountability windows were 10–45s | fixtures now set the delay explicitly (0) — the 60s production pacing default stays, its exact-once delay math is pinned separately in `tests/unit/quota-timing.test.ts` | all 85 e2e now green: cli-lifecycle test 2, blockers B2/B3, cross-process defect-5 pair |
+| 3 | `probe` findings unchanged into the suite: unauthenticated `/api/*` returned 401 (never leaked), nonce replay → 403, `sessions-changed` SSE push demonstrably fired after a write burst — pinned as permanent regressions | — | `tests/unit/ui-shell.test.ts` |
+
+Artifacts verified live this round: `ui/app.js` 32 KB minified bundle served by the daemon's control plane (`staticDir: ui/`); Tauri 2 shell `limitless-resume-ui.exe` 8.2 MB release build, launched with `--ctl-port/--handoff-nonce/--minimized` per the CLI contract; handoff nonce → HttpOnly cookie exchange traced end-to-end (307 → cookie → authenticated API).
+
+Performance capture (Phase 11, `docs/PERF_CAPTURE.md`): CLI cold start ~158 ms median; store writes ~8,493 ops/s (500 sessions × create+event+update, WAL); control-plane `/api/health` 3.8 ms median / 6.5 ms p95; UI bundle 32 KB; shell binary 8.2 MB.
+
+`npm audit`: 3 advisories, ALL dev-only (vitest ≤4.1.10 toolchain: @vitest/mocker moderate, tinypool critical — path traversal / prototype-pollution gadgets in test-worker options). Zero advisories in production dependencies (commander, zod). Fixing requires the breaking vitest 5 migration — tracked as follow-up, not a release blocker because the hardened code never runs under vitest in production.
 
 ## Previous summary (recovery-fix round, 2026-10-19)
 

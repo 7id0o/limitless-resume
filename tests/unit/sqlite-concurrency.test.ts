@@ -161,13 +161,46 @@ describe("ownership claims are fenced and atomic", () => {
     A.close();
   });
 
-  it("PID-reuse fencing: our pid with a FOREIGN process-start token is a different process", () => {
+  it("PID-reuse fencing: our pid with a FOREIGN process-start token is the writer's PREVIOUS life (provably dead)", () => {
     const A = new Store(file);
     const s = makeSession(A);
     A.seedOwnershipForTest(s.id, process.pid, A.host, /* pidStartMs */ 1_000); // not ours
-    // Fresh + our-pid + foreign start token: refused (the gate applies BEFORE
-    // the start-token check: alive && fresh → refuse; verified identical).
+    // owner_pid_start_ms is the WRITER's start epoch. When the row pid is OUR
+    // pid, a foreign token proves the writer was a previous incarnation of
+    // this pid — an OS pid never has two live owners, so the writer is dead
+    // with certainty and a fresh heartbeat written by it must NOT veto the
+    // claim (release-blocker policy: only a demonstrably LIVE process is
+    // never contested; the live pid here is THIS claimant).
+    expect(A.claimSession(s.id, { heartbeatMs: 15_000 })).toBe(true);
+    expect(A.lastClaimResult?.verdict).toBe("owner-dead-same-pid");
+    expect(A.ownerInfo(s.id)!.pid).toBe(process.pid);
+    A.close();
+  });
+
+  it("a LIVE owner with an artificially STALE heartbeat is NEVER taken over (release-blocker)", () => {
+    const child = spawn(process.execPath, ["-e", "setInterval(()=>{},1000);"], { stdio: "ignore" });
+    spawnedPids.push(child.pid!);
+    const A = new Store(file);
+    const s = makeSession(A);
+    // Live process, heartbeat artificially aged past the 3× freshness band.
+    A.seedOwnershipForTest(s.id, child.pid!, A.host, Date.now(), Date.now() - 60_000);
     expect(A.claimSession(s.id, { heartbeatMs: 15_000 })).toBe(false);
+    expect(A.lastClaimResult?.verdict).toBe("owner-alive-stale");
+    expect(A.ownerInfo(s.id)!.pid).toBe(child.pid!); // row untouched
+    // ...and discovery agrees: the session is NOT orphanable while the owner lives
+    const liveRec = A.createSession({ provider: "codex", displayName: "x", workspace: root, state: "RUNNING" });
+    A.seedOwnershipForTest(liveRec.id, child.pid!, A.host, Date.now(), Date.now() - 60_000);
+    expect(A.findOrphanable().map(x => x.id)).not.toContain(liveRec.id);
+    A.close();
+  });
+
+  it("verdict diagnostics cover the full policy matrix", () => {
+    const A = new Store(file);
+    const s = makeSession(A);
+    A.seedOwnershipForTest(s.id, 999_555_123);
+    const v = A.ownershipVerdicts()
+      .find(x => x.sessionId === s.id)!;
+    expect(v.verdict).toBe("owner-dead");
     A.close();
   });
 

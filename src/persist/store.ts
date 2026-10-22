@@ -43,6 +43,41 @@ export interface EventRow {
  */
 export const SQLITE_BUSY_TIMEOUT_MS = 5_000;
 
+/**
+ * Ownership verdict for an existing `ownership` row, computed by the same
+ * classifier that gates BOTH `claimSession()` and `findOrphanable()` (a
+ * take-over is allowed in exactly the verdicts `claimAllows` admits).
+ *
+ *  - self                  row was written by THIS process (host+pid+start token).
+ *  - owner-dead-same-pid   row pid is OUR pid with a foreign start token: the
+ *                          writer was a previous life of this pid and is
+ *                          PROVABLY dead (an OS pid never has two live owners).
+ *  - owner-dead            same host, recorded pid is not running → safe claim.
+ *  - owner-alive-fresh     live owner, heartbeat fresh → never contested.
+ *  - owner-alive-stale     LIVE owner whose heartbeat is stale → AMBIGUOUS
+ *                          (unresponsive or reused pid); a stale heartbeat
+ *                          alone must NEVER authorize taking over a process
+ *                          that is demonstrably still running. Refused;
+ *                          reconciliation is human intervention, never a
+ *                          second supervisor on the same agent.
+ *  - owner-remote-*        another host: pid liveness cannot be probed from
+ *                          here; the heartbeat freshness band is the only
+ *                          signal (documented cross-host limitation).
+ */
+export type OwnershipVerdict =
+  | "self"
+  | "owner-dead-same-pid"
+  | "owner-dead"
+  | "owner-alive-fresh"
+  | "owner-alive-stale"
+  | "owner-remote-fresh"
+  | "owner-remote-stale";
+
+/** The verdicts under which a take-over is SAFE. Everything else refuses. */
+export function claimAllows(v: OwnershipVerdict): boolean {
+  return v === "self" || v === "owner-dead-same-pid" || v === "owner-dead" || v === "owner-remote-stale";
+}
+
 /** Classify a SQLite contention error (SQLITE_BUSY=5 / SQLITE_LOCKED=6). */
 export function isSqliteBusy(e: unknown): boolean {
   const err = e as { code?: string; errcode?: number; errstr?: string; message?: string } | undefined;
@@ -164,6 +199,8 @@ export interface CreateSessionInput {
 
 export class Store {
   readonly file: string;
+  /** Result of the most recent claimSession() call (diagnostics/tests). */
+  lastClaimResult: { allowed: boolean; verdict: OwnershipVerdict; detail: string } | undefined;
   private readOnly = false;
   private db: DatabaseSync;
   readonly host: string = os.hostname();
@@ -350,6 +387,32 @@ export class Store {
     return !this.isClosed;
   }
 
+  /* ---------- change notifications (control-plane SSE; no polling) ---------- */
+
+  private changeListeners: Array<() => void> = [];
+  private changeQueued = false;
+
+  /**
+   * Subscribes to session-affecting writes. Callbacks are invoken COALESCED
+   * (a burst of writes yields one call) on the macrotask queue — subscribers
+   * push UI updates without reading the database themselves.
+   */
+  onChange(cb: () => void): () => void {
+    this.changeListeners.push(cb);
+    return () => { this.changeListeners = this.changeListeners.filter(x => x !== cb); };
+  }
+
+  private notifyChange(): void {
+    if (this.changeQueued || this.changeListeners.length === 0) return;
+    this.changeQueued = true;
+    setTimeout(() => {
+      this.changeQueued = false;
+      for (const cb of [...this.changeListeners]) {
+        try { cb(); } catch { if (process.env.LIMITLESS_CTL_DEBUG) console.error("[store] change listener failed:"); }
+      }
+    }, 25);
+  }
+
   /* ---------- sessions ---------- */
 
   createSession(input: CreateSessionInput): SessionRecord {
@@ -363,6 +426,7 @@ export class Store {
         input.workspace, input.taskRef ?? null, input.taskPrompt ?? null, input.state ?? "INITIALIZING", input.masterArgv ?? null,
         input.logPath ?? null, this.host, now, now);
     }, "createSession");
+    this.notifyChange();
     return this.getSession(id)!;
   }
 
@@ -410,12 +474,14 @@ export class Store {
        ORDER BY created_at_ms ASC`
     ).all() as Record<string, unknown>[];
     const now = Date.now();
+    // Discovery is gated by the SAME verdict classifier claimSession() uses:
+    // a session with a LIVE same-host owner is never recoverable — even when
+    // its heartbeat went stale (policy: stale heartbeat ≠ dead supervisor;
+    // takeover of a demonstrably live process = the duplicate-supervisor
+    // release-blocker). Remote-host rows keep the heartbeat-only signal.
     return rows.map(rowToSession).filter(s => {
       const o = this.db.prepare(`SELECT * FROM ownership WHERE session_id = ?`).get(s.id) as Record<string, unknown> | undefined;
-      if (!o) return true;
-      const alive = o.owner_host === this.host && isPidAlive(o.owner_pid as number);
-      const fresh = now - (o.heartbeat_at_ms as number) < heartbeatMs * 3;
-      return !(alive && fresh);
+      return claimAllows(this.classifyOwnershipRow(o, this.host, heartbeatMs, now));
     });
   }
 
@@ -453,6 +519,7 @@ export class Store {
       );
       return m;
     }, "updateSession");
+    this.notifyChange();
     return merged;
   }
 
@@ -460,12 +527,14 @@ export class Store {
 
   appendEvent(e: { sessionId: string; kind: EventKind; confidence: number; source: string; summary: string; raw?: string; atMs?: number }): number {
     if (!this.ensureOpen()) return -1;
-    return this.withTransaction(() => {
+    const id = this.withTransaction(() => {
       const r = this.db.prepare(
         `INSERT INTO events (session_id, at_ms, kind, confidence, source, summary, raw) VALUES (?,?,?,?,?,?,?)`
       ).run(e.sessionId, e.atMs ?? Date.now(), e.kind, e.confidence, e.source, e.summary, e.raw ?? null);
       return Number(r.lastInsertRowid);
     }, "appendEvent");
+    this.notifyChange();
+    return id;
   }
 
   eventsFor(sessionId: string, limit = 200): EventRow[] {
@@ -542,6 +611,43 @@ export class Store {
   /* ---------- ownership ---------- */
 
   /**
+   * Classify an existing ownership row (read-only, in-transaction caller).
+   * See the OwnershipVerdict doc for the safety policy. `owner_pid_start_ms`
+   * is the WRITER's process-start epoch — when the pid is ours, a mismatch
+   * PROVES the writer (a previous life of our pid) is gone.
+   */
+  private classifyOwnershipRow(
+    cur: Record<string, unknown> | undefined,
+    host: string,
+    heartbeatMs: number,
+    now: number
+  ): OwnershipVerdict {
+    if (!cur) return "self"; // unowned: trivially claimable by definition
+    const rowHost = String(cur.owner_host);
+    const rowPid = Number(cur.owner_pid);
+    const rowStartMs = Number(cur.owner_pid_start_ms ?? 0);
+    const fresh = (now - Number(cur.heartbeat_at_ms)) < heartbeatMs * 3;
+    if (rowHost === host && rowPid === process.pid) {
+      // Our pid: the recorded writer either IS this process (start token
+      // matches) or was a previous life of this pid (provably terminated).
+      return rowStartMs === this.processStartMs ? "self" : "owner-dead-same-pid";
+    }
+    if (rowHost === host) {
+      const alive = isPidAlive(rowPid);
+      if (!alive) return "owner-dead";
+      // Policy (release-blocker): a stale heartbeat alone must not transfer
+      // ownership from a DEMONSTRABLY LIVE process. Fresh or stale, a live
+      // same-host owner is never contested — staleness alone cannot distinguish
+      // "hung" from "about to wake", and a reused pid is indistinguishable
+      // from the real owner without OS-level start-time evidence.
+      return fresh ? "owner-alive-fresh" : "owner-alive-stale";
+    }
+    // Cross-host rows: no pid liveness probe exists here; the freshness band
+    // (3× heartbeat cadence) is the documented sole signal.
+    return fresh ? "owner-remote-fresh" : "owner-remote-stale";
+  }
+
+  /**
    * Claim exclusive supervision of a session (atomic, fenced — §1.5).
    *
    * The ENTIRE decision runs inside BEGIN IMMEDIATE: two competing processes
@@ -549,17 +655,18 @@ export class Store {
    * pass the liveness probe, both "win", two supervisors resume the same
    * conversation) is structurally removed.
    *
-   * Fencing rules:
-   *  - a live owner whose heartbeat is fresh is NEVER stolen;
-   *  - heartbeat staleness alone does not prove death — pid liveness is
-   *    checked as well, and BOTH conditions are required to refuse;
+   * Fencing rules (verdict-gated, see classifyOwnershipRow):
+   *  - a LIVE same-host owner is NEVER contested — not with a fresh heartbeat,
+   *    and not with a stale one (stale heartbeat alone must not authorize
+   *    taking over a demonstrably live process; ambiguous live ownership
+   *    resolves to human intervention, never duplicate execution);
+   *  - a dead owner (or a previous life of our own pid — proven by the start
+   *    token) may be claimed;
    *  - this process re-claiming its own row verifies owner_pid_start_ms: a
-   *    reused PID cannot masquerade as the previous claim (can't happen for
-   *    our pid unless the process restarted, in which case the start token
-   *    changed and the claim is treated as foreign);
-   *  - the final write is a conditional upsert that only replaces the exact
-   *    row we inspected (owner_pid + owner_host match), so a stale process can
-   *    never clobber a newer supervisor's ownership record.
+   *    reused PID cannot masquerade as the previous claim;
+   *  - the final write is a conditional replace that only overwrites the exact
+   *    row we inspected (host + pid + start token), so the winner of a race is
+   *    never clobbered by the loser's stale view.
    */
   claimSession(sessionId: string, opts: { heartbeatMs: number; host?: string }): boolean {
     if (!this.ensureOpen()) return false;
@@ -567,32 +674,31 @@ export class Store {
     const now = Date.now();
     return this.withTransaction(() => {
       const cur = this.db.prepare(`SELECT * FROM ownership WHERE session_id = ?`).get(sessionId) as Record<string, unknown> | undefined;
-      let rowMatchesCur: { pid: number; hostName: string } | undefined;
-      if (cur) {
-        const rowHost = String(cur.owner_host);
-        const rowPid = Number(cur.owner_pid);
-        const rowStartMs = Number(cur.owner_pid_start_ms ?? 0);
-        if (rowHost === host && rowPid === process.pid) {
-          if (rowStartMs !== this.processStartMs) {
-            // PID reuse: the row vaccinated our pid in a PREVIOUS process life.
-            // Treat as foreign (fall through to liveness/freshness gate).
-            rowMatchesCur = undefined;
-          } else {
-            this.db.prepare(`UPDATE ownership SET heartbeat_at_ms = ? WHERE session_id = ?`).run(now, sessionId);
-            return true;
-          }
-        }
-        const alive = rowHost === host && isPidAlive(rowPid) && rowStartMs !== this.processStartMs;
-        const fresh = (now - Number(cur.heartbeat_at_ms)) < opts.heartbeatMs * 3;
-        if (alive && fresh) return false;
-        rowMatchesCur = { pid: rowPid, hostName: rowHost };
+      const verdict = this.classifyOwnershipRow(cur, host, opts.heartbeatMs, now);
+      if (verdict === "self" && cur) {
+        this.lastClaimResult = { allowed: true, verdict, detail: "already claimed by this process (refreshed)" };
+        this.db.prepare(`UPDATE ownership SET heartbeat_at_ms = ? WHERE session_id = ? AND owner_host = ? AND owner_pid = ? AND owner_pid_start_ms = ?`)
+          .run(now, sessionId, host, process.pid, this.processStartMs);
+        return true;
       }
-      // Conditional claim: REPLACE ONLY the row we just inspected.
-      const effect = rowMatchesCur
+      if (!claimAllows(verdict)) {
+        const detail = verdict === "owner-alive-fresh"
+          ? `live owner pid ${Number(cur!.owner_pid)} with a fresh heartbeat`
+          : verdict === "owner-alive-stale"
+            ? `owner pid ${Number(cur!.owner_pid)} is STILL ALIVE but its heartbeat is stale — a stale heartbeat never authorizes taking over a live process; resolve manually (exit the hung supervisor or cancel the session)`
+            : `owner on ${String(cur!.owner_host)} holds a fresh heartbeat`;
+        this.lastClaimResult = { allowed: false, verdict, detail };
+        return false;
+      }
+      this.lastClaimResult = { allowed: true, verdict, detail: "claim granted" };
+      // Conditional claim: REPLACE ONLY the row we just inspected (host + pid
+      // + writer start token), so a racing winner is never clobbered.
+      const effect = cur
         ? this.db.prepare(
             `UPDATE ownership SET owner_host = ?, owner_pid = ?, owner_pid_start_ms = ?, heartbeat_at_ms = ?
-             WHERE session_id = ? AND owner_host = ? AND owner_pid = ?`
-          ).run(host, process.pid, this.processStartMs, now, sessionId, rowMatchesCur.hostName, rowMatchesCur.pid)
+             WHERE session_id = ? AND owner_host = ? AND owner_pid = ? AND owner_pid_start_ms = ?`
+          ).run(host, process.pid, this.processStartMs, now, sessionId,
+                String(cur.owner_host), Number(cur.owner_pid), Number(cur.owner_pid_start_ms ?? 0))
         : this.db.prepare(
             `INSERT INTO ownership (session_id, owner_host, owner_pid, owner_pid_start_ms, heartbeat_at_ms)
              VALUES (?,?,?,?,?)`
@@ -693,6 +799,7 @@ export class Store {
          VALUES (?,?,?,?,?,?,?,?)`
       ).run(id, sessionId, action, byPid, "pending", null, now, null);
     }, "requestControl");
+    this.notifyChange();
     this.audit("control-request", `session=${sessionId} action=${action} by_pid=${byPid}`);
     return { id, sessionId, action, byPid, status: "pending", detail: undefined, createdAtMs: now, completedAtMs: undefined };
   }
@@ -713,6 +820,7 @@ export class Store {
         this.db.prepare(`UPDATE control_requests SET status = ?, detail = ?, completed_at_ms = ? WHERE id = ?`)
           .run(status, detail ?? null, Date.now(), id);
       }, "completeControl");
+      this.notifyChange();
     } catch (e) {
       if (!this.ensureOpen()) return;
       throw e;
@@ -741,14 +849,14 @@ export class Store {
    * Owner identity uses host+pid(+pid start)+heartbeat, never a bare PID.
    */
   /** Test hook: deposit a specific ownership row (stale/dead/pid reuse probes). */
-  seedOwnershipForTest(sessionId: string, pid: number, host = this.host, pidStartMs = Date.now()): void {
+  seedOwnershipForTest(sessionId: string, pid: number, host = this.host, pidStartMs = Date.now(), heartbeatAtMs: number = Date.now()): void {
     this.withTransaction(() => {
       this.db.prepare(
         `INSERT INTO ownership (session_id, owner_host, owner_pid, owner_pid_start_ms, heartbeat_at_ms)
          VALUES (?,?,?,?,?)
          ON CONFLICT(session_id) DO UPDATE SET owner_host=excluded.owner_host, owner_pid=excluded.owner_pid,
            owner_pid_start_ms=excluded.owner_pid_start_ms, heartbeat_at_ms=excluded.heartbeat_at_ms`
-      ).run(sessionId, host, pid, pidStartMs, Date.now());
+      ).run(sessionId, host, pid, pidStartMs, heartbeatAtMs);
     }, "seedOwnershipForTest");
   }
 
@@ -760,21 +868,29 @@ export class Store {
   }
 
   /**
-   * Ownership rows whose recorded owner is dead or heartbeat-stale
-   * (diagnostics / doctor §11-item-7): never deletes anything — the caller
-   * suggests a repair action (recovery adoption), never a database wipe.
+   * Verdict for every ownership row (diagnostics / doctor §11-item-7): never
+   * deletes anything — the caller reports a targeted repair action per class
+   * (dead → recovery adopts; alive-but-unresponsive → human intervention),
+   * never a database wipe.
    */
-  countStaleOwners(heartbeatMs = 45_000): string[] {
+  ownershipVerdicts(heartbeatMs = 45_000): Array<{ sessionId: string; verdict: OwnershipVerdict; pid: number; host: string; heartbeatAtMs: number }> {
     if (!this.ensureOpen()) return [];
-    const rows = this.db.prepare(`SELECT session_id, owner_host, owner_pid, heartbeat_at_ms FROM ownership`).all() as unknown as Array<{ session_id: string; owner_host: string; owner_pid: number; heartbeat_at_ms: number }>;
+    const rows = this.db.prepare(`SELECT * FROM ownership`).all() as unknown as Array<Record<string, unknown>>;
     const now = Date.now();
-    return rows
-      .filter(r => {
-        const alive = r.owner_host === this.host && isPidAlive(Number(r.owner_pid));
-        const fresh = (now - Number(r.heartbeat_at_ms)) < heartbeatMs * 3;
-        return !(alive && fresh);
-      })
-      .map(r => r.session_id);
+    return rows.map(r => ({
+      sessionId: String(r.session_id),
+      verdict: this.classifyOwnershipRow(r, this.host, heartbeatMs, now),
+      pid: Number(r.owner_pid),
+      host: String(r.owner_host),
+      heartbeatAtMs: Number(r.heartbeat_at_ms),
+    }));
+  }
+
+  /** Back-compat wrapper over ownershipVerdicts (stale-record diagnostics). */
+  countStaleOwners(heartbeatMs = 45_000): string[] {
+    return this.ownershipVerdicts(heartbeatMs)
+      .filter(v => v.verdict !== "self" && v.verdict !== "owner-alive-fresh" && v.verdict !== "owner-remote-fresh")
+      .map(v => v.sessionId);
   }
 
   externalOwner(sessionId: string): { pid: number } | undefined {

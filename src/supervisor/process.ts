@@ -66,6 +66,8 @@ export interface AgentProcess {
   pid?: number;
   exited: Promise<ExitInfo>;
   kill(signal?: "SIGTERM" | "SIGKILL"): void;
+  /** Live terminal-size update (PTY/ConPTY only; undefined in pipe mode). */
+  resize?(cols: number, rows: number): void;
 }
 
 export class AgentProcessFactory {
@@ -196,6 +198,9 @@ export class AgentProcessFactory {
           exited,
           kill: (signal = "SIGTERM") => {
             try { p.kill(signal); } catch { /* gone */ }
+          },
+          resize: (cols: number, rows: number) => {
+            try { p.resize(Math.max(1, cols | 0), Math.max(1, rows | 0)); } catch { /* pty gone */ }
           },
         },
         write: (d: string) => { try { p.write(d); } catch { /* pty gone */ } },

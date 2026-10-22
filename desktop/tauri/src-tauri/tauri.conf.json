@@ -1,0 +1,19 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Limitless Resume UI",
+  "version": "0.1.0",
+  "identifier": "com.limitlessresume.ui",
+  "build": {
+    "frontendDist": "../../../ui"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["icons/icon.ico"]
+  }
+}

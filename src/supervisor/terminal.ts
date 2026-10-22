@@ -16,12 +16,37 @@ export interface AttachResult {
   cleanup(): void;
 }
 
+/**
+ * Live terminal-resize propagation (spec Part 1.2): the parent's ACTUAL
+ * dimensions — never hardcoded ones — are pushed into the child PTY whenever
+ * the controlling terminal window changes (node TTY streams emit "resize";
+ * a defensive `unset`-triggered repaint is not needed by any provider TUI).
+ * Returns the disconnect function for cleanup.
+ */
+export function forwardResizes(
+  resize: ((cols: number, rows: number) => void) | undefined,
+  stdoutLike: { columns?: number; rows?: number; on(event: string, cb: () => void): unknown; off(event: string, cb: () => void): unknown }
+): () => void {
+  if (!resize) return () => {};
+  const apply = (): void => {
+    // Only push real, current measurements (0/undefined = no TTY attached).
+    const cols = stdoutLike.columns;
+    const rows = stdoutLike.rows;
+    if (cols && rows) resize(cols, rows);
+  };
+  stdoutLike.on("resize", apply);
+  return () => { stdoutLike.off("resize", apply); };
+}
+
 export async function attachInteractiveAsync(spec: LaunchSpec, log: Logger): Promise<AttachResult> {
   if (!process.stdin.isTTY) {
     log.warn("stdin is not a TTY; running without interactive input forwarding");
   }
   const factory = new AgentProcessFactory(log);
   const { proc, write, onData } = await factory.spawn(spec);
+  // Live resizing: propagate every parent-terminal dimension change into the
+  // child ConPTY (menus/wrapping keep matching the real window).
+  const detachResize = forwardResizes(proc.resize, process.stdout as unknown as Parameters<typeof forwardResizes>[1]);
 
   // Forward child output to our stdout (colors and ANSI preserved via PTY).
   const forward = (chunk: string | Buffer) => process.stdout.write(String(chunk));
@@ -56,6 +81,7 @@ export async function attachInteractiveAsync(spec: LaunchSpec, log: Logger): Pro
     onRaw: cb => { onData(cb); },
     onExit: cb => exitHandlers.push(cb),
     cleanup() {
+      detachResize();
       process.removeListener("SIGINT", onSig);
       process.removeListener("SIGTERM", onSig);
       process.removeListener("SIGHUP", onSighup);

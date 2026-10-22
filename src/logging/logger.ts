@@ -33,6 +33,14 @@ function redactSecrets(s: string): string {
   return out;
 }
 
+/**
+ * Exported for consumers that must display/redistribute provider-derived text
+ * WITHOUT leaking secret-shaped values (control-plane log export, diagnostics).
+ */
+export function redactSecretShapes(s: string): string {
+  return redactSecrets(s);
+}
+
 export class StructuredLogger implements Logger {
   private min: number;
   private fileStream?: ReturnType<typeof createWriteStream>;

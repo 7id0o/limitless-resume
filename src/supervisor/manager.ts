@@ -293,7 +293,14 @@ export class SessionManager {
     const candidates = this.store.findOrphanable();
     const recovered: string[] = [];
     for (const s of candidates) {
-      if (!this.store.claimSession(s.id, { heartbeatMs: 15_000 })) continue; // provably-live owner elsewhere
+      if (!this.store.claimSession(s.id, { heartbeatMs: 15_000 })) {
+        // Provably-live owner elsewhere — with the release-blocker policy this
+        // also covers LIVE-but-unresponsive owners (stale heartbeat), which
+        // are never taken over; log the exact verdict for diagnosis.
+        const r = this.store.lastClaimResult;
+        this.log.warn("recovery claim refused", { sessionId: s.id, verdict: r?.verdict, detail: r?.detail });
+        continue;
+      }
       if (this.supervisors.has(s.id)) continue;
       const rec = this.store.getSession(s.id);
       if (!rec) { this.store.releaseSession(s.id); continue; }

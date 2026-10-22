@@ -1,0 +1,101 @@
+/** Control-plane client: same-origin JSON + SSE. Cookie auth is set by /auth. */
+
+export interface SessionRecord {
+  id: string;
+  provider: string;
+  displayName: string;
+  workspace: string;
+  state: string;
+  stateReason?: string;
+  sessionRef?: string;
+  resetAtMs?: number;
+  resetBasis?: string;
+  nextWakeAtMs?: number;
+  wakeReason?: string;
+  resumeCount: number;
+  retryCount: number;
+  lastError?: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  masterArgv?: string;
+  adapterArgs?: string[];
+  logPath?: string;
+  taskRef?: string;
+  taskPrompt?: string;
+  providerVersion?: string;
+}
+
+export interface Health {
+  ok: boolean;
+  daemonPid: number;
+  counts: { active: number; waiting: number; completed: number; failed: number };
+}
+
+export interface ProviderInfo {
+  provider: string;
+  displayName: string;
+  enabled: boolean;
+  installed?: boolean;
+  version?: string;
+  binPath?: string;
+  detail?: string;
+  capabilities?: Record<string, unknown>;
+  note?: string;
+  error?: string;
+}
+
+async function req<T>(path: string, init?: RequestInit & { method?: string; body?: unknown }): Promise<T> {
+  const opts: RequestInit = { ...init, headers: { "content-type": "application/json", ...(init?.headers ?? {}) } };
+  if (opts.body !== undefined && typeof opts.body !== "string") (opts as { body: unknown }).body = JSON.stringify(opts.body);
+  const r = await fetch(path, opts);
+  const text = await r.text();
+  const data: unknown = text ? JSON.parse(text) : {};
+  if (!r.ok) {
+    const msg = (data as { error?: string }).error ?? `HTTP ${r.status}`;
+    throw new Error(msg);
+  }
+  return data as T;
+}
+
+export const api = {
+  health: () => req<Health>("/api/health"),
+  sessions: () => req<{ sessions: SessionRecord[]; nowMs: number }>("/api/sessions"),
+  session: (id: string) => req<{ session: SessionRecord }>("/api/session/" + id),
+  sessionEvents: (id: string) => req<{ events: Array<{ id: number; atMs: number; kind: string; confidence: number; source: string; summary: string }> }>("/api/session/" + id + "/events"),
+  act: (id: string, action: "pause" | "resume" | "cancel") => req<{ ok: boolean; detail: string }>("/api/session/" + id + "/" + action, { method: "POST" }),
+  launch: (spec: { provider: string; workspace: string; prompt?: string; adapterArgs?: string[]; budgetMs?: number }) =>
+    req<{ sessionId: string; detail?: string }>("/api/sessions", { method: "POST", body: spec }),
+  settings: () => req<{ config: Record<string, unknown>; path: string }>("/api/settings"),
+  patchSettings: (patch: Record<string, unknown>) => req<{ ok: boolean; note?: string }>("/api/settings", { method: "PATCH", body: patch }),
+  providers: () => req<{ providers: ProviderInfo[]; nowMs: number }>("/api/providers"),
+  logs: (id: string, after: number, limit = 300) => req<{ path: string | null; lines: string[]; nextOffset: number; total: number }>(`/api/logs/${id}?after=${after}&limit=${limit}`),
+};
+
+/** Single SSE connection; consumers re-quantize their own data. */
+export function subscribe(onEvent: (name: string) => void, onStatus: (live: boolean) => void): () => void {
+  const es = new EventSource("/api/stream");
+  let live = false;
+  es.onopen = () => { live = true; onStatus(true); };
+  es.onerror = () => { if (live) onStatus(false); live = false; /* EventSource auto-reconnects */ };
+  es.addEventListener("sessions-changed", () => onEvent("sessions-changed"));
+  es.addEventListener("settings-changed", () => onEvent("settings-changed"));
+  return () => es.close();
+}
+
+export function fmtTime(ms?: number): string {
+  if (!ms) return "—";
+  return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+export function fmtDateTime(ms?: number): string {
+  if (!ms) return "—";
+  return new Date(ms).toLocaleString();
+}
+export function fmtDuration(ms: number): string {
+  if (!Number.isFinite(ms)) return "—";
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60), r = s % 60;
+  if (m < 60) return `${m}m ${r}s`;
+  const h = Math.floor(m / 60);
+  return `${h}h ${m % 60}m`;
+}
