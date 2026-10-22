@@ -39,10 +39,21 @@ export class Notifier {
   constructor(private cfg: AppConfig) {}
 
   notify(event: NotifyEvent, detail?: string): void {
-    const title = "LIMITLESS RESUME";
-    const line = `${HEADLINES[event]}${detail ? ` — ${detail}` : ""}`;
-    process.stderr.write(`🔔 [${title}] ${line}\n`);
-    if (this.cfg.notifications.native) this.native(title, line);
+    // Terminal lines are opt-out (cfg.notifications.terminal): while a live
+    // full-screen TUI is running the interactive CLI turns this off so
+    // supervisor events never corrupt the provider interface — they still flow
+    // to structured logs and the desktop UI. Headless/daemon (default true)
+    // keeps the banner.
+    if (this.cfg.notifications.terminal) {
+      const title = "LIMITLESS RESUME";
+      const line = `${HEADLINES[event]}${detail ? ` — ${detail}` : ""}`;
+      process.stderr.write(`🔔 [${title}] ${line}\n`);
+    }
+    if (this.cfg.notifications.native) {
+      const title = "LIMITLESS RESUME";
+      const line = `${HEADLINES[event]}${detail ? ` — ${detail}` : ""}`;
+      this.native(title, line);
+    }
   }
 
   private native(title: string, message: string): void {

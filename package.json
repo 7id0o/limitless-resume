@@ -13,8 +13,17 @@
     "url": "git+https://github.com/YOUR_USERNAME/limitless-resume.git"
   },
   "keywords": [
-    "ai", "agents", "codex", "claude", "gemini", "cli",
-    "rate-limit", "quota", "resume", "supervisor", "automation"
+    "ai",
+    "agents",
+    "codex",
+    "claude",
+    "gemini",
+    "cli",
+    "rate-limit",
+    "quota",
+    "resume",
+    "supervisor",
+    "automation"
   ],
   "bin": {
     "limitless": "bin/limitless.mjs"
@@ -35,7 +44,8 @@
     "test:e2e": "vitest run tests/e2e",
     "test:integration": "vitest run tests/integration",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "postinstall": "npm rebuild node-pty --no-save || echo 'node-pty optional; pipe fallback active'"
+    "postinstall": "npm rebuild node-pty --no-save || echo 'node-pty optional; pipe fallback active'",
+    "ui:build": "esbuild ui/src/app.tsx --bundle --format=esm --platform=browser --jsx=automatic --jsx-import-source=preact --outfile=ui/app.js --minify"
   },
   "dependencies": {
     "commander": "^14.0.3",
@@ -43,6 +53,8 @@
   },
   "devDependencies": {
     "@types/node": "^22",
+    "esbuild": "^0.25.12",
+    "preact": "^10.29.8",
     "typescript": "^5.9.0",
     "vitest": "^3.2.0"
   },

@@ -25,6 +25,16 @@ export const ConfigSchema = z.object({
   dryRun: z.boolean().default(false),
 
   resumeSafetyMarginMs: z.number().int().min(0).max(30 * 60_000).default(120_000),
+  /**
+   * Additional fixed delay AFTER (provider reset time + safety margin)
+   * before a scheduled automatic continuation may fire. Release requirement:
+   * providers sometimes still report the limit as active right at their own
+   * stated reset time, so the effective eligibility deadline is
+   *   providerReset + resumeSafetyMarginMs + postResetExtraDelayMs
+   * applied EXACTLY ONCE per interruption (never doubled by the update path).
+   * Default 60_000 (one minute) as specified.
+   */
+  postResetExtraDelayMs: z.number().int().min(0).max(30 * 60_000).default(60_000),
   /** Fixed post-reset grace if provider reset times look early. */
   retry: z.object({
     maxRetriesPerInterruption: z.number().int().min(1).max(50).default(3),
@@ -65,6 +75,26 @@ export const ConfigSchema = z.object({
     /** Send continuation prompts even when quota may not have returned (never default). */
     requireVerifiedAvailability: z.boolean().default(true),
   }).default({ allowPtyInjection: false, requireVerifiedAvailability: true }),
+
+  /**
+   * Desktop UI companion (Phase 5/6):
+   * the EXISTING daemon/CLI supervisor stays the one authoritative process;
+   * the UI is a viewer over its loopback control interface.
+   */
+  ui: z.object({
+    /** Loopback HTTP control plane hosted by the daemon process. */
+    controlPlane: z.object({
+      /** When false, `limitless ui` reports the limitation instead of failing silently. */
+      enabled: z.boolean().default(true),
+      /** 0 = pick a free port dynamically; files under logDir record the actual values. */
+      port: z.number().int().min(0).max(65535).default(0),
+      /** Open a plain browser as the UI fallback when the desktop shell is absent. */
+      webFallback: z.boolean().default(true),
+    }).default({ enabled: true, port: 0, webFallback: true }),
+    /** Open the UI window automatically when a CLI session starts supervising. */
+    autoOpenWithCliSession: z.boolean().default(false),
+    theme: z.enum(["dark", "light"]).default("dark"),
+  }).default({ controlPlane: { enabled: true, port: 0, webFallback: true }, autoOpenWithCliSession: false, theme: "dark" }),
 
   providers: z.record(z.string(), ProviderConfigSchema).default({}),
 

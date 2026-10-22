@@ -11,6 +11,7 @@ import { runDashboard, type DashboardAction } from "../dashboard/dashboard.ts";
 import { SessionSupervisor } from "../supervisor/sessionSupervisor.ts";
 import { attachInteractiveAsync, type AttachResult } from "../supervisor/terminal.ts";
 import { isTerminal } from "../core/stateMachine.ts";
+import type { SessionRecord } from "../core/types.ts";
 import { daemonStatus, startDaemon, stopDaemon, runDaemonInternal } from "../daemon/daemon.ts";
 import { installLoginAutostart, uninstallLoginAutostart } from "../daemon/autostart.ts";
 import { killTreePid } from "../supervisor/treeKill.ts";
@@ -47,6 +48,20 @@ interface RunOpts extends Record<string, unknown> {
   detachedInternal?: boolean;
 }
 
+/**
+ * Provider flags that BYPASS approvals and sandboxing. They are ALWAYS exact
+ * user-supplied tokens — Limitless never inserts them automatically — but the
+ * launch must say what the effective permission mode is (release Part 5.4).
+ */
+const BYPASS_FLAGS = new Set(["--yolo", "--dangerously-bypass-approvals-and-sandbox"]);
+function warnOnBypassFlags(adapterArgs: string[]): void {
+  if (adapterArgs.some(a => BYPASS_FLAGS.has(a.replace(/=.*$/, "")))) {
+    console.error(
+      "⚠ Effective permission mode: approvals and sandboxing are BYPASSED (--yolo / --dangerously-bypass-approvals-and-sandbox, explicitly supplied). " +
+      "Use only in an environment you have deliberately isolated.");
+  }
+}
+
 /** Shared body of `limitless run` and the `codex|claude|gemini` shortcuts. */
 async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: string[], program: Command): Promise<void> {
   // --config/--state-file are program-level options (hoisted to the front of
@@ -72,6 +87,7 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
     adapterArgs: agentArgs ?? [],
     budgetMs: ((cmdOpts.budgetMs as number) || undefined),
   };
+  warnOnBypassFlags(spec.adapterArgs);
 
   if (cmdOpts.detach && !cmdOpts.detachedInternal) {
     // Detached input validation (audit §4): the detached supervisor runs
@@ -108,6 +124,23 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
       store.close();
       return;
     }
+    // Native terminal compatibility (release Part 1.5): a full-screen TUI is
+    // NEVER silently started through an incompatible pipe. If there is no
+    // real terminal attached, say so and offer the supported headless path.
+    if (!process.stdout.isTTY) {
+      console.error("No interactive terminal is attached (stdout is not a TTY), so the full-screen TUI cannot be shown without degraded rendering.");
+      console.error("Use the supported headless workflow instead: limitless run --provider " + provider + " --headless -p '<task>'");
+      process.exitCode = 1;
+      store.close();
+      return;
+    }
+    // The child owns this terminal live: supervisor heartbeat/quota
+    // notifications must not be injected into its full-screen interface —
+    // they flow to the structured logs and the desktop UI instead.
+    if (config.notifications.terminal) {
+      config.notifications = { ...config.notifications, terminal: false };
+      console.error("(supervisor event notifications go to the log/UI while a live TUI runs here; see: limitless logs <id>)");
+    }
     const session = store.createSession({
       provider,
       providerVersion: probe.version,
@@ -116,6 +149,11 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
       taskRef: prompt?.slice(0, 80),
       logPath: undefined,
     });
+    // Argument fidelity (release Part 5.3): explicitly supplied provider args
+    // must survive resumption of THIS session too — persist them at launch.
+    if (spec.adapterArgs && spec.adapterArgs.length > 0) {
+      store.updateSession(session.id, { adapterArgs: [...spec.adapterArgs] });
+    }
     console.error(`Launching ${adapter.displayName}${probe.version ? ` (${probe.version})` : ""} — supervising session ${session.id.slice(0, 8)}`);
     const specFull = adapter.launch({
       workspace, prompt, mode: "interactive",
@@ -137,10 +175,43 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
   }
 
   // Headless run: supervisor manages the child and its wake timers.
-  await mgr.run(spec);
+  const headRec = await mgr.run(spec);
   console.error("Headless supervision running. Ctrl+C to stop (state is persisted; sessions recover on restart).");
   console.error("Tip: run `limitless daemon start` so supervision survives this terminal closing.");
-  await new Promise(() => { /* run until signal */ });
+
+  // Proper lifecycle management (was: `await new Promise(() => {}`, a never-
+  // settled top-level await that made Node exit with code 13 "Detected
+  // unsettled top-level await" after normal completion). Exit semantics:
+  //   • session reaches a terminal state  → release resources, exit 0;
+  //   • WAITING_FOR_RESET (quota wait)    → stay alive, monitor, respond;
+  //   • Ctrl+C / SIGTERM / SIGBREAK       → stop supervision gracefully,
+  //                                         persist state, exit 0.
+  const sid = headRec.id;
+  let exiting = false;
+  const shutdown = (reason: string, code = 0): void => {
+    if (exiting) return;
+    exiting = true;
+    void (async () => {
+      console.error(reason);
+      const sup = mgr.supervisor(sid);
+      try { if (sup) await sup.stop(); } catch { /* best-effort; state is persisted */ }
+      try { mgr.dispose(); } catch { /* best-effort */ }
+      try { store.close(); } catch { /* best-effort */ }
+      process.exit(code);
+    })();
+  };
+  const watch = setInterval(() => {
+    let rec: SessionRecord | undefined;
+    try { rec = store.getSession(sid); } catch { rec = undefined; }
+    if (!rec) { shutdown(`session ${sid.slice(0, 8)} record disappeared; exiting supervision.`); return; }
+    if (isTerminal(rec.state)) {
+      shutdown(`\nsession ${sid.slice(0, 8)} finished in state ${rec.state}; supervision complete.`);
+    }
+  }, 500);
+  const onSignal = (): void => shutdown("\nheadless supervision stopped (state is persisted; sessions recover on restart).");
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+  process.on("SIGBREAK", onSignal);
 }
 
 export function buildProgram(): Command {
@@ -157,22 +228,35 @@ export function buildProgram(): Command {
   program
     .command("run")
     .description("launch a coding agent under supervision: limitless run --provider codex")
-    .requiredOption("--provider <id>", "codex | claude | gemini")
+    .option("--provider <id>", "codex | claude | gemini (may also be given after `--`, e.g. `limitless run -- codex --yolo`)")
     .option("-w, --workspace <dir>", "working directory (default: cwd)")
     .option("-p, --prompt <text>", "initial task instructions for the agent")
     .option("--headless", "non-interactive execution (default: interactive TUI)")
     .option("--detach", "keep supervising in the background after this terminal closes")
     .option("--budget-ms <n>", "unattended runtime budget in ms", Number)
     .option("--detached-internal", "internal flag used by detach re-exec", false)
-    .argument("[agentargs...]", "extra arguments forwarded to the provider CLI")
+    .argument("[agentargs...]", "provider CLI arguments after `--` (verbatim, e.g. `limitless run --provider codex -- --yolo`)")
     .action(async (agentArgs: string[], cmdOpts: Record<string, unknown>) => {
-      const provider = String(cmdOpts.provider) as ProviderId;
-      if (!PROVIDER_IDS.includes(provider)) {
+      // `--` separator notation (release Part 5.1): `limitless run -- codex --yolo`
+      // names the provider as the first post-`--` token when --provider is absent.
+      let provider = String(cmdOpts.provider ?? "") as ProviderId;
+      let forwarded = agentArgs;
+      if (!provider) {
+        if (agentArgs.length > 0 && (PROVIDER_IDS as readonly string[]).includes(agentArgs[0])) {
+          provider = agentArgs[0] as ProviderId;
+          forwarded = agentArgs.slice(1);
+        } else {
+          console.error("Missing provider. Use `limitless run --provider <codex|claude|gemini>` or the `--` form: `limitless run -- codex --yolo`");
+          process.exitCode = 1;
+          return;
+        }
+      }
+      if (!(PROVIDER_IDS as readonly string[]).includes(provider)) {
         console.error(`Unknown provider "${provider}". Supported: ${PROVIDER_IDS.join(", ")} (example: limitless run --provider codex)`);
         process.exitCode = 1;
         return;
       }
-      await runAction(provider, cmdOpts as RunOpts, agentArgs, program);
+      await runAction(provider, cmdOpts as RunOpts, forwarded, program);
     });
 
   /* ---------------- provider shortcuts (Phase 2.3) ---------------- */
@@ -373,7 +457,7 @@ export function buildProgram(): Command {
       const { config } = loadConfig(program.opts().config);
       const stateFile = opts.stateFile ?? program.opts().stateFile ?? config.stateFile;
       const log = new StructuredLogger({ level: config.logging.level, file: resolveHome(config.logging.fileDir) + "/daemon.log", quiet: true });
-      await runDaemonInternal(config, log, stateFile);
+      await runDaemonInternal(config, log, stateFile, { configPath: program.opts().config });
     });
 
   /* ---------------- first-time setup (Phase 2.2) ---------------- */
@@ -434,6 +518,19 @@ export function buildProgram(): Command {
     });
 
   /* ---------------- dashboard / doctor ---------------- */
+  program.command("ui")
+    .description("open the desktop control center (single-instance; falls back to the browser UI)")
+    .option("--web", "force the browser UI even if the desktop shell is installed")
+    .option("--minimized", "launch the desktop UI minimized (system tray)")
+    .action(async (opts: { web?: boolean; minimized?: boolean }) => {
+      const { config } = loadConfig(program.opts().config);
+      // autoOpen behavior: an explicit `limitless ui` is always an open request.
+      void config.ui.autoOpenWithCliSession;
+      const r = await (async () => (await import("./ui.ts")).runUi({ web: opts.web, minimized: opts.minimized, configPath: program.opts().config }))();
+      console.log(r.message);
+      process.exitCode = r.ok ? 0 : 1;
+    });
+
   program.command("dashboard").description("interactive terminal dashboard").action(async () => {
     const { config } = loadConfig(program.opts().config);
     const stateFile = program.opts().stateFile ?? config.stateFile;
@@ -492,11 +589,20 @@ export function buildProgram(): Command {
     })();
     if (writableProbe) {
       try {
-        const orphans = writableProbe.countStaleOwners();
-        if (orphans.length > 0) {
-          warn(`${orphans.length} stale ownership record(s) (dead/stale supervisor): sessions ${orphans.map(o => o.slice(0, 8)).join(", ")}`);
-          console.log("  repair: ensure no daemon/supervisor is running for these, then run `limitless daemon start` (recovery adopts them; nothing is deleted)");
-        } else ok("ownership: no stale supervisor records");
+        const verdicts = writableProbe.ownershipVerdicts();
+        const dead = verdicts.filter(v => v.verdict === "owner-dead" || v.verdict === "owner-dead-same-pid");
+        const liveButUnresponsive = verdicts.filter(v => v.verdict === "owner-alive-stale");
+        if (dead.length > 0) {
+          warn(`${dead.length} dead-supervisor ownership record(s): sessions ${dead.map(v => v.sessionId.slice(0, 8)).join(", ")}`);
+          const deadPids = [...new Set(dead.map(v => v.pid))].join(", ");
+          console.log(`  owner pid(s): ${deadPids}; repair: ensure no daemon/supervisor is running for these, then run \'limitless daemon start\' (recovery adopts them; nothing is deleted)`);
+        }
+        if (liveButUnresponsive.length > 0) {
+          warn(`${liveButUnresponsive.length} session(s) supervised by a STILL-ALIVE but unresponsive supervisor (stale heartbeat): ${liveButUnresponsive.map(v => v.sessionId.slice(0, 8)).join(", ")}`);
+          for (const v of liveButUnresponsive.slice(0, 5)) console.log(`  owner pid ${v.pid}; last heartbeat ${Math.round((Date.now() - v.heartbeatAtMs) / 1_000)}s ago`);
+          console.log("  repair: a live process must NOT be taken over automatically (duplicate-supervisor protection). Exit the hung supervisor (Ctrl+C) or cancel its session with `limitless cancel <id>`; once the owner process has exited, recovery adopts the session. If that pid is actually an UNRELATED process (the owner exited and its pid was reused), the session stays parked until that pid exits — check the pid before acting.");
+        }
+        if (dead.length === 0 && liveButUnresponsive.length === 0) ok("ownership: no stale supervisor records");
       } catch (e) { warn(`ownership probe failed: ${(e as Error).message}`); }
       // 8. Daemon status
       const d = daemonStatus(config);

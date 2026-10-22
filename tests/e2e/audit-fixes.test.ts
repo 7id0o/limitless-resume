@@ -172,7 +172,8 @@ describe("audit defect 2 — per-session arguments reach the real child argv", (
     sup2.taskPrompt = rec.taskPrompt;
     sup2.adapterArgs = rec.adapterArgs;
     sups.push(sup2);
-    await clock.advance(10_000);
+    // Advance exactly to the persisted eligibility deadline (postResetExtraDelayMs included).
+    await clock.advance(store.getSession(session.id)!.nextWakeAtMs! - clock.nowMs() + 5);
     await waitForState(session.id, "COMPLETED", 25_000);
     const lastOp = store.getSession(session.id)!.resumeOpId;
     expect(lastOp).toBeTruthy();
@@ -347,13 +348,15 @@ describe("audit defect 16 — repeated quota windows resume the SAME conversatio
     const ref0 = store.getSession(session.id)!.sessionRef;
     expect(ref0).toBeTruthy();
 
-    await clock.advance(10_000);
+    // Advances reach the CURRENT persisted eligibility deadline (each window
+    // re-waits with margin+extra; the window-2 advance re-reads the new plan).
+    await clock.advance(store.getSession(session.id)!.nextWakeAtMs! - clock.nowMs() + 5);
     await wakeCheck("window 1");
     await waitFor(() => store.countResumeOps(session.id) >= 1, 20_000);
     await waitForState(session.id, ["WAITING_FOR_RESET", "WAITING_FOR_USER"], 30_000);
     expect(store.getSession(session.id)!.sessionRef ?? "").toBe(ref0 ?? "MISSING-REF-CHANGED"); // one thread only
 
-    await clock.advance(10_000);
+    await clock.advance(store.getSession(session.id)!.nextWakeAtMs! - clock.nowMs() + 5);
     await wakeCheck("window 2");
     await waitFor(() => store.countResumeOps(session.id) >= 2, 20_000);
     const rec = store.getSession(session.id)!;
@@ -374,7 +377,8 @@ describe("audit defect 11 — unconfirmed delivery is reconciled, never resent b
     // time moves (the reset epoch is real wall-clock): otherwise the wake
     // would look 'past' and the conservative policy would re-plan (harness race).
     await waitForState(session.id, "WAITING_FOR_RESET");
-    await clock.advance(10_000);
+    // Advance exactly to the persisted eligibility deadline.
+    await clock.advance(store.getSession(session.id)!.nextWakeAtMs! - clock.nowMs() + 5);
     // Delivery goes out — the op is sent-unconfirmed…
     await waitFor(() => store.countResumeOps(session.id) >= 1, 25_000);
     // …and the silent resumed child confirms nothing: parked for the user.

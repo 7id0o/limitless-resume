@@ -58,11 +58,12 @@ afterEach(async () => {
   await rmRfRetry(fx.root);
 });
 
-function makeFixture(provider: ProviderId, scenario: string, opts: { autoResume?: boolean; marginMs?: number } = {}): void {
+function makeFixture(provider: ProviderId, scenario: string, opts: { autoResume?: boolean; marginMs?: number; postResetMs?: number } = {}): void {
   const mockBin = writeMockLauncher(fx.ws, provider, scenario);
   const cfg = testConfig(fx.root, provider, mockBin);
   cfg.autoResume = opts.autoResume ?? false;
   if (opts.marginMs !== undefined) cfg.resumeSafetyMarginMs = opts.marginMs;
+  if (opts.postResetMs !== undefined) cfg.postResetExtraDelayMs = opts.postResetMs; // autos wake at reset+margin; the 60s production default would outlast the test budget
   fx.cfg = cfg;
   writeFileSync(fx.cfgPath, JSON.stringify(cfg, null, 2));
   fx.store = new Store(fx.statePath);
@@ -211,7 +212,7 @@ describe("resume --once performs a REAL daemon handoff (defect 13, e2e)", () => 
 
 describe("detached supervision preserves the user's auto-resume preference (defect 5, e2e)", () => {
   it("autoResume FALSE survives the detached re-exec: wake NEVER auto-continues", async () => {
-    makeFixture("codex", "quota-with-reset", { autoResume: false, marginMs: 1_000 });
+    makeFixture("codex", "quota-with-reset", { autoResume: false, marginMs: 1_000, postResetMs: 0 });
     const { pid, id } = await spawnDetachedRun();
     fx.supPid = pid;
     await waitFor(() => fx.store.getSession(id)?.state === "WAITING_FOR_USER", 45_000); // wake fired → parked
@@ -219,7 +220,7 @@ describe("detached supervision preserves the user's auto-resume preference (defe
   });
 
   it("autoResume TRUE survives the detached re-exec: the task actually completes", async () => {
-    makeFixture("codex", "quota-with-reset", { autoResume: true, marginMs: 1_000 });
+    makeFixture("codex", "quota-with-reset", { autoResume: true, marginMs: 1_000, postResetMs: 0 });
     const { pid, id } = await spawnDetachedRun();
     fx.supPid = pid;
     await waitFor(() => fx.store.getSession(id)?.state === "COMPLETED", 45_000);

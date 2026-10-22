@@ -92,12 +92,24 @@ export async function stopDaemon(config: AppConfig): Promise<{ stopped: boolean;
  * Daemon body (runs inside the detached child): restore orphaned sessions and
  * keep periodic orphan re-scans so nothing waits without an owner.
  */
-export async function runDaemonInternal(config: AppConfig, log: StructuredLogger, stateFile: string): Promise<void> {
+export async function runDaemonInternal(config: AppConfig, log: StructuredLogger, stateFile: string, opts: { configPath?: string } = {}): Promise<void> {
   console.error(`[daemon] pid ${process.pid} starting; state db: ${stateFile}`);
   const store = loadOrCreateStore(stateFile);
   const manager = new SessionManager(config, store, new RealClock(), log);
   const recovered = await (manager as unknown as { recoverAndSupervise(): Promise<string[]> }).recoverAndSupervise();
   console.error(`[daemon] restored ${recovered.length} orphaned session(s)${recovered.length ? `: ${recovered.map(r => r.slice(0, 8)).join(", ")}` : ""}`);
+  // Control plane: hosted HERE so the UI is a viewer over the ONE authoritative
+  // supervisor (never its own backend). Failure never kills supervision.
+  try {
+    const { startDaemonControlPlane } = await import("../ui/daemonControl.ts");
+    const cp = await startDaemonControlPlane(config, store, manager, log, opts.configPath);
+    if (cp) {
+      process.on("exit", () => { void cp.close().catch(() => { /* best effort */ }); });
+      console.error(`[daemon] control plane up (loopback port ${cp.port}); UI can attach with limitless ui`);
+    }
+  } catch (e) {
+    console.error(`[daemon] control plane unavailable (supervision continues): ${e instanceof Error ? e.message : String(e)}`);
+  }
   // NOTE: intentionally NOT unref'd — this timer keeps the daemon process
   // alive between scans (unref'd, the empty event loop would self-exit).
   const iv = setInterval(() => {

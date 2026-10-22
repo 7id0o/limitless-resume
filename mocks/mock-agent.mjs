@@ -11,7 +11,11 @@
  * Behavior is driven by an env var LIMITLESS_MOCK_SCENARIO:
  *   completion | quota-with-reset | quota-persistent | quota-no-reset
  *   auth-fail | approval-pending | crash-after-limit | lossy-continue
- *   sleep-long | version-drift
+ *   sleep-long | version-drift | quota-twice
+ *
+ * quota-twice lifecycle (release-blocker §4): fresh call → quota window 1 →
+ * resume → quota window 2 → resume → completion. The session file counts
+ * accepted turns ("turns"), incremented by saveSession() on every call.
  * Session identity is durably kept in <workspace>/.limitless-mock-sessions/<provider>.json
  */
 
@@ -200,6 +204,26 @@ switch (scenario) {
         provider === "claude" ? [claudeInit(s.ref), claudeResult(true, "working...")] :
         [geminiHeader(), "working..."]);
     await sleep(Number(process.env.LIMITLESS_MOCK_SLEEP_MS ?? 120_000));
+    process.exitCode = 0; break;
+  }
+  case "quota-twice": {
+    ensureDir();
+    const s = saveSession();
+    REF = s.ref;
+    // Persist the EXACT argv of every invocation so the lifecycle e2e can
+    // prove the second resume targeted the SAME recorded conversation id.
+    writeFileSync(join(workspace, ".limitless-received-args.json"), JSON.stringify({ argv, provider, resumes: resuming }, null, 2));
+    // turns: 1 = initial task (quota) · 2 = first resume (quota again)
+    //        3+ = second resume → normal completion.
+    if (!resuming || (s.turns ?? 0) < 3) {
+      out(provider === "codex" ? [codexStarted(s.ref), codexQuota()] :
+          provider === "claude" ? [claudeInit(s.ref), claudeResult(false, claudeQuotaText())] :
+          ["429 RESOURCE_EXHAUSTED: quota exceeded."]);
+      process.exitCode = 1; break;
+    }
+    out(provider === "codex" ? [codexStarted(s.ref), codexActivity("second continuation worked"), codexCompleted()] :
+        provider === "claude" ? [claudeInit(s.ref), claudeResult(true, "second resume completed all tasks")] :
+        [geminiHeader(), "Second resume — Task completed successfully."]);
     process.exitCode = 0; break;
   }
   case "version-drift": {

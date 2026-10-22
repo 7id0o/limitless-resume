@@ -1,0 +1,254 @@
+/**
+ * Control-plane hardening (release spec Part 4.2) — REAL HTTP, not mocks:
+ *   Bearer auth · one-time handoff nonce → cookie · loopback/host enforcement
+ *   · cross-origin rejection · settings PATCH validation · SSE change push
+ *   · no URL-borne long-lived token.
+ */
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { Store } from "../../src/persist/store.ts";
+import { startControlPlane, applySettings, type ControlPlaneDeps } from "../../src/ui/controlPlane.ts";
+import { loadConfig, saveConfig, type AppConfig } from "../../src/config/config.ts";
+
+let root: string;
+let store: Store;
+let deps: ControlPlaneDeps;
+let handle: Awaited<ReturnType<typeof startControlPlane>>;
+let token = "";
+let port = 0;
+const cfgPath = () => join(root, "config.json");
+
+beforeAll(async () => {
+  root = mkdtempSync(join(tmpdir(), "limitless-ctl-http-"));
+  store = new Store(join(root, "state.db"));
+  let cfg = loadConfig(cfgPath()).config as AppConfig;
+  saveConfig(cfg, cfgPath());
+  deps = {
+    store,
+    controlDir: root,
+    getConfig: () => cfg,
+    configPath: cfgPath,
+    saveConfigInto: (next: AppConfig) => { cfg = next; saveConfig(next, cfgPath()); },
+    launchSession: async spec => ({ sessionId: randomUUID(), detail: `launched: ${spec.provider}/${spec.workspace}` }),
+    controlSession: async (id, action) => ({ ok: true, detail: `${action} ok for ${id}` }),
+    providerDiagnostics: async () => [{ provider: "codex", probe: "test" }],
+    daemonPid: () => 4242,
+  };
+  handle = await startControlPlane(deps, { port: 0, log: () => {} });
+  port = handle.port;
+  token = (await import("node:fs")).readFileSync(join(root, "control-token.txt"), "utf8").trim();
+});
+
+afterAll(async () => {
+  await handle.close();
+  store.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+// NOTE: must be a function — `token` is generated in beforeAll, so a module-level
+// object literal would capture the empty load-time value.
+const B = () => ({ authorization: `Bearer ${token}` });
+
+function base(path: string): string {
+  return `http://127.0.0.1:${port}${path}`;
+}
+
+function sess(): string {
+  return store.createSession({ provider: "codex", displayName: "Codex", workspace: root }).id;
+}
+
+describe("transport hardening", () => {
+  it("rejects requests without a token", async () => {
+    const r = await fetch(base("/api/sessions"));
+    expect(r.status).toBe(401);
+  });
+
+  it("rejects a wrong Bearer token", async () => {
+    const r = await fetch(base("/api/sessions"), { headers: { authorization: "Bearer deadbeef".repeat(4) } });
+    expect(r.status).toBe(401);
+  });
+
+  it("rejects non-loopback Host headers (DNS rebinding)", async () => {
+    const r = await fetch(base("/api/sessions"), { headers: { ...B(), host: "evil.example.com" } });
+    // undici normalizes Host, so assert through a raw TCP request instead:
+    const net = await import("node:net");
+    const raw = await new Promise<string>(resolve => {
+      const s = net.connect(port, "127.0.0.1", () => {
+        s.write(`GET /api/sessions HTTP/1.1\r\nHost: evil.example.com\r\nAuthorization: Bearer ${token}\r\nConnection: close\r\n\r\n`);
+      });
+      let buf = "";
+      s.on("data", d => { buf += String(d); });
+      s.on("close", () => resolve(buf));
+    });
+    expect(raw).toContain("403");
+    void r;
+  });
+
+  it("rejects a cross-origin Referer-like Origin", async () => {
+    const r = await fetch(base("/api/sessions"), { headers: { ...B(), origin: `http://127.0.0.1:${port + 1}` } });
+    expect(r.status).toBe(403);
+  });
+
+  it("accepts loopback origin on the same port", async () => {
+    const r = await fetch(base("/api/sessions"), { headers: { ...B(), origin: `http://127.0.0.1:${port}` } });
+    expect(r.status).toBe(200);
+  });
+});
+
+describe("handoff nonce exchange", () => {
+  it("issues a single-use nonce; second use is refused; URL never carries the token", async () => {
+    const h = await fetch(base("/api/handoff"), { method: "POST", headers: B() });
+    expect(h.status).toBe(200);
+    const { nonce } = (await h.json()) as { nonce: string };
+    expect(nonce).toBeTruthy();
+    expect(nonce).not.toBe(token);
+    const first = await fetch(base(`/auth?t=${nonce}`), { redirect: "manual" });
+    expect(first.status).toBe(307);
+    const cookie = first.headers.get("set-cookie") ?? "";
+    expect(cookie).toContain("HttpOnly");
+    expect(cookie).toContain(token);
+    const second = await fetch(base(`/auth?t=${nonce}`), { redirect: "manual" });
+    expect(second.status).toBe(403); // single use
+    // the cookie authorizes subsequent API calls just like the Bearer header
+    const r = await fetch(base("/api/sessions"), { headers: { cookie: cookie.split(";")[0]! } });
+    expect(r.status).toBe(200);
+  });
+
+  it("an expired/unknown nonce is refused", async () => {
+    const r = await fetch(base("/auth?t=ffffffffffffffffffffffffffffffff"), { redirect: "manual" });
+    expect(r.status).toBe(403);
+  });
+});
+
+describe("api surface", () => {
+  it("health returns daemon pid + counts", async () => {
+    sess(); sess();
+    const r = await fetch(base("/api/health"), { headers: B() });
+    const j = (await r.json()) as { daemonPid: number; counts: Record<string, number> };
+    expect(j.daemonPid).toBe(4242);
+    expect(j.counts.active).toBeGreaterThanOrEqual(2);
+  });
+
+  it("sessions list and detail round-trip", async () => {
+    const id = sess();
+    store.updateSession(id, { state: "WAITING_FOR_RESET", resetAtMs: Date.now() + 60_000, nextWakeAtMs: Date.now() + 75_000 });
+    const list = await (await fetch(base("/api/sessions"), { headers: B() })).json() as { sessions: Array<{ id: string }> };
+    expect(list.sessions.some(s => s.id === id)).toBe(true);
+    const one = await (await fetch(base(`/api/session/${id}`), { headers: B() })).json() as { session: { state: string } };
+    expect(one.session.state).toBe("WAITING_FOR_RESET");
+  });
+
+  it("session pause/resume/cancel POSTs reach the owner", async () => {
+    const id = sess();
+    const r = await fetch(base(`/api/session/${id}/pause`), { method: "POST", headers: B() });
+    const j = (await r.json()) as { ok: boolean };
+    expect(r.status).toBe(200);
+    expect(j.ok).toBe(true);
+  });
+
+  it("launch validation: missing provider/workspace are 400", async () => {
+    const r1 = await fetch(base("/api/sessions"), { method: "POST", headers: { ...B(), "content-type": "application/json" }, body: JSON.stringify({}) });
+    expect(r1.status).toBe(400);
+    const r2 = await fetch(base("/api/sessions"), { method: "POST", headers: { ...B(), "content-type": "application/json" }, body: JSON.stringify({ provider: "codex" }) });
+    expect(r2.status).toBe(400);
+  });
+
+  it("launch forwards provider + workspace + adapterArgs verbatim", async () => {
+    let received: unknown;
+    const saved = deps.launchSession;
+    (deps as { launchSession: ControlPlaneDeps["launchSession"] }).launchSession = async spec => { received = spec; return { sessionId: "x" }; };
+    const r = await fetch(base("/api/sessions"), {
+      method: "POST", headers: { ...B(), "content-type": "application/json" },
+      body: JSON.stringify({ provider: "codex", workspace: "C:/some dir with spaces", adapterArgs: ["--yolo", "--model", "gpt-5.2"] }),
+    });
+    expect(r.status).toBe(200);
+    expect(received).toMatchObject({ provider: "codex", workspace: "C:/some dir with spaces", adapterArgs: ["--yolo", "--model", "gpt-5.2"] });
+    (deps as { launchSession: ControlPlaneDeps["launchSession"] }).launchSession = saved;
+  });
+
+  it("settings PATCH merges validated values and persists", async () => {
+    const r = await fetch(base("/api/settings"), {
+      method: "PATCH", headers: { ...B(), "content-type": "application/json" },
+      body: JSON.stringify({ autoResume: true, postResetExtraDelayMs: 90_000, retry: { maxRetriesPerInterruption: 5 } }),
+    });
+    expect(r.status).toBe(200);
+    const j = (await r.json()) as { ok: boolean; note: string };
+    expect(j.ok).toBe(true);
+    const onDisk = JSON.parse((await import("node:fs")).readFileSync(cfgPath(), "utf8")) as AppConfig;
+    expect(onDisk.autoResume).toBe(true);
+    expect(onDisk.postResetExtraDelayMs).toBe(90_000);
+    expect(onDisk.retry.maxRetriesPerInterruption).toBe(5);
+    // unrelated nested defaults stay intact
+    expect(onDisk.retry.maxUsageWindows).toBeGreaterThanOrEqual(1);
+    const cfgGet = await (await fetch(base("/api/settings"), { headers: B() })).json() as { config: AppConfig };
+    expect(cfgGet.config.postResetExtraDelayMs).toBe(90_000);
+  });
+
+  it("settings PATCH rejects bad values by revalidating through the schema", async () => {
+    const r = await fetch(base("/api/settings"), {
+      method: "PATCH", headers: { ...B(), "content-type": "application/json" },
+      body: JSON.stringify({ resumeSafetyMarginMs: -5 }),
+    });
+    expect(r.status).toBe(400);
+  });
+
+  it("provider diagnostics are discoverable", async () => {
+    const j = (await (await fetch(base("/api/providers"), { headers: B() })).json()) as { providers: Array<Record<string, unknown>> };
+    expect(Array.isArray(j.providers)).toBe(true);
+  });
+});
+
+describe("log tailing", () => {
+  it("tails a session log with secret redaction and offsets", async () => {
+    const id = sess();
+    const logPath = join(root, "mock-session.log");
+    (await import("node:fs")).writeFileSync(logPath, "line one\nBearer sk-a-very-long-secret-token-value-12345\nline three\n", { flag: "w" });      store.updateSession(id, { logPath });
+    const j = (await (await fetch(base(`/api/logs/${id}`), { headers: B() })).json()) as { lines: string[]; nextOffset: number; total: number };
+    expect(j.total).toBe(3);
+    expect(j.lines[0]).toBe("line one");
+    expect(j.lines[1]).toContain("***redacted***");
+    expect(j.lines[1]).not.toContain("sk-a-very-long");
+    const j2 = (await (await fetch(base(`/api/logs/${id}?after=${j.nextOffset}`), { headers: B() })).json()) as { lines: string[] };
+    expect(j2.lines).toEqual([]);
+  });
+});
+
+describe("sse", () => {
+  it("pushes a coalesced sessions-changed event when the store is written", async () => {
+    const ctrl = new AbortController();
+    const resp = await fetch(base("/api/stream"), { headers: { cookie: `${"limitless_ctl"}=${token}` }, signal: ctrl.signal });
+    expect(resp.status).toBe(200);
+    expect(resp.headers.get("content-type")).toContain("text/event-stream");
+    const reader = resp.body!.getReader();
+    sess();
+    let buf = "";
+    const deadline = Date.now() + 5000;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += new TextDecoder().decode(value);
+      if (buf.includes("event: sessions-changed") || Date.now() > deadline) break;
+    }
+    ctrl.abort();
+    expect(buf).toContain("event: sessions-changed");
+  }, 15_000);
+});
+
+describe("applySettings policy", () => {
+  it("providers entries are per-key merges, never wholesale", () => {
+    const cfg = loadConfig(cfgPath()).config; // fresh from disk: providers empty
+    const out = applySettings(cfg, { providers: { codex: { adapterArgs: ["--model", "gpt-5.2"] } } });
+    expect(out.providers.codex!.adapterArgs).toEqual(["--model", "gpt-5.2"]);
+    expect(out.providers.codex!.enabled).toBe(true); // schema defaults applied to the MERGED output
+    expect(cfg.providers.codex).toBeUndefined(); // the INPUT config object was never mutated
+  });
+
+  it("unknown top-level keys are ignored (schema validates the rest)", () => {
+    const out = applySettings(loadConfig(cfgPath()).config, { hackingMode: true, autoResume: true });
+    expect((out as unknown as Record<string, unknown>).hackingMode).toBeUndefined();
+    expect(out.autoResume).toBe(true);
+  });
+});

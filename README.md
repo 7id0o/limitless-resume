@@ -108,7 +108,19 @@ limitless status [id]              # full status (reset time, next wake, retries
 limitless dashboard                # interactive terminal dashboard (viewer — quitting it never stops supervision)
 ```
 
-### Control plane
+### Desktop UI (dashboard web app)
+
+```bash
+limitless ui    # opens the control center: native shell (see below), else the default browser
+limitless ui --web   # force the browser UI
+limitless ui --minimized   # launch the desktop shell minimized to the system tray
+```
+
+The UI is a small Preact bundle (~32 KB, `ui/`) served ONLY on 127.0.0.1 by the control plane inside the owning daemon process. Features: live session table with pause/cancel controls, a session detail view (events, audit trail, log tail with offset paging and secret redaction), the launcher (provider × workspace × prompt), live-editable settings (validated by the same zod schema, requires-restart fields surfaced), and provider diagnostics. Live updates arrive over an SSE change feed (`/api/stream`) — the UI never polls.
+
+Authentication: `limitless ui` performs the one-time handoff (60-second nonce) against the loopback control plane; the webview exchange is `/auth?t=<nonce> → HttpOnly cookie`. The long-lived token is never placed on a command line, link or URL, and cross-origin/DNS-rebinding requests are refused.
+
+The native shell lives in `desktop/tauri` (Tauri 2): single instance, tray icon with Show/Quit, close-to-tray, and passing `--ctl-port/--handoff-nonce/--minimized`. Build it with `cargo build --release` in `desktop/tauri/src-tauri` — `limitless ui` discovers the binary automatically and otherwise falls back to the browser (`ui.controlPlane.webFallback`). Closing the shell NEVER stops supervision; supervision lives in the daemon.
 
 ```bash
 limitless pause <id>               # pause supervision (wake timer cancelled)

@@ -121,7 +121,7 @@ export class SessionSupervisor {
       this.apply({
         state: "WAITING_FOR_RESET",
         reason: "restored persisted session; wake time reloaded",
-        nextWakeAtMs: res.nextWakeAtMs ?? (res.resetAtMs ? res.resetAtMs + this.ctx.config.resumeSafetyMarginMs : clock.nowMs() + this.ctx.config.retry.noResetTimeDelayMs),
+        nextWakeAtMs: res.nextWakeAtMs ?? (res.resetAtMs ? res.resetAtMs + this.ctx.config.resumeSafetyMarginMs + this.ctx.config.postResetExtraDelayMs : clock.nowMs() + this.ctx.config.retry.noResetTimeDelayMs),
         wakeReason: "recovered after restart",
       });
       return;
@@ -134,6 +134,16 @@ export class SessionSupervisor {
     }
     // Fresh launch.
     await this.launch("fresh", undefined);
+  }
+
+  /**
+   * Re-arm exactly one heartbeat timer (reason-keyed; the scheduler cancels a
+   * pending "heartbeat" before scheduling, so duplicates are impossible).
+   * Terminal sessions are never re-armed: monitoring retired with the session.
+   */
+  private rearmHeartbeat(delayMs = 5_000): void {
+    if (isTerminal(this.res.state)) return;
+    this.ctx.scheduler.schedule(this.session.id, this.ctx.clock.nowMs() + delayMs, "heartbeat", () => { void this.heartbeatTick(); });
   }
 
   /**
@@ -175,6 +185,10 @@ export class SessionSupervisor {
 
   /** Heartbeat tick serialization (§2): never two overlapping ticks for this session. */
   private tickInFlight = false;
+  /** Wake serialization: a quota-reset timer and the heartbeat watchdog may both
+   * fire near-simultaneously — exactly ONE wakeCheck execution may run at a
+   * time, or two racing resume deliveries could be committed (§4). */
+  private wakeInFlight = false;
   private persistenceFailures = 0;
   private degradedNotified = false;
 
@@ -228,9 +242,16 @@ export class SessionSupervisor {
       const res = this.res;
       if (res.state === "WAITING_FOR_RESET" && res.nextWakeAtMs && clock.nowMs() >= res.nextWakeAtMs) {
         await this.wakeCheck("quota-reset-watchdog");
-        return; // wakeCheck reschedules the heartbeat itself on every path
+        // Release-blocker: wakeCheck does NOT reliably re-arm the heartbeat on
+        // every path (all of its exits return without scheduling). Without
+        // this explicit re-arm, any overdue-quota wake leaves the supervised
+        // session permanently unmonitored: no ownership heartbeat (CLI control
+        // hang), no retries, no recovery. Re-arm ALL nonterminal wake outcomes
+        // here; terminal outcomes never re-arm.
+        this.rearmHeartbeat();
+        return;
       }
-      scheduler.schedule(this.session.id, clock.nowMs() + 5_000, "heartbeat", () => { void this.heartbeatTick(); });
+      this.rearmHeartbeat();
     } catch (e) {
       // Absolute backstop: a bug or OS error in any step (control plane, wake
       // check, state write) must not terminate the supervisor process (§2).
@@ -526,9 +547,34 @@ export class SessionSupervisor {
 
   private handleLinePty(line: string): void {
     if (line.trim().length === 0) return;
+    // Interactive TUIs still emit structured identity events in their stream
+    // (real Codex 0.16x prints `{"type":"thread.started","thread_id":…}` even
+    // in TUI mode). Extracting the provider conversation id here gives the
+    // exact-session identification the recovery planner needs (release-blocker
+    // §3: no invented ids, no "latest session" guessing), while a bare reassembled quota line alone could never. The
+    // identity is PERSISTED via noteSessionRef before any wait state.
+    if (line.includes("{\"") || line.includes("{ \"")) {
+      for (const seg of splitStructuredSegments(line)) {
+        const ext = this.ctx.adapter.parseStreamLine(seg);
+        for (const ref of ext.sessionRefs) this.noteSessionRef(ref);
+      }
+    }
     const acc = this.ensureAccumulator();
     const ev = acc.push(line);
     if (ev) this.applyEvent(ev);
+  }
+
+  /**
+   * Persist a freshly observed provider conversation id. NEVER invented and
+   * never chosen from a session list — it is only ever what the provider
+   * itself announced in its own output (structured thread/session events).
+   */
+  private noteSessionRef(ref: string | undefined): void {
+    if (!ref) return;
+    if (ref === this.res.sessionRef) return;
+    this.ctx.store.updateSession(this.session.id, { sessionRef: ref });
+    this.log.info("provider conversation id captured from structured output", {
+      sessionId: this.session.id, sessionRef: ref });
   }
 
   private ensureAccumulator(): InteractiveEventAccumulator {
@@ -657,7 +703,9 @@ export class SessionSupervisor {
           // Authoritative upgrade of the same interruption's reset plan.
           this.log.info("updating existing quota plan with a later, more precise reset time", {
             sessionId: res.id, from: res.resetAtMs, to: ev.resetAtMs });
-          const withMargin = ev.resetAtMs + this.ctx.config.resumeSafetyMarginMs;
+          // SAME interruption (release requirement): the extra post-reset delay
+          // applies EXACTLY ONCE per interruption — never doubled by updates.
+          const withMargin = ev.resetAtMs + this.ctx.config.resumeSafetyMarginMs + this.ctx.config.postResetExtraDelayMs;
           this.apply({ resetAtMs: ev.resetAtMs, resetBasis: ev.resetBasis, nextWakeAtMs: withMargin, wakeReason: "reset time updated from provider output" });
           this.ctx.store.appendEvent({ sessionId: res.id, kind: "INFO", confidence: 1, source: "inference", summary: `quota reset plan updated to ${new Date(withMargin).toISOString()}` });
           this.ctx.scheduler.schedule(res.id, withMargin, "quota-reset", () => { void this.wakeCheck("quota-reset"); });
@@ -669,8 +717,11 @@ export class SessionSupervisor {
       }
       const auto = isAutoResumeGrade(ev);
       if (this.res.state === "RESUMING") {
-        // Quota again right after a resume — count the extra window and re-plan.
-        this.ctx.store.updateSession(res.id, { usageWindow: res.usageWindow + 1 });
+        // Quota again right after a resume — notify. NOTE: the usage window is
+        // NOT bumped here; prepareWait (the single source of truth) bumps it
+        // for the resulting wait. Double-bumping one interruption made every
+        // refresh-after-resume consume TWO retry-budget windows (verified in
+        // the lifecycle e2e: one interruption → window jumped 1→3).
         this.ctx.notifier.notify("repeated-quota", ev.summary);
       }
       if (!auto) {
@@ -691,7 +742,7 @@ export class SessionSupervisor {
           return;
         }
       }
-      this.prepareWait(ev.resetAtMs, ev.summary, ev.kind, ev.raw);
+      this.prepareWait(ev.resetAtMs, ev.summary, ev.kind, ev.raw, ev.resetBasis);
       return;
     }
     if (ev.kind === "UNKNOWN_ERROR") {
@@ -701,7 +752,7 @@ export class SessionSupervisor {
 
   /* ================= waits ================= */
 
-  private prepareWait(resetAtMs: number | undefined, why: string, kind: EventKind, raw?: string): void {
+  private prepareWait(resetAtMs: number | undefined, why: string, kind: EventKind, raw?: string, resetBasisHint?: SessionRecord["resetBasis"]): void {
     const res = this.res;
     const now = this.ctx.clock.nowMs();
     const cfg = this.ctx.config;
@@ -710,7 +761,11 @@ export class SessionSupervisor {
 
     if (resetAtMs && resetAtMs > now) {
       at = resetAtMs;
-      basis = "absolute-unix-seconds";
+      // The provider-declared basis is authoritative when the event carries it
+      // (provider wall-clock reset times must NOT be mislabeled as unix
+      // epochs — release-blocker §3: the recorded basis is user-facing
+      // diagnostics and recovery evidence).
+      basis = resetBasisHint ?? "absolute-unix-seconds";
     } else if (raw && kind === "QUOTA_EXHAUSTED" && (this.ctx.adapter.capabilities.structuredEvents === false || resetAtMs === undefined)) {
       // Text fallback: provider wall-clock reset time ("resets at 4:30 PM").
       const parsed = parseResetTime(raw, now, { wallClockAssumesLocal: true });
@@ -731,7 +786,12 @@ export class SessionSupervisor {
     this.apply({ state: "RATE_LIMITED", reason: why });
     this.fpAtQuota = fingerprint(res.workspace); // capture while agent is idle
     this.ctx.store.setSessionFingerprint(res.id, JSON.stringify(this.fpAtQuota));
-    const withMargin = basis === "conservative-policy" ? at : at + cfg.resumeSafetyMarginMs;
+    // The effective eligibility deadline for PROVIDER reset times:
+    // providerReset + safety margin + extra post-reset delay (60s default).
+    // Conservative-policy waits (`at` right-shifted from now) respect their own
+    // self-imposed safety margin; the extra provider-reset delay doesn't apply — 
+    // they already can't fire early by defination.
+    const withMargin = basis === "conservative-policy" ? at : at + cfg.resumeSafetyMarginMs + cfg.postResetExtraDelayMs;
     this.apply({
       state: "WAITING_FOR_RESET", reason: why,
       resetAtMs: resetAtMs ?? undefined, resetBasis: basis,
@@ -745,11 +805,26 @@ export class SessionSupervisor {
   }
 
   private async wakeCheck(reason: string): Promise<void> {
+    // Concurrency guard: timers of DIFFERENT reasons ("quota-reset" and the
+    // "heartbeat" watchdog) can both become overdue. The scheduler keys timers
+    // per reason, so nothing cancels one for the other — this in-flight guard
+    // is the last line against overlapping wake execution. A second wake that
+    // arrives while one runs is simply skipped; the still-active re-armed
+    // heartbeat watchdog re-checks the session within 5s.
+    if (this.wakeInFlight) return;
+    this.wakeInFlight = true;
+    try {
+      await this.runWakeCheck(reason);
+    } finally {
+      this.wakeInFlight = false;
+    }
+  }
+
+  private async runWakeCheck(reason: string): Promise<void> {
     const { store, clock, scheduler, config, notifier, coordinator } = this.ctx;
     const res = this.res;
     if (isTerminal(res.state) || res.state !== "WAITING_FOR_RESET") return;
-    void reason;
-
+    void reason; // scheduling reason is opaque to the check itself
     this.apply({ state: "CHECKING_AVAILABILITY", reason: "wake fired" });
 
     // 1. budget guard (spec §13)
@@ -817,12 +892,17 @@ export class SessionSupervisor {
     // continuation normally.
     const originalChildPid = this.activeChildPid ?? res.detachPid;
     if (originalChildPid && isPidAlive(originalChildPid)) {
-      const reason = `original agent process (pid ${originalChildPid}) is STILL alive — refusing to start a second agent on the same conversation; close the interactive agent or run: limitless resume ${res.id.slice(0, 8)}`;
+      const whereToGo = res.sessionRef && adapter.id === "codex"
+        ? ` The provider conversation id (${res.sessionRef}) is persisted; when the current process exits, the recorded wake plan resumes THAT exact conversation non-interactively, or continue it manually with: codex resume ${res.sessionRef}`
+        : "";
+      const reason = `original agent process (pid ${originalChildPid}) is STILL alive — refusing to start a second agent on the same conversation; close the interactive agent or run: limitless resume ${res.id.slice(0, 8)}.${whereToGo}`;
       this.apply({ state: "WAITING_FOR_USER", reason, lastError: undefined });
       this.ctx.store.audit("resume-refused-live-child", `session=${res.id} pid=${originalChildPid}; no duplicate agent launched`);
       this.ctx.notifier.notify("resume-refused", reason);
       return;
     }
+
+
 
     // Gemini requires an EXACT session index match — never "latest" (§1.6).
     if (adapter.id === "gemini") {
@@ -854,6 +934,21 @@ export class SessionSupervisor {
   private async launchResume(resumeSpec: { argv: string[]; cwd: string; usePty: boolean; streamFormat: "jsonl" | "text" }): Promise<void> {
     const { store, coordinator } = this.ctx;
     const res = this.res;
+    // Effective eligibility deadline (release requirement §2.2): the automatic
+    // CONTINUATION ITSELF may not fire before nextWakeAtMs — the deadline math
+    // (provider reset + safety margin + postResetExtraDelayMs) is enforced
+    // here, on the LAST path into a spawn, for every delivery mode. All
+    // pre-delivery safety gates above (budget, retries, workspace continuity,
+    // mode gates, live-child park, identity verification) still ran: an early
+    // stale timer can park or fail-safe, it just cannot deliver. The one-shot
+    // manualWake intent is its own authorization and bypasses the deadline; a
+    // replacement timer keeps the exact plan intact.
+    if (!res.manualWake && res.nextWakeAtMs && this.ctx.clock.nowMs() < res.nextWakeAtMs) {
+      this.log.debug("delivery gated: before effective eligibility deadline", { sessionId: res.id, nowMs: this.ctx.clock.nowMs(), deadline: res.nextWakeAtMs });
+      this.apply({ state: "WAITING_FOR_RESET", reason: "waiting until the effective eligibility deadline" });
+      this.ctx.scheduler.schedule(res.id, res.nextWakeAtMs, "quota-reset", () => { void this.wakeCheck("quota-reset"); });
+      return;
+    }
     const op = coordinator.commit(res, resumeSpec.argv, "exec-resume");
     store.updateSession(res.id, { state: "RESUMING", retryCount: res.retryCount + 1, lastError: undefined });
     // The fingerprint belongs to this quota window only; clear it on delivery
@@ -877,6 +972,11 @@ export class SessionSupervisor {
     const res = this.res;
     this.ctx.store.audit("agent-exit", `session=${res.id} code=${info.code} signal=${info.signal}`);
     this.activeChildPid = undefined;
+    // The child's exit was OBSERVED: clear the stored pid so the two-agents
+    // guard can never false-positive on the same pid REUSED by an unrelated
+    // process later (release-blocker §3: quota-blocked interactive sessions
+    // whose TUI was closed must stay deliverable via the exact sessionRef).
+    if (res.detachPid) this.ctx.store.updateSession(res.id, { detachPid: undefined });
     if (isTerminal(res.state) || res.state === "WAITING_FOR_RESET" || res.state === "PAUSED" || res.state === "WAITING_FOR_USER") return;
 
     if (info.code === 0) {
