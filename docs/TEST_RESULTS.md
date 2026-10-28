@@ -5,7 +5,7 @@ Run date: 2026-10-20 (final stabilization: SQLite concurrency + heartbeat crash-
 Update 2026-10-22 (UI + desktop shell round: control-plane hardening for the browser UI, Tauri 2 shell, real-process wake/timing fixes).
 Update 2026-10-23 (exact-session repair round: Codex TUI identity precreation via `codex app-server`, dated reset times, Windows ConPTY kill crash).
 Update 2026-10-27 (interactive CLI identity precreation, full-suite build/lock race fixes, first real exact-thread continuation delivery under the daemon).
-Update 2026-10-28 (release hardening: zod 4.6.7 migration, UI assets verified in the npm tarball, direct exact-thread resume completed).
+Update 2026-10-28 (release hardening: zod 4.6.7 migration, UI assets verified in the npm tarball, direct exact-thread resume completed, npm beta publish completed, 0.1.1 docs/metadata patch prepared).
 
 ## Summary (current — 2026-10-28)
 
@@ -38,7 +38,21 @@ Typecheck (`tsc --noEmit`), build (`tsc -p`), and `ui:build` clean. The 6 skips 
 - Upgraded `zod` from `^3.25.76` to `^4.6.7`; `npm run typecheck` clean, full suite green, and `npm audit --omit=dev` reports `0` production vulnerabilities. Full `npm audit` still reports 3 dev-only advisories (`vitest`/`@vitest/mocker`/`tinypool`) whose fix requires the breaking vitest 5 migration.
 - `npm pack --dry-run` after the `files` edit: 93 entries, `191,955` bytes packed / `760,072` bytes unpacked, including `ui/index.html`, `ui/app.js`, and `ui/app.css`.
 - `package.json` `repository.url` corrected to `git+https://github.com/7id0o/limitless-resume.git`; README clone command now uses the real URL.
-- Publish is not complete: `npm whoami` returns `ENEEDAUTH`, and `npm view limitless-resume version` returns 404 (name not published). Remaining release work is npm authentication/publish plus the daemon-driven post-reset turn, true crash/restart e2e, interactive-exit semantics, and `rmcp` stderr triage.
+- Published `limitless-resume@0.1.0` to npm. `npm view limitless-resume dist-tags --json` reports `latest: 0.1.0` and `beta: 0.1.0`. The registry also retains the `0.0.0-stage` staged-publishing placeholder (`stub: true`); it is not the release. Auth verified as `7id0o` with 2FA enabled.
+- Registry tarball verified: 93 files, `192.0 kB` packed / `760.1 kB` unpacked, shasum `43646a8d966592368360fd9fcba9d102de0cb754`, integrity `sha512-t+ObwaFgBwpWrZgzDr1+5kc8e5UPah6DE4+6C55LL3n1N0YHzBwlu9aZVjrcKGdu200n5By+hXlMUYllVlyq6Q==`; includes `dist/`, `ui/`, docs, and bin.
+- Clean install from the registry tarball in a fresh directory succeeded; `limitless --version` reported `0.1.0` and `limitless --help` rendered. Remaining release caveats are the daemon-driven post-reset turn, true crash/restart e2e, interactive-exit semantics, and `rmcp` stderr triage.
+- `0.1.1` is a docs/metadata-only patch that republishes this corrected release status and removes accidental post-publish `package.json` normalization fields; no runtime changes. Its intended dist-tag is `beta`.
+
+### Release recommendation (2026-10-28)
+
+Treat `0.1.0` and `0.1.1` as beta/early-access. Do not promote either to GA yet. GA blockers:
+
+- A daemon-driven post-reset turn has not been re-observed; the daemon path is proven through exact-thread delivery and re-park, not a successful post-reset completion.
+- True crash/restart end-to-end recovery remains unproven.
+- Interactive-exit semantics are unresolved: a mock TUI exit `0` currently yields `WAITING_FOR_USER`, not `COMPLETED`.
+- The exact-thread `codex exec resume` command exit code was not captured, and the `rmcp` stderr auth error is untriaged.
+- Older Codex `thread/name/set` behavior and `codex --yolo resume` flag ordering remain unproven.
+- Three dev-only audit advisories remain (`@vitest/mocker`, `tinypool`); production dependencies are clean.
 
 ## Exact-session repair round (2026-10-23)
 
