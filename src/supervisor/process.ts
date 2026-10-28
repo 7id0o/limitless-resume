@@ -197,7 +197,10 @@ export class AgentProcessFactory {
           pid: p.pid,
           exited,
           kill: (signal = "SIGTERM") => {
-            try { p.kill(signal); } catch { /* gone */ }
+            try {
+              // ConPTY has no POSIX signals; passing one throws asynchronously.
+              if (isWin) p.kill(); else p.kill(signal);
+            } catch { /* gone */ }
           },
           resize: (cols: number, rows: number) => {
             try { p.resize(Math.max(1, cols | 0), Math.max(1, rows | 0)); } catch { /* pty gone */ }

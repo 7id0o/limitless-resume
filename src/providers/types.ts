@@ -21,6 +21,13 @@ export interface ProviderProbe {
   detail?: string;
 }
 
+export interface PrepareSessionRefOptions {
+  workspace: string;
+  adapterArgs?: string[];
+  binOverride?: string;
+  sessionId?: string;
+}
+
 export interface ProviderAdapter {
   id: ProviderId;
   displayName: string;
@@ -28,6 +35,7 @@ export interface ProviderAdapter {
   /** Verified CLI version notes shown in doctor output. */
   verifiedAgainstVersion: string;
   probe(binOverride?: string): Promise<ProviderProbe>;
+  prepareSessionRef?(opts: PrepareSessionRefOptions): Promise<string | undefined>;
   launch(opts: LaunchOptions): LaunchSpec;
   resumeExec(opts: ResumeOptions): LaunchSpec;
   /** Preferred non-injective delivery when supported (e.g. codex queue). */

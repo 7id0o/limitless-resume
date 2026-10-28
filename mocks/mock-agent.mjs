@@ -11,7 +11,10 @@
  * Behavior is driven by an env var LIMITLESS_MOCK_SCENARIO:
  *   completion | quota-with-reset | quota-persistent | quota-no-reset
  *   auth-fail | approval-pending | crash-after-limit | lossy-continue
- *   sleep-long | version-drift | quota-twice
+ *   sleep-long | version-drift | quota-twice | tui-quiet
+ *
+ * tui-quiet is an interactive-TUI fixture: it answers --version, stays quiet
+ * (no structured thread.started) and exits cleanly after a short delay.
  *
  * quota-twice lifecycle (release-blocker §4): fresh call → quota window 1 →
  * resume → quota window 2 → resume → completion. The session file counts
@@ -22,6 +25,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
+import { createInterface } from "node:readline";
 
 const scenario = process.env.LIMITLESS_MOCK_SCENARIO ?? "completion";
 const provider = process.env.LIMITLESS_MOCK_PROVIDER ?? "codex";
@@ -29,6 +33,14 @@ const workspace = process.env.LIMITLESS_MOCK_WORKSPACE ?? process.cwd();
 const resetSeconds = Number(process.env.LIMITLESS_MOCK_RESET_SECONDS ?? 2);
 
 const argv = process.argv.slice(2);
+if (argv[0] === "app-server" && argv.includes("--listen")) {
+  runAppServer();
+  await new Promise(() => {});
+}
+if (scenario === "tui-quiet" && argv.includes("--version")) {
+  console.log("codex-cli 0.0.0-mock");
+  process.exit(0);
+}
 const args = parse(argv);
 
 // ---- CLI surface parsing (mirrors the real providers) ----
@@ -56,6 +68,32 @@ function parse(list) {
   }
   if (a.resumeRef === "LAST" && storedRef()) a.resumeRef = storedRef().ref ?? "LAST";
   return a;
+}
+
+function runAppServer() {
+  const rl = createInterface({ input: process.stdin });
+  const mockDir = join(workspace, ".limitless-mock-sessions");
+  const threadId = randomUUID();
+  const rolloutPath = join(mockDir, `rollout-${threadId}.jsonl`);
+  const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
+  rl.on("line", (line) => {
+    let msg;
+    try { msg = JSON.parse(line); } catch { return; }
+    if (typeof msg.id !== "number") return;
+    if (msg.method === "initialize") { send({ id: msg.id, result: {} }); return; }
+    if (msg.method === "thread/start") {
+      send({ id: msg.id, result: { thread: { id: threadId, path: rolloutPath } } });
+      return;
+    }
+    if (msg.method === "thread/name/set") {
+      mkdirSync(mockDir, { recursive: true });
+      writeFileSync(rolloutPath, JSON.stringify({ type: "session_meta", id: threadId, name: msg.params?.name }) + "\n");
+      send({ id: msg.id, result: {} });
+      return;
+    }
+    send({ id: msg.id, error: { code: -32601, message: "unknown method" } });
+  });
+  rl.on("close", () => process.exit(0));
 }
 
 function providerShim(arg) {
@@ -224,6 +262,12 @@ switch (scenario) {
     out(provider === "codex" ? [codexStarted(s.ref), codexActivity("second continuation worked"), codexCompleted()] :
         provider === "claude" ? [claudeInit(s.ref), claudeResult(true, "second resume completed all tasks")] :
         [geminiHeader(), "Second resume — Task completed successfully."]);
+    process.exitCode = 0; break;
+  }
+  case "tui-quiet": {
+    // Interactive TUI fixture: no structured thread.started, clean short exit.
+    console.log("mock codex TUI ready");
+    await sleep(Number(process.env.LIMITLESS_MOCK_SLEEP_MS ?? 1500));
     process.exitCode = 0; break;
   }
   case "version-drift": {

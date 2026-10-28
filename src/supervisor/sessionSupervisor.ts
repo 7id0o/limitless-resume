@@ -19,6 +19,7 @@ import { killTreePid } from "./treeKill.ts";
 import { InteractiveEventAccumulator } from "../detect/interactiveAccumulator.ts";
 import { isPidAlive, type SessionRecordWithMeta } from "../persist/store.ts";
 import { mergeAdapterArgs } from "../providers/argv.ts";
+import { precreateSessionRef } from "./identity.ts";
 
 /**
  * Session supervisor engine (spec §7): owns one agent session. Runs the FSM,
@@ -455,19 +456,35 @@ export class SessionSupervisor {
   private async launch(kind: "fresh" | "resume", resumeOpts?: Omit<ResumeOptions, "sessionRef" | "continuation" | "workspace">): Promise<void> {
     const { adapter, store, config } = this.ctx;
     void resumeOpts;
-    const gen = () => ({
+    const mode = (kind === "resume" ? "non-interactive" : this.ctx.interactive ? "interactive" : "non-interactive") as "interactive" | "non-interactive";
+    const adapterArgs = this.adapterArgsForLaunch();
+    const binOverride = config.providers[this.res.provider]?.bin;
+    let sessionRef = this.res.sessionRef || (adapter.id === "gemini" ? randomUUID() : undefined);
+
+    if (!sessionRef && kind === "fresh" && mode === "interactive") {
+      sessionRef = await precreateSessionRef({
+        adapter,
+        store,
+        sessionId: this.session.id,
+        workspace: this.res.workspace,
+        adapterArgs,
+        binOverride,
+        log: this.log,
+      });
+    }
+
+    const opts = {
       workspace: this.res.workspace,
       // Fresh headless launches MUST carry the original task (spec §1.1).
       // In interactive attach mode the CLI already delivers the prompt.
       prompt: kind === "fresh" && !this.ctx.interactive
         ? (this.taskPrompt ?? this.res.taskPrompt)
         : undefined,
-      mode: (kind === "resume" ? "non-interactive" : this.ctx.interactive ? "interactive" : "non-interactive") as "interactive" | "non-interactive",
-      adapterArgs: this.adapterArgsForLaunch(),
-      binOverride: config.providers[this.res.provider]?.bin,
-      sessionRef: this.res.sessionRef || (adapter.id === "gemini" ? randomUUID() : undefined),
-    });
-    const opts = gen();
+      mode,
+      adapterArgs,
+      binOverride,
+      sessionRef,
+    };
     if (opts.sessionRef && !this.res.sessionRef) store.updateSession(this.session.id, { sessionRef: opts.sessionRef });
     const spec = adapter.launch(opts);
     store.updateSession(this.session.id, {

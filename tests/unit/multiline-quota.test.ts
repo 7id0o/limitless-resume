@@ -4,7 +4,7 @@
  * ("try again at 10:28 PM") is correctly ASSOCIATED with the quota event —
  * through chunk boundaries, ANSI codes, CRLF and terminal redraws.
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { InteractiveEventAccumulator } from "../../src/detect/interactiveAccumulator.ts";
 import type { ProviderId } from "../../src/detect/rules.ts";
 
@@ -123,6 +123,23 @@ describe("TEST E: the exact real-world multiline Codex quota message", () => {
     // claude-specific rule fires on the first line itself — the reset time is
     // embedded, so the event emits immediately.
     expect(ev?.kind).toBe("QUOTA_EXHAUSTED");
+  });
+
+  it("the exact real dated Codex message yields one event with the full dated reset time", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 9, 14, 12, 0, 0));
+    try {
+      const acc = newAcc();
+      const ev = acc.push("You've hit your usage limit. Try again at Oct 27th, 2026 2:15 PM.") as
+        | { kind: string; resetAtMs?: number; resetBasis?: string }
+        | null;
+      expect(ev?.kind).toBe("QUOTA_EXHAUSTED");
+      expect(ev?.resetAtMs).toBe(new Date(2026, 9, 27, 14, 15).getTime());
+      expect(ev?.resetBasis).toBe("provider-local-clock");
+      expect(acc.flush()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("memory bounds: hundreds of redraw pushes never grow the dedupe map unboundedly", () => {
