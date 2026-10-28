@@ -15,7 +15,7 @@ import { StructuredLogger } from "../../src/logging/logger.ts";
 import { getAdapter } from "../../src/providers/registry.ts";
 import type { AppConfig, SessionRecord, SessionState } from "../../src/core/types.ts";
 import type { ProviderId } from "../../src/detect/rules.ts";
-import { writeMockLauncher, testConfig, waitFor, rmRfRetry, killFixtureProcs } from "./helpers.ts";
+import { writeMockLauncher, testConfig, waitFor, rmRfRetry, killFixtureProcs, ensureDistBuilt } from "./helpers.ts";
 
 let root: string;
 let store: Store;
@@ -91,11 +91,9 @@ describe("Phase-7 regressions", () => {
 
   // ---------------------------------------------------------------- Test B
   it("Test B — detached run: supervision survives the launcher, options forwarded", async () => {
+    await ensureDistBuilt();
     const projectRoot = fileURLToPath(new URL("../..", import.meta.url));
     const bin = join(projectRoot, "bin", "limitless.mjs");
-    const { spawnSync } = await import("node:child_process");
-    const build = spawnSync("npx", ["tsc", "-p", "tsconfig.json"], { cwd: projectRoot, encoding: "utf8", shell: process.platform === "win32" });
-    if (build.status !== 0) throw new Error("build failed: " + (build.stderr ?? ""));
     expect(existsSync(bin)).toBe(true);
 
     const ws = mkdtempSync(join(root, "wsd-"));
@@ -118,11 +116,20 @@ describe("Phase-7 regressions", () => {
 
     // The launcher can exit any time — supervision continues in the detached
     // child. Results come from the CHILD's own state database.
+    await waitFor(() => existsSync(join(ws, RECEIVED_ARGS)), 15_000);
     const childStore = new Store(stateChild, { readOnly: true });
     try {
-      await waitFor(() => {
-        try { return childStore.findSessions().some(s => s.state === "COMPLETED" || s.state === "WAITING_FOR_RESET"); } catch { return false; }
-      }, 30_000);
+      try {
+        await waitFor(() => {
+          try { return childStore.findSessions().some(s => s.state === "COMPLETED" || s.state === "WAITING_FOR_RESET"); } catch { return false; }
+        }, 30_000);
+      } catch (e) {
+        let childLog = "";
+        try { childLog = readFileSync(logFile, "utf8"); } catch {}
+        let rows = "";
+        try { rows = JSON.stringify(childStore.findSessions()); } catch (err) { rows = String(err); }
+        throw new Error(`${(e as Error).message}\nchild log tail:\n${childLog.slice(-4000)}\nchild sessions: ${rows}`);
+      }
       const done = childStore.findSessions().find(s => s.state === "COMPLETED");
       expect(done).toBeDefined();
       const received = JSON.parse(readFileSync(join(ws, RECEIVED_ARGS), "utf8")) as { argv: string[] };

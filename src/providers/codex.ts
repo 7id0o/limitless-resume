@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
-import type { ProviderCapabilities, ProviderAdapter, LaunchSpec, LaunchOptions, ResumeOptions, ProviderProbe } from "./types.ts";
+import type { ProviderCapabilities, ProviderAdapter, LaunchSpec, LaunchOptions, ResumeOptions, ProviderProbe, PrepareSessionRefOptions } from "./types.ts";
 import { extractStructured, type StructuredExtraction } from "./structured.ts";
 import { mergeAdapterArgs } from "./argv.ts";
+import { createCodexThread, type CodexApprovalPolicy, type CodexSandboxMode } from "./codexThread.ts";
 
 /**
  * OpenAI Codex CLI adapter.
@@ -22,6 +23,70 @@ import { mergeAdapterArgs } from "./argv.ts";
 const DEFAULT_CONTINUATION = "Continue the original unfinished task using the existing conversation and current project state. Preserve all previous requirements and decisions. Check what has already been completed before making changes. Do not redo finished work or repeat potentially destructive operations. Continue from the last verified point. Stop if explicit user authorization is required.";
 
 function bin(over?: string): string { return over ?? "codex"; }
+
+function isSandboxMode(value: string): value is CodexSandboxMode {
+  return value === "read-only" || value === "workspace-write" || value === "danger-full-access";
+}
+
+function isApprovalPolicy(value: string): value is CodexApprovalPolicy {
+  return value === "untrusted" || value === "on-request" || value === "never";
+}
+
+function codexThreadOptions(args: string[]): {
+  model?: string;
+  sandbox?: CodexSandboxMode;
+  approvalPolicy?: CodexApprovalPolicy;
+} {
+  let model: string | undefined;
+  let sandbox: CodexSandboxMode | undefined;
+  let approvalPolicy: CodexApprovalPolicy | undefined;
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--") break;
+    if (arg === "--yolo" || arg === "--dangerously-bypass-approvals-and-sandbox") {
+      sandbox = "danger-full-access";
+      approvalPolicy = "never";
+      continue;
+    }
+    if (arg === "--full-auto") {
+      sandbox = "workspace-write";
+      approvalPolicy = "on-request";
+      continue;
+    }
+    if (arg === "--model" || arg === "-m") {
+      const value = args[++i];
+      if (value) model = value;
+      continue;
+    }
+    if (arg.startsWith("--model=")) {
+      const value = arg.slice("--model=".length);
+      if (value) model = value;
+      continue;
+    }
+    if (arg === "--sandbox" || arg === "-s") {
+      const value = args[++i];
+      if (value && isSandboxMode(value)) sandbox = value;
+      continue;
+    }
+    if (arg.startsWith("--sandbox=")) {
+      const value = arg.slice("--sandbox=".length);
+      if (isSandboxMode(value)) sandbox = value;
+      continue;
+    }
+    if (arg === "--ask-for-approval" || arg === "-a") {
+      const value = args[++i];
+      if (value && isApprovalPolicy(value)) approvalPolicy = value;
+      continue;
+    }
+    if (arg.startsWith("--ask-for-approval=")) {
+      const value = arg.slice("--ask-for-approval=".length);
+      if (isApprovalPolicy(value)) approvalPolicy = value;
+    }
+  }
+
+  return { model, sandbox, approvalPolicy };
+}
 
 export class CodexAdapter implements ProviderAdapter {
   id = "codex" as const;
@@ -51,6 +116,17 @@ export class CodexAdapter implements ProviderAdapter {
     }
   }
 
+  async prepareSessionRef(opts: PrepareSessionRefOptions): Promise<string | undefined> {
+    const threadOpts = codexThreadOptions(opts.adapterArgs ?? []);
+    const handle = await createCodexThread({
+      cwd: opts.workspace,
+      binOverride: opts.binOverride,
+      name: `limitless-${opts.sessionId ?? Date.now().toString(36)}`,
+      ...threadOpts,
+    });
+    return handle.threadId;
+  }
+
   launch(opts: LaunchOptions): LaunchSpec {
     // Global codex flags (e.g. --model) precede the `exec` subcommand and are
     // passed through as separate argv elements — never joined or re-split.
@@ -63,9 +139,11 @@ export class CodexAdapter implements ProviderAdapter {
       } else if (opts.prompt) {
         argv.push(opts.prompt);
       }
-    } else {
-      // Interactive TUI; optional positional opening prompt
+    } else if (opts.sessionRef) {
+      argv.push("resume", opts.sessionRef);
       if (opts.prompt) argv.push(opts.prompt);
+    } else if (opts.prompt) {
+      argv.push(opts.prompt);
     }
     return {
       argv,

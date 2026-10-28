@@ -25,14 +25,14 @@ When the agent reports a usage-limit interruption, LIMITLESS RESUME:
 - Node.js ≥ 22.13 (uses the built-in `node:sqlite`)
 - Windows 10/11, Linux, or macOS (developed and tested on Windows 11; PTY via Node ConPTY through `node-pty`)
 - One or more provider CLIs (all optional; detected at runtime):
-  - OpenAI Codex CLI (verified against `0.161.0`)
+  - OpenAI Codex CLI (verified against `0.163.0`)
   - Anthropic Claude Code (verified against `2.1.263`)
   - Google Gemini CLI (verified against `0.53.1`)
 
 ## Installation
 
 ```bash
-git clone <this repo> limitless-resume
+git clone https://github.com/7id0o/limitless-resume.git limitless-resume
 cd limitless-resume
 npm install
 npm run build

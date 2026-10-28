@@ -3,8 +3,54 @@
 Environment: Windows 11 Pro (MINGW64/Git Bash), Node v22.19.0, vitest 3.2.7, TypeScript 5.9.3.
 Run date: 2026-10-20 (final stabilization: SQLite concurrency + heartbeat crash-safety + multiline quota detection).
 Update 2026-10-22 (UI + desktop shell round: control-plane hardening for the browser UI, Tauri 2 shell, real-process wake/timing fixes).
+Update 2026-10-23 (exact-session repair round: Codex TUI identity precreation via `codex app-server`, dated reset times, Windows ConPTY kill crash).
+Update 2026-10-27 (interactive CLI identity precreation, full-suite build/lock race fixes, first real exact-thread continuation delivery under the daemon).
+Update 2026-10-28 (release hardening: zod 4.6.7 migration, UI assets verified in the npm tarball, direct exact-thread resume completed).
 
-## Summary (after the final stabilization pass)
+## Summary (current — 2026-10-28)
+
+| Suite | Files | Tests | Result |
+|---|---|---|---|
+| Full repository suite (unit + mock e2e + real-process e2e + real-CLI integration) | 34 | 265 active + 6 skipped | ✅ 265 passed, 6 skipped, 0 failed |
+| Clean-install copy (same sources before the two test-only additions) | 32 | 262 active + 6 skipped | ✅ 262 passed, 6 skipped, 0 failed |
+
+Typecheck (`tsc --noEmit`), build (`tsc -p`), and `ui:build` clean. The 6 skips are the intentionally gated billed-call integration tests (`LIMITLESS_ALLOW_REAL=1`). The Windows run prints benign `AttachConsole failed` lines from node-pty's console-list helper after short-lived PTYs exit; no test failed and no supervisor crashed. The full suite was re-run green after the zod `4.6.7` upgrade; counts are unchanged.
+
+## Exact-session CLI + live delivery round (2026-10-27)
+
+| # | Defect | Root cause → fix | Regression tests |
+|---|---|---|---|
+| 1 | A real interactive `limitless run --provider codex` launched the TUI without persisting a provider conversation id first, so a later automatic continuation had no exact thread to resume | the CLI now calls `precreateSessionRef()` (`src/supervisor/identity.ts`) before `adapter.launch`, passes the returned `sessionRef` into the launch spec, and persists `masterArgv`; the supervisor uses the same helper for fresh interactive launches. Failure warns + audits and still launches without inventing an id | `tests/unit/supervisor-identity.test.ts` (supervisor path), `tests/e2e/cli-interactive-identity.test.ts` (real CLI + node-pty + `tui-quiet`: persisted UUID, `codex resume <uuid>` in argv, exactly one matching rollout) |
+| 2 | The real interactive CLI did not exit after the agent ended; native ConPTY handles kept the Node event loop alive | explicit `process.exit(0)` after `store.close()` in the interactive branch (listener cleanup alone cannot release native handles) | `cli-interactive-identity` asserts the probe exits `0`; real probe previously hung until killed |
+| 3 | Full-suite regression Test B intermittently logged `Error: database is locked` in the detached child | the test opened a read-only `Store` immediately after detach; its constructor still runs schema-init writes while the child may be switching `journal_mode = WAL` (that pragma ignores `busy_timeout`) | Test B waits for the mock child's `.limitless-received-args.json` readiness marker before opening `childStore`; failure-only diagnostics dump the child log |
+| 4 | E2E suites could race a concurrent `tsc` build of `dist` | `ensureDistBuilt()` builds once per process and serializes across vitest workers with a lock file + stale-lock recovery | full suite green under parallel forks |
+
+### Live evidence (real Codex, isolated scratch)
+
+- Created real Codex thread `01a17067-6ed1-7b61-9ccc-f7befa8e4e37` through `codex app-server`; a real interactive CLI probe persisted genuine `sessionRef` `01a1715c-f4a5-7c20-858c-b577be0c794d` and its rollout file exists at `C:\Users\kanto\.codex\sessions\2026\10\25\rollout-2026-10-25T07-41-20-01a1715c-f4a5-7c20-858c-b577be0c794d.jsonl`.
+- Seeded a `WAITING_FOR_RESET` session (`ca49faf7…`) on an isolated state DB with a near-future wake and the real thread id. The daemon restored it, woke, transitioned `WAITING_FOR_RESET → CHECKING_AVAILABILITY → RESUMING`, committed exactly ONE resume op, and delivered:
+  `codex exec resume 01a17067-6ed1-7b61-9ccc-f7befa8e4e37 <continuation> --json --skip-git-repo-check`.
+- Real provider returned the quota limit; the supervisor re-parked until the parsed reset time (`08:57:02Z`) and later transitioned to `PAUSED` when the seeded unattended budget expired before that wake. This proves exact-thread delivery and re-park under the daemon, not a successful post-reset turn.
+- Direct `codex exec resume` on the same thread at `2026-10-27T19:07Z` initially returned `You’ve hit your usage limit … try again at Oct 28th, 2026 12:36 AM`. After the reset window, a direct exact-thread retry succeeded: `thread.started` returned the same thread id, `item.completed` contained `OK`, and `turn.completed` reported usage. stderr contained an MCP auth error from the `rmcp` transport worker, but the turn completed. The command exit code was not captured because PowerShell surfaced the stderr as `NativeCommandError`; triage/documentation remains. This proves the core exact-thread resume path end-to-end, while a daemon-driven post-reset turn remains to be re-observed. Live `Q.U.E.S.T.E.R` session/processes were not touched.
+
+## Release hardening round (2026-10-28)
+
+- Upgraded `zod` from `^3.25.76` to `^4.6.7`; `npm run typecheck` clean, full suite green, and `npm audit --omit=dev` reports `0` production vulnerabilities. Full `npm audit` still reports 3 dev-only advisories (`vitest`/`@vitest/mocker`/`tinypool`) whose fix requires the breaking vitest 5 migration.
+- `npm pack --dry-run` after the `files` edit: 93 entries, `191,955` bytes packed / `760,072` bytes unpacked, including `ui/index.html`, `ui/app.js`, and `ui/app.css`.
+- `package.json` `repository.url` corrected to `git+https://github.com/7id0o/limitless-resume.git`; README clone command now uses the real URL.
+- Publish is not complete: `npm whoami` returns `ENEEDAUTH`, and `npm view limitless-resume version` returns 404 (name not published). Remaining release work is npm authentication/publish plus the daemon-driven post-reset turn, true crash/restart e2e, interactive-exit semantics, and `rmcp` stderr triage.
+
+## Exact-session repair round (2026-10-23)
+
+| # | Defect | Root cause → fix | Regression tests |
+|---|---|---|---|
+| 1 | A real interactive Codex task could not be resumed: the supervisor held only the LIMITLESS session UUID, which `codex resume` rejects, and a restart had no provider conversation id to restore | interactive TUI launches now precreate a durable named Codex thread over `codex app-server --listen stdio://` (`thread/start` → UUIDv7 `thread.id`, `thread/name/set` to force rollout persistence) via `CodexAdapter.prepareSessionRef()`, persist the UUID as `sessionRef`, then launch `codex resume <uuid>`; failure warns + audits and still launches, but never invents an id | `tests/unit/supervisor-identity.test.ts`: supervisor-level precreation through the mock launcher (`version-drift`) asserts the persisted UUID, `resume <uuid>` in `masterArgv`, exactly ONE rollout whose id matches `sessionRef` and whose name is `limitless-<session.id>`; `tests/unit/codexThread.test.ts` covers app-server protocol + flag mapping |
+| 2 | `Try again at Oct 27th, 2026 2:15 PM.` produced no reset time (only time-only wall-clock formats were parsed) | `parseDatedLocalTime()` runs before wall-clock rules and handles month-name + day + year + time with optional ordinal/meridiem; rejects DST-invalid wall times, implausible years, and stale/too-far deadlines; reports honest `provider-local-clock` basis | `tests/unit/resetTime.test.ts` asserts exact local fields for `Oct 27th, 2026` and `October 27, 2026`; `tests/unit/multiline-quota.test.ts` keeps the verbatim real message end-to-end |
+| 3 | `supervisor-identity` teardown produced an uncaught `Error: Signals not supported on windows.` after the test had passed | node-pty `WindowsTerminal.kill(signal)` throws asynchronously from a socket callback when a signal is passed; supervisor stop used `SIGKILL`/`SIGTERM`. The PTY wrapper now calls `p.kill()` without a signal on Windows (POSIX keeps signal escalation), which also covers Ctrl-C/SIGTERM forwarding | `tests/unit/supervisor-identity.test.ts` teardown plus the PTY e2e suites run clean (`pty-fidelity`, `pty-quota`) |
+
+SQLite lock-safety, heartbeat crash-safety, multiline quota association and the automatic-resume timing below remain as documented in the 2026-10-20 round.
+
+## Historical summary (after the 2026-10-20 final stabilization pass)
 
 | Suite | Files | Tests | Result |
 |---|---|---|---|
@@ -54,14 +100,14 @@ Fixes this round (real bugs, with regressions):
 | # | Defect | Fix | Test |
 |---|---|---|---|
 | 1 | SPA fallback served `index.html` for MISSING assets (`.js`/`.css`) with HTTP 200 — a broken or mistyped UI silently rendered nothing while tests "passed" | fallback now only applies to extension-less navigation paths; missing assets 404 | `tests/unit/ui-shell.test.ts` (asset naming/fallback cases) |
-| 2 | `tests/e2e` auto-continue acceptance tests failed: fixtures inherited the production default `postResetExtraDelayMs = 60_000`, so automatic wakes landed ~62s after the quota while the tests' accountability windows were 10–45s | fixtures now set the delay explicitly (0) — the 60s production pacing default stays, its exact-once delay math is pinned separately in `tests/unit/quota-timing.test.ts` | all 85 e2e now green: cli-lifecycle test 2, blockers B2/B3, cross-process defect-5 pair |
+| 2 | `tests/e2e` auto-continue acceptance tests failed: fixtures inherited the production default `postResetExtraDelayMs = 60_000`, so automatic wakes landed ~62s after the quota while the tests' accountability windows were 10–45s | corrected 2026-10-23: fixtures do NOT zero the extra delay; they keep the 60s production default and shorten only the safety margin (`resumeSafetyMarginMs: 100`), and the accountability windows wait for the real deadline. The production default and its exact-once math (reset + 120_000 + 60_000) are pinned in `tests/unit/quota-timing.test.ts` | all e2e green, including cli-lifecycle test 2, blockers B2/B3, cross-process defect-5 pair |
 | 3 | `probe` findings unchanged into the suite: unauthenticated `/api/*` returned 401 (never leaked), nonce replay → 403, `sessions-changed` SSE push demonstrably fired after a write burst — pinned as permanent regressions | — | `tests/unit/ui-shell.test.ts` |
 
 Artifacts verified live this round: `ui/app.js` 32 KB minified bundle served by the daemon's control plane (`staticDir: ui/`); Tauri 2 shell `limitless-resume-ui.exe` 8.2 MB release build, launched with `--ctl-port/--handoff-nonce/--minimized` per the CLI contract; handoff nonce → HttpOnly cookie exchange traced end-to-end (307 → cookie → authenticated API).
 
 Performance capture (Phase 11, `docs/PERF_CAPTURE.md`): CLI cold start ~158 ms median; store writes ~8,493 ops/s (500 sessions × create+event+update, WAL); control-plane `/api/health` 3.8 ms median / 6.5 ms p95; UI bundle 32 KB; shell binary 8.2 MB.
 
-`npm audit`: 3 advisories, ALL dev-only (vitest ≤4.1.10 toolchain: @vitest/mocker moderate, tinypool critical — path traversal / prototype-pollution gadgets in test-worker options). Zero advisories in production dependencies (commander, zod). Fixing requires the breaking vitest 5 migration — tracked as follow-up, not a release blocker because the hardened code never runs under vitest in production.
+`npm audit`: 3 advisories, ALL dev-only (vitest ≤4.1.10 toolchain: @vitest/mocker moderate, tinypool critical — path traversal / prototype-pollution gadgets in test-worker options). Zero advisories in production dependencies (`commander`, `zod` 4.6.7); `npm audit --omit=dev` reports 0. Fixing requires the breaking vitest 5 migration — tracked as follow-up, not a release blocker because the hardened code never runs under vitest in production.
 
 ## Previous summary (recovery-fix round, 2026-10-19)
 

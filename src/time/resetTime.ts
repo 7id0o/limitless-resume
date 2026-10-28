@@ -76,6 +76,53 @@ function parseRelative(text: string, now: number): ResetTimeParseResult | undefi
   };
 }
 
+const MONTHS: Record<string, number> = {
+  jan: 0, january: 0,
+  feb: 1, february: 1,
+  mar: 2, march: 2,
+  apr: 3, april: 3,
+  may: 4,
+  jun: 5, june: 5,
+  jul: 6, july: 6,
+  aug: 7, august: 7,
+  sep: 8, sept: 8, september: 8,
+  oct: 9, october: 9,
+  nov: 10, november: 10,
+  dec: 11, december: 11,
+};
+
+function parseDatedLocalTime(text: string, now: number): ResetTimeParseResult | undefined {
+  const m = /\b([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})[, ]+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i.exec(text);
+  if (!m) return undefined;
+  const month = MONTHS[m[1].toLowerCase()];
+  if (month === undefined) return undefined;
+  const day = +m[2];
+  const year = +m[3];
+  let hour = +m[4];
+  const minute = m[5] ? +m[5] : 0;
+  const meridiem = (m[6] ?? "").toLowerCase();
+  if (year < 2000 || year > 2100 || day < 1 || day > 31 || minute > 59) return undefined;
+  if (meridiem) {
+    if (hour < 1 || hour > 12) return undefined;
+    if (meridiem === "pm" && hour !== 12) hour += 12;
+    if (meridiem === "am" && hour === 12) hour = 0;
+  } else if (hour > 23) {
+    return undefined;
+  }
+  const ms = new Date(year, month, day, hour, minute, 0, 0).getTime();
+  if (!Number.isFinite(ms)) return undefined;
+  const d = new Date(ms);
+  if (d.getFullYear() !== year || d.getMonth() !== month || d.getDate() !== day ||
+      d.getHours() !== hour || d.getMinutes() !== minute) return undefined;
+  if (ms < now - 60_000 || ms > now + 366 * 24 * HOUR) return undefined;
+  return {
+    atMs: ms,
+    basis: "provider-local-clock",
+    matched: m[0],
+    assumption: "dated wall-clock without timezone; interpreted in supervisor-local timezone",
+  };
+}
+
 /**
  * Human wall-clock: "4:30 pm", "16:05", "8am", "tomorrow 09:00".
  * Provider wall-clock times (Codex/Claude print reset times in the user's local
@@ -86,6 +133,8 @@ export function parseProviderLocalTime(
   now: number,
   opts: { assumesLocalTime: true }
 ): ResetTimeParseResult {
+  const dated = parseDatedLocalTime(text, now);
+  if (dated) return dated;
   const ref = new Date(now);
   const wall = /\b(?:at|resets?|reset|will reset)\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b(?:\s+\(([^)]+)\))?/i.exec(text);
   if (!wall) return { assumption: "no wall-clock token found" };

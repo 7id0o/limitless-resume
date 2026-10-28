@@ -78,18 +78,53 @@ export function claimAllows(v: OwnershipVerdict): boolean {
   return v === "self" || v === "owner-dead-same-pid" || v === "owner-dead" || v === "owner-remote-stale";
 }
 
+type SqliteErrorLike = { code?: string; errcode?: number; errstr?: string; message?: string; cause?: unknown };
+
+/** Walk an error/cause chain (withTransaction attaches the original as cause). */
+function sqliteErrorChain(e: unknown): SqliteErrorLike[] {
+  const chain: SqliteErrorLike[] = [];
+  let cur: unknown = e;
+  for (let i = 0; i < 6 && cur && typeof cur === "object"; i++) {
+    chain.push(cur as SqliteErrorLike);
+    cur = (cur as SqliteErrorLike).cause;
+  }
+  return chain;
+}
+
 /** Classify a SQLite contention error (SQLITE_BUSY=5 / SQLITE_LOCKED=6). */
 export function isSqliteBusy(e: unknown): boolean {
-  const err = e as { code?: string; errcode?: number; errstr?: string; message?: string } | undefined;
-  if (!err) return false;
-  if (err.errcode === 5 || err.errcode === 6) return true;
-  const msg = `${err.errstr ?? ""} ${err.message ?? ""}`;
-  return err.code === "ERR_SQLITE_ERROR" && /database (is|tables?) locked|locked|busy/i.test(msg);
+  for (const err of sqliteErrorChain(e)) {
+    if (err.errcode === 5 || err.errcode === 6) return true;
+    // node:sqlite may expose the extended code only in the message; keep the
+    // textual fallback, but never require one exact JS error class.
+    const msg = `${err.errstr ?? ""} ${err.message ?? ""}`;
+    if (/\bSQLITE_(?:BUSY|LOCKED)\b|database (?:table )?(?:is )?locked|database is busy/i.test(msg)) return true;
+  }
+  return false;
 }
 
 function failStatus(e: unknown): string {
-  const err = e as { code?: string; errcode?: number; errstr?: string; message?: string } | undefined;
+  const chain = sqliteErrorChain(e);
+  // Prefer the deepest SQLite-shaped error: the wrapper describes the operation,
+  // while the cause carries the actionable code/message.
+  const err = chain.find(x => x.errcode !== undefined) ?? chain[0];
   return err ? `${err.code ?? "?"} (errcode ${err.errcode ?? "?"}): ${err.errstr ?? err.message ?? "unknown"}` : "unknown error";
+}
+
+/**
+ * Preserve SQLite's machine-readable fields when wrapping a write failure.
+ * Without this, `initializeSchemaSafe()` cannot classify a busy timeout and
+ * exits its retry loop after the first attempt.
+ */
+function writeError(op: string, e: unknown, rollbackFailed: boolean): Error {
+  const detail = failStatus(e);
+  const suffix = rollbackFailed ? " [rollback failed; connection closed to avoid a leaked write lock]" : "";
+  const wrapped = new Error(`store write "${op}" failed: ${detail}${suffix}`, { cause: e });
+  const root = sqliteErrorChain(e).find(x => x.errcode !== undefined) ?? sqliteErrorChain(e)[0];
+  if (root?.code !== undefined) (wrapped as Error & { code?: string }).code = root.code;
+  if (root?.errcode !== undefined) (wrapped as Error & { errcode?: number }).errcode = root.errcode;
+  if (root?.errstr !== undefined) (wrapped as Error & { errstr?: string }).errstr = root.errstr;
+  return wrapped;
 }
 
 const SCHEMA = `
@@ -225,7 +260,15 @@ export class Store {
       this.db.exec("PRAGMA journal_mode = WAL;");
       this.db.exec("PRAGMA synchronous = NORMAL;");
     }
-    this.initializeSchemaSafe();
+    try {
+      this.initializeSchemaSafe();
+    } catch (e) {
+      // A half-constructed Store must not leak a live SQLite handle/WAL lock
+      // (especially on Windows, where an open handle blocks file replacement).
+      this.isClosed = true;
+      try { this.db.close(); } catch { /* already closed */ }
+      throw e;
+    }
   }
 
   /** True when this Store was opened read-only (writes are rejected). */
@@ -325,9 +368,18 @@ export class Store {
       return out;
     } catch (e) {
       // GUARANTEED rollback (also when the failure happened mid-statement).
-      try { if (this.db.isTransaction) this.db.exec("ROLLBACK"); }
-      catch { /* close() also releases; never leave a silent open transaction */ }
-      throw new Error(`store write "${op}" failed: ${failStatus(e)}`, { cause: e });
+      let rollbackFailed = false;
+      try {
+        if (this.db.isTransaction) this.db.exec("ROLLBACK");
+      } catch {
+        // A failed ROLLBACK leaves the connection holding the write lock
+        // forever. Closing is the only safe recovery; the caller sees a closed
+        // store (and `initializeSchemaSafe` surfaces the original failure).
+        rollbackFailed = true;
+        this.isClosed = true;
+        try { this.db.close(); } catch { /* already gone */ }
+      }
+      throw writeError(op, e, rollbackFailed);
     } finally {
       this.txDepth = 0;
     }

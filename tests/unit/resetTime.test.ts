@@ -42,6 +42,31 @@ describe("reset-time parser", () => {
     expect(r.atMs).toBeGreaterThan(NOW);
   });
 
+  it("parses dated Codex reset 'Oct 27th, 2026 2:15 PM' in local time", () => {
+    const r = parseResetTime(
+      "You've hit your usage limit. Try again at Oct 27th, 2026 2:15 PM.",
+      NOW,
+      { wallClockAssumesLocal: true }
+    );
+    expect(r.atMs).toBeDefined();
+    expect(r.basis).toBe("provider-local-clock");
+    expect(r.matched).toContain("Oct 27th, 2026");
+    expect(r.assumption).toMatch(/local timezone/);
+    const d = new Date(r.atMs!);
+    expect(d.getFullYear()).toBe(2026);
+    expect(d.getMonth()).toBe(9);
+    expect(d.getDate()).toBe(27);
+    expect(d.getHours()).toBe(14);
+    expect(d.getMinutes()).toBe(15);
+  });
+
+  it("parses dated reset with a full month and 'at' before the time", () => {
+    const r = parseResetTime("Try again at October 27, 2026 at 2:15 PM.", NOW, { wallClockAssumesLocal: true });
+    const d = new Date(r.atMs!);
+    expect([d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes()])
+      .toEqual([2026, 9, 27, 14, 15]);
+  });
+
   it("does not invent times when none present", () => {
     const r = parseResetTime("Usage limit reached.", NOW);
     expect(r.atMs).toBeUndefined();

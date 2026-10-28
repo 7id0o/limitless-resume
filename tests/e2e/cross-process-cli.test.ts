@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { Store, isPidAlive } from "../../src/persist/store.ts";
 import { killTreePid } from "../../src/supervisor/treeKill.ts";
 import { buildDashboardActions, onceHandoff } from "../../src/cli/index.ts";
-import { writeMockLauncher, testConfig, waitFor, rmRfRetry, killFixtureProcs } from "./helpers.ts";
+import { writeMockLauncher, testConfig, waitFor, rmRfRetry, killFixtureProcs, ensureDistBuilt } from "./helpers.ts";
 import { loadConfig } from "../../src/config/config.ts";
 import type { AppConfig, SessionRecord, SessionState } from "../../src/core/types.ts";
 import type { ProviderId } from "../../src/detect/rules.ts";
@@ -27,8 +27,7 @@ const RECEIVED = ".limitless-received-args.json";
 
 let built = false;
 beforeAll(async () => {
-  const build = spawnSync(process.execPath, [join(projectRoot, "node_modules", "typescript", "bin", "tsc"), "-p", "tsconfig.json"], { cwd: projectRoot, encoding: "utf8" });
-  if (build.status !== 0) throw new Error("build failed: " + (build.stderr ?? build.stdout ?? ""));
+  await ensureDistBuilt();
   built = existsSync(BIN);
   expect(built).toBe(true);
 });

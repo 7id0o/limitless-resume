@@ -52,10 +52,12 @@ afterEach(async () => {
 });
 
 interface RunSup { session: SessionRecord; sup: SessionSupervisor; mgr: SessionManager; ws: string }
-async function startSup(provider: ProviderId, scenario: string): Promise<RunSup> {
+async function startSup(provider: ProviderId, scenario: string, overrides?: { marginMs?: number; extraMs?: number }): Promise<RunSup> {
   const ws = mkdtempSync(join(root, "ws-"));
   const bin = writeMockLauncher(ws, provider, scenario);
   const cfg = testConfig(root, provider, bin); // autoResume: true, margin 100, extra: default 60s
+  if (overrides?.marginMs !== undefined) cfg.resumeSafetyMarginMs = overrides.marginMs;
+  if (overrides?.extraMs !== undefined) cfg.postResetExtraDelayMs = overrides.extraMs;
   const mgr = new SessionManager(cfg, store, clock, log);
   const session = store.createSession({
     provider, providerVersion: "mock 1.0.0", displayName: getAdapter(provider).displayName,
@@ -93,6 +95,24 @@ describe("quota timing — postResetExtraDelayMs", () => {
       expect(persisted.nextWakeAtMs).toBe(expected);
       expect(persisted.resetAtMs).toBe(rec.resetAtMs);
     } finally { store2.close(); }
+  });
+
+  it("production defaults arm the wake at reset + 120_000 + 60_000 and deliver exactly once", async () => {
+    const { session, sup } = await startSup("codex", "quota-with-reset", { marginMs: 120_000, extraMs: 60_000 });
+    const rec = await waitForState(session.id, "WAITING_FOR_RESET");
+    const expected = rec.resetAtMs! + 180_000;
+    expect(rec.nextWakeAtMs).toBe(expected);
+    expect(expected - clock.nowMs()).toBeGreaterThan(179_000);
+
+    await (sup as unknown as { runWakeCheck(reason: string): Promise<void> }).runWakeCheck("quota-reset");
+    expect(store.getSession(session.id)!.state).toBe("WAITING_FOR_RESET");
+    expect(store.countResumeOps(session.id)).toBe(0);
+    expect(store.getSession(session.id)!.nextWakeAtMs).toBe(expected);
+
+    await clock.advance(expected - clock.nowMs() + 10_000);
+    await waitFor(() => store.getSession(session.id)!.state === "COMPLETED", 30_000);
+    expect(store.getSession(session.id)!.resumeCount).toBe(1);
+    expect(store.countResumeOps(session.id)).toBe(1);
   });
 
   it("a LATER authoritative reset time updates the waiting plan EXACTLY ONCE (no doubled 60s delay, no new delivery)", async () => {

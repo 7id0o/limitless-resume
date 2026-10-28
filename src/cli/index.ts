@@ -10,6 +10,7 @@ import { getAdapter, listAdapters, listTier2 } from "../providers/registry.ts";
 import { runDashboard, type DashboardAction } from "../dashboard/dashboard.ts";
 import { SessionSupervisor } from "../supervisor/sessionSupervisor.ts";
 import { attachInteractiveAsync, type AttachResult } from "../supervisor/terminal.ts";
+import { precreateSessionRef } from "../supervisor/identity.ts";
 import { isTerminal } from "../core/stateMachine.ts";
 import type { SessionRecord } from "../core/types.ts";
 import { daemonStatus, startDaemon, stopDaemon, runDaemonInternal } from "../daemon/daemon.ts";
@@ -155,10 +156,21 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
       store.updateSession(session.id, { adapterArgs: [...spec.adapterArgs] });
     }
     console.error(`Launching ${adapter.displayName}${probe.version ? ` (${probe.version})` : ""} — supervising session ${session.id.slice(0, 8)}`);
+    const sessionRef = await precreateSessionRef({
+      adapter,
+      store,
+      sessionId: session.id,
+      workspace,
+      adapterArgs: agentArgs ?? [],
+      binOverride: config.providers[provider]?.bin,
+      log,
+    });
     const specFull = adapter.launch({
       workspace, prompt, mode: "interactive",
       adapterArgs: agentArgs ?? [], binOverride: config.providers[provider]?.bin,
+      sessionRef,
     });
+    store.updateSession(session.id, { masterArgv: specFull.argv.join(" ") });
     process.stderr.write(`(command: ${specFull.argv.join(" ")} in ${workspace})\n\n`);
     const attach = await attachInteractiveAsync(specFull, log);
     // ONE child process serves both the user's terminal and the supervisor.
@@ -168,9 +180,11 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
     await sup.startWithAttach(attach);
     const exit = await awaitAttachExit(attach);
     attach.cleanup();
+    try { await sup.stop(); } finally { mgr.dispose(); }
     console.error(`\nagent exited (code ${exit.code}${exit.signal ? `, signal ${exit.signal}` : ""}); state persisted in ${store.file}`);
     console.error("Resume later with: limitless sessions && limitless resume <id>");
     store.close();
+    process.exit(0);
     return;
   }
 

@@ -1,5 +1,5 @@
-import { chmodSync, writeFileSync, rmSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { chmodSync, writeFileSync, rmSync, existsSync, openSync, closeSync, statSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AppConfig } from "../../src/config/config.ts";
@@ -7,6 +7,52 @@ import { ConfigSchema } from "../../src/config/config.ts";
 import type { ProviderId } from "../../src/detect/rules.ts";
 
 export const MOCK_AGENT = fileURLToPath(new URL("../../mocks/mock-agent.mjs", import.meta.url));
+
+const PROJECT_ROOT = fileURLToPath(new URL("../..", import.meta.url));
+const DIST_CLI = join(PROJECT_ROOT, "dist", "cli", "index.js");
+const BUILD_LOCK = join(PROJECT_ROOT, ".dist-build.lock");
+let distBuild: Promise<void> | undefined;
+
+export function ensureDistBuilt(): Promise<void> {
+  distBuild ??= buildDistOnce();
+  return distBuild;
+}
+
+async function buildDistOnce(): Promise<void> {
+  const tsc = join(PROJECT_ROOT, "node_modules", "typescript", "bin", "tsc");
+  const deadline = Date.now() + 120_000;
+  while (true) {
+    let fd: number | undefined;
+    try {
+      fd = openSync(BUILD_LOCK, "wx");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      try {
+        if (Date.now() - statSync(BUILD_LOCK).mtimeMs > 120_000) {
+          rmSync(BUILD_LOCK, { force: true });
+          continue;
+        }
+      } catch {}
+      if (Date.now() > deadline) throw new Error("timed out waiting for the dist build lock");
+      await new Promise(r => setTimeout(r, 100));
+      continue;
+    }
+    try {
+      const build = spawnSync(process.execPath, [tsc, "-p", "tsconfig.json"], {
+        cwd: PROJECT_ROOT,
+        encoding: "utf8",
+      });
+      if (build.status !== 0) {
+        throw new Error("build failed: " + (build.stderr ?? build.stdout ?? ""));
+      }
+      if (!existsSync(DIST_CLI)) throw new Error("build produced no dist/cli/index.js");
+    } finally {
+      closeSync(fd);
+      rmSync(BUILD_LOCK, { force: true });
+    }
+    return;
+  }
+}
 
 
 
