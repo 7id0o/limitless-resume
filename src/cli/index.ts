@@ -233,7 +233,7 @@ export function buildProgram(): Command {
   program
     .name("limitless")
     .description("Automatically resumes AI coding agents after their usage/rate limits reset — legitimately, safely, locally.")
-    .version("0.1.0")
+    .version("0.1.1")
     .option("--state-file <path>", "SQLite state database path (overrides config)")
     .option("--config <path>", "config file to load")
     .option("--auto-resume", "enable automatic resumption for this invocation (explicit opt-in)");
