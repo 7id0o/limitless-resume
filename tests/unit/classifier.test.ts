@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { classify, isAutoResumeGrade, kindRequiresUserAttention, AUTO_RESUME_THRESHOLD } from "../../src/detect/classifier.ts";
+import { classify, classifyInteractive, isAutoResumeGrade, kindRequiresUserAttention, AUTO_RESUME_THRESHOLD } from "../../src/detect/classifier.ts";
 import { parseResetTime } from "../../src/time/resetTime.ts";
 
 describe("classifier", () => {
@@ -58,6 +58,23 @@ describe("classifier", () => {
   it("D: authentication failure", () => {
     const ev = classify("codex", "Not logged in. Please run `codex login`.")!;
     expect(ev.kind).toBe("AUTH_EXPIRED");
+  });
+
+  it("D-negative: MCP/rmcp transport auth noise is not a provider session expiry", () => {
+    const blob = "2026-10-18T12:42:11.705794Z ERROR rmcp::transport::worker: worker quit with fatal: Transport channel closed, when AuthRequired";
+    expect(classify("codex", blob)).toBeNull();
+    expect(classifyInteractive("codex", blob)).toBeNull();
+  });
+
+  it("D-negative: PowerShell NativeCommandError wrapper does not park the session", () => {
+    const line = "NativeCommandError: authentication required";
+    expect(classify("claude", line)).toBeNull();
+    expect(classifyInteractive("claude", line)).toBeNull();
+  });
+
+  it("D: real provider auth expiry still classifies after the negative guard", () => {
+    expect(classify("codex", "Not logged in. Please run `codex login`.")?.kind).toBe("AUTH_EXPIRED");
+    expect(classifyInteractive("claude", "Please log in to continue")?.kind).toBe("AUTH_EXPIRED");
   });
 
   it("F: context window exhaustion is not treated as a subscription reset", () => {

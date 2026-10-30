@@ -27,6 +27,15 @@ export interface TextRule {
 
 export type ProviderId = "codex" | "claude" | "gemini";
 
+/**
+ * Auth words that come from tooling/infrastructure rather than the provider
+ * session: MCP transport logs, rmcp worker "AuthRequired" noise, and
+ * PowerShell's NativeCommandError wrapper. Parking a live coding session for
+ * these wastes a manual intervention and can strand the session in
+ * WAITING_FOR_USER even though the provider login is healthy.
+ */
+export const AUTH_FALSE_POSITIVE = /rmcp::transport|\bMCP\b[^\n]{0,80}\bauth|worker[^\n]{0,80}\bAuthRequired\b|NativeCommandError/i;
+
 const COMPLETION_RULES: TextRule[] = [
   { kind: "COMPLETED", pattern: /\b(?:task\s+)?(?:is\s+)?comp(?:leted|ete|lètes)\d?\b/i, confidence: 0.7 },
   { kind: "COMPLETED", pattern: /\bcompleted successfully\b/i, confidence: 0.9 },
@@ -55,8 +64,8 @@ const SHARED_LIMIT_RULES: TextRule[] = [
   // C — network
   { kind: "NETWORK", pattern: /\bECONNRESET\b|\bENOTFOUND\b|\bECONNREFUSED\b|network error|connection (?:reset|refused|timed out)/i, confidence: 0.8 },
   { kind: "NETWORK", pattern: /fetch failed|socket hang up|ETIMEDOUT/i, confidence: 0.8 },
-  // D — auth
-  { kind: "AUTH_EXPIRED", pattern: /not logged in|please (?:log ?in|sign ?in)|authentication (?:required|failed|expired)|unauthorized|invalid api key|invalid token|credentials? (?:expired|required)/i, confidence: 0.9 },
+  // D — auth (MCP/tooling auth noise is not a provider-session expiry)
+  { kind: "AUTH_EXPIRED", pattern: /not logged in|please (?:log ?in|sign ?in)|authentication (?:required|failed|expired)|unauthorized|invalid api key|invalid token|credentials? (?:expired|required)/i, confidence: 0.9, negative: AUTH_FALSE_POSITIVE },
   // E — billing
   { kind: "BILLING", pattern: /insufficient (?:credits?|funds?|balance)|credit limit|payment (?:method|failed)|billing/i, confidence: 0.85 },
   // F — context window

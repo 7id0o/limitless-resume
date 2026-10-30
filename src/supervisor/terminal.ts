@@ -43,14 +43,17 @@ export async function attachInteractiveAsync(spec: LaunchSpec, log: Logger): Pro
     log.warn("stdin is not a TTY; running without interactive input forwarding");
   }
   const factory = new AgentProcessFactory(log);
-  const { proc, write, onData } = await factory.spawn(spec);
+  const { proc, write, onData, onErr } = await factory.spawn(spec);
   // Live resizing: propagate every parent-terminal dimension change into the
   // child ConPTY (menus/wrapping keep matching the real window).
   const detachResize = forwardResizes(proc.resize, process.stdout as unknown as Parameters<typeof forwardResizes>[1]);
 
   // Forward child output to our stdout (colors and ANSI preserved via PTY).
+  // Pipe-fallback stderr goes to our stderr, never into the supervised stdout
+  // stream (stderr must not confirm delivery or masquerade as agent output).
   const forward = (chunk: string | Buffer) => process.stdout.write(String(chunk));
   onData(forward);
+  onErr(chunk => process.stderr.write(String(chunk) + "\n"));
 
   // Forward user input (raw TTY mode so Ctrl+C reaches the child, not us).
   const onStdin = (buf: Buffer) => write(buf.toString("utf8"));

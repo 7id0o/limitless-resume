@@ -12,6 +12,9 @@
  *                                  stays consistent and recoverable; on POSIX
  *                                  the graceful handler releases ownership
  *                                  and exits 0
+ *   4. hard crash (SIGKILL)      → a NEW supervisor adopts the dead owner's
+ *                                  session and resumes the EXACT conversation
+ *                                  exactly once
  * Everything runs against the BUILT CLI (bin/limitless.mjs → dist) with the
  * in-repo mock agent. No real provider quota is used.
  */
@@ -26,6 +29,8 @@ import type { SessionRecord, SessionState } from "../../src/core/types.ts";
 import type { AppConfig } from "../../src/core/types.ts";
 import type { ProviderId } from "../../src/detect/rules.ts";
 import { killTreePid } from "../../src/supervisor/treeKill.ts";
+import { SessionManager } from "../../src/supervisor/manager.ts";
+import { StructuredLogger } from "../../src/logging/logger.ts";
 import { writeMockLauncher, testConfig, waitFor, rmRfRetry, killFixtureProcs } from "./helpers.ts";
 
 const projectRoot = fileURLToPath(new URL("../..", import.meta.url));
@@ -182,5 +187,54 @@ describe("foreground headless CLI lifecycle", () => {
     // unconditional termination orphans it and its cwd would lock the ws —
     // clear it so afterEach cleanup is not blocked.
     if (childPid && isPidAlive(childPid)) { try { await killTreePid(childPid, 3_000); } catch { /* best-effort */ } }
+  });
+
+  it("4 · hard crash (SIGKILL) while WAITING_FOR_RESET → a NEW supervisor adopts the dead owner's session and resumes the EXACT conversation exactly once", async () => {
+    makeFixture("codex", "quota-with-reset", { autoResume: true, marginMs: 100, postResetMs: 0 });
+    // Long enough that the CLI is still parked when the kill lands (the
+    // default 2s would let the original supervisor resume first).
+    const savedReset = process.env.LIMITLESS_MOCK_RESET_SECONDS;
+    process.env.LIMITLESS_MOCK_RESET_SECONDS = "8";
+    const managers: SessionManager[] = [];
+    try {
+      const cli = spawnHeadlessCli();
+      const id = await cliSessionId();
+      const parked = await waitStoreState(id, "WAITING_FOR_RESET", 45_000);
+      expect(isPidAlive(cli.pid)).toBe(true);
+      expect(parked.nextWakeAtMs).toBeDefined();
+      expect(parked.sessionRef).toBeDefined();
+      const refBefore = parked.sessionRef!;
+      expect(fx.store.countResumeOps(id)).toBe(0);
+      expect(fx.store.ownerInfo(id)?.pid).toBe(cli.pid);
+
+      // Hard crash: no shutdown hook, no release, no chance to run onAgentExit.
+      process.kill(cli.pid, "SIGKILL");
+      const r = await Promise.race([cli.exited, hangAfter(15_000)]);
+      if (r === "still-running") throw new Error("CLI survived SIGKILL");
+      await waitFor(() => !isPidAlive(cli.pid), 10_000);
+      // The dead owner's row must be adoptable by a DIFFERENT process.
+      await waitFor(() => fx.store.findOrphanable().some(o => o.id === id), 10_000);
+
+      const log = new StructuredLogger({ level: "error", quiet: true, timestamps: false });
+      const mgr = new SessionManager(fx.cfg, fx.store, undefined, log);
+      managers.push(mgr);
+      const recovered = await mgr.recoverAndSupervise();
+      expect(recovered).toContain(id);
+
+      // The recovered supervisor must wake from the PERSISTED plan (no help
+      // from the dead process) and resume the SAME conversation exactly once.
+      await waitStoreState(id, "COMPLETED", 45_000);
+      expect(fx.store.countResumeOps(id)).toBe(1);
+      const opId = fx.store.getSession(id)!.resumeOpId;
+      expect(opId).toBeDefined();
+      const op = fx.store.resumeOp(opId!);
+      expect(op).toBeDefined();
+      expect(op!.command).toContain(refBefore);
+      expect(fx.store.getSession(id)!.sessionRef).toBe(refBefore);
+    } finally {
+      for (const m of managers) { try { m.dispose(); } catch { /* best-effort */ } }
+      if (savedReset === undefined) delete process.env.LIMITLESS_MOCK_RESET_SECONDS;
+      else process.env.LIMITLESS_MOCK_RESET_SECONDS = savedReset;
+    }
   });
 });

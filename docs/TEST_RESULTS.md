@@ -6,15 +6,28 @@ Update 2026-10-22 (UI + desktop shell round: control-plane hardening for the bro
 Update 2026-10-23 (exact-session repair round: Codex TUI identity precreation via `codex app-server`, dated reset times, Windows ConPTY kill crash).
 Update 2026-10-27 (interactive CLI identity precreation, full-suite build/lock race fixes, first real exact-thread continuation delivery under the daemon).
 Update 2026-10-28 (release hardening: zod 4.6.7 migration, UI assets verified in the npm tarball, direct exact-thread resume completed, npm beta publish completed, 0.1.1 docs/metadata patch prepared).
+Update 2026-10-30 (production-hardening round: P0 quota-exit and duplicate-event fixes, true SIGKILL crash/restart recovery proven end-to-end, full suite 275 passed).
 
-## Summary (current — 2026-10-28)
+## Summary (current — 2026-10-30)
 
 | Suite | Files | Tests | Result |
 |---|---|---|---|
-| Full repository suite (unit + mock e2e + real-process e2e + real-CLI integration) | 34 | 265 active + 6 skipped | ✅ 265 passed, 6 skipped, 0 failed |
+| Full repository suite (unit + mock e2e + real-process e2e + real-CLI integration) | 34 | 275 active + 6 skipped | ✅ 275 passed, 6 skipped, 0 failed |
 | Clean-install copy (same sources before the two test-only additions) | 32 | 262 active + 6 skipped | ✅ 262 passed, 6 skipped, 0 failed |
 
-Typecheck (`tsc --noEmit`), build (`tsc -p`), and `ui:build` clean. The 6 skips are the intentionally gated billed-call integration tests (`LIMITLESS_ALLOW_REAL=1`). The Windows run prints benign `AttachConsole failed` lines from node-pty's console-list helper after short-lived PTYs exit; no test failed and no supervisor crashed. The full suite was re-run green after the zod `4.6.7` upgrade; counts are unchanged.
+Typecheck (`tsc --noEmit`), build (`tsc -p`), and `ui:build` clean. The 6 skips are the intentionally gated billed-call integration tests (`LIMITLESS_ALLOW_REAL=1`). The Windows run prints benign `AttachConsole failed` lines from node-pty's console-list helper after short-lived PTYs exit; no test failed and no supervisor crashed. The full suite was re-run green after the zod `4.6.7` upgrade and again after the production-hardening round: **34 files, 275 passed, 6 skipped (281 total), 0 failed, 77.50s**.
+
+## Production-hardening round (2026-10-30)
+
+Two supervisor P0 defects were closed with regressions on the originally-broken execution paths, and the previously unproven crash/restart path is now proven end-to-end.
+
+| # | Defect | Root cause → fix | Regression tests |
+|---|---|---|---|
+| 1 | A session could be stranded in `RUNNING` when the agent exited immediately after reporting quota exhaustion | `onAgentExit` now checks `lastKind === "QUOTA_EXHAUSTED"`: if a wake is already planned (`nextWakeAtMs` or a pending `quota-reset` timer) the session state is preserved for the scheduled resume; otherwise it parks `WAITING_FOR_USER` and notifies `recovery-failed` instead of pretending the session is still running | `tests/e2e/audit-fixes.test.ts`: the `weak-quota-exit` mock (weak quota, clean exit 0) parks with `WAITING_FOR_USER`, no wake, zero resume ops, exactly one QUOTA event; the planned-retain case stays `RUNNING` and does not notify |
+| 2 | Non-INFO events were appended twice (once in `handleLine`, once in `applyEvent`) | `applyEvent` is the single persistence sink for text, structured, interactive-accumulator and confirmation paths; the INFO throttle keeps its one append | `tests/e2e/audit-fixes.test.ts` event-count assertions |
+| 3 | True crash/restart recovery was unproven | no production defect found — test 4 now proves the full path: a real CLI process is SIGKILLed while `WAITING_FOR_RESET`; a NEW `SessionManager.recoverAndSupervise()` discovers the dead-owner session through the same `findOrphanable()` path the daemon uses, claims it, wakes it, resumes the EXACT conversation, and completes | `tests/e2e/cli-lifecycle.test.ts` test 4 (11.7s in the full suite): exactly one resume op, exact `sessionRef`, `COMPLETED` |
+
+The wake path was independently proven: the new manager logged `"Resume successful — task continuing — continuation delivered via ...mock-codex.cmd (awaiting confirmation)"` followed by `"Session completed — codex session …"`, with no production patch needed for wake scheduling.
 
 ## Exact-session CLI + live delivery round (2026-10-27)
 
@@ -48,7 +61,7 @@ Typecheck (`tsc --noEmit`), build (`tsc -p`), and `ui:build` clean. The 6 skips 
 Treat `0.1.0` and `0.1.1` as beta/early-access. Do not promote either to GA yet. GA blockers:
 
 - A daemon-driven post-reset turn has not been re-observed; the daemon path is proven through exact-thread delivery and re-park, not a successful post-reset completion.
-- True crash/restart end-to-end recovery remains unproven.
+- ~~True crash/restart end-to-end recovery remains unproven.~~ Closed 2026-10-30: test 4 SIGKILLs a real CLI during `WAITING_FOR_RESET` and a new manager recovers the exact conversation through the daemon's discovery path. Residual: the daemon OS process itself and a real post-reset turn under it remain unobserved.
 - Interactive-exit semantics are unresolved: a mock TUI exit `0` currently yields `WAITING_FOR_USER`, not `COMPLETED`.
 - The exact-thread `codex exec resume` command exit code was not captured, and the `rmcp` stderr auth error is untriaged.
 - Older Codex `thread/name/set` behavior and `codex --yolo resume` flag ordering remain unproven.

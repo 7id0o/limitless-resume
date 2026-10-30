@@ -1,5 +1,5 @@
 import type { ClassifiedEvent, EvidenceSource, EventKind } from "../core/types.ts";
-import { AUTO_RESUME_THRESHOLD, RULESET_VERSION, rulesFor, type ProviderId, type TextRule } from "./rules.ts";
+import { AUTH_FALSE_POSITIVE, AUTO_RESUME_THRESHOLD, RULESET_VERSION, rulesFor, type ProviderId, type TextRule } from "./rules.ts";
 
 /**
  * Rate-limit classifier (spec §5): structured provider events (trusted) take
@@ -137,20 +137,21 @@ export function kindRequiresUserAttention(kind: EventKind): boolean {
  * Completion in interactive mode is determined on process exit instead.
  */
 export function classifyInteractive(provider: ProviderId, line: string): ClassifiedEvent | null {
-  const tuiRules: Array<{ kind: EventKind; re: RegExp; confidence: number }> = [
+  const tuiRules: Array<{ kind: EventKind; re: RegExp; confidence: number; negative?: RegExp }> = [
     { kind: "QUOTA_EXHAUSTED", re: /you(?:'ve| have)? hit your usage limit/i, confidence: 0.95 },
     { kind: "QUOTA_EXHAUSTED", re: /usage limit (?:has been )?reached/i, confidence: 0.95 },
     { kind: "QUOTA_EXHAUSTED", re: /limit reached ∙/i, confidence: 0.9 },
     { kind: "QUOTA_EXHAUSTED", re: /claude usage limit reached/i, confidence: 0.95 },
     { kind: "QUOTA_EXHAUSTED", re: /429\s+RESOURCE_EXHAUSTED/i, confidence: 0.95 },
     { kind: "QUOTA_EXHAUSTED", re: /quota exceeded for quota metric/i, confidence: 0.95 },
-    { kind: "AUTH_EXPIRED", re: /not logged in|please (?:log ?in|sign ?in)|authentication (?:required|failed|expired)|invalid api key|invalid token/i, confidence: 0.9 },
+    { kind: "AUTH_EXPIRED", re: /not logged in|please (?:log ?in|sign ?in)|authentication (?:required|failed|expired)|invalid api key|invalid token/i, confidence: 0.9, negative: AUTH_FALSE_POSITIVE },
     { kind: "BILLING", re: /insufficient (?:credits?|funds?|balance)|payment (?:method|failed)|credit limit/i, confidence: 0.9 },
     { kind: "APPROVAL_REQUIRED", re: /do you want to (?:proceed|allow|make this edit|create|run)|need your (?:permission|approval)|\[y\/n\]/i, confidence: 0.9 },
     { kind: "CONTEXT_EXHAUSTED", re: /context (?:window|length) (?:exceeded|full|limit)|maximum context length/i, confidence: 0.9 },
   ];
   void provider; // TUI rules are provider-agnostic; shared wording settles most vendors
   for (const r of tuiRules) {
+    if (r.negative?.test(line)) continue;
     if (r.re.test(line)) {
       return { kind: r.kind, confidence: r.confidence, source: "text", summary: `${r.kind.toLowerCase().replace(/_/g, " ")} (interactive)`, raw: headTail(line, 90, 90), rulesetVersion: RULESET_VERSION };
     }
