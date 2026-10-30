@@ -59,7 +59,14 @@ async function waitForState(id: string, target: SessionState | SessionState[], t
 }
 
 interface RunSup { session: SessionRecord; sup: SessionSupervisor; mgr: SessionManager; bin: string; ws: string }
-async function startSup(provider: ProviderId, ws: string, scenario: string, opts: { taskPrompt?: string; interactive?: boolean; sessionArgs?: string[]; autoResume?: boolean } = {}): Promise<RunSup> {
+interface StartOpts {
+  taskPrompt?: string;
+  interactive?: boolean;
+  sessionArgs?: string[];
+  autoResume?: boolean;
+  beforeStart?: (sup: SessionSupervisor, session: SessionRecord) => void;
+}
+async function startSup(provider: ProviderId, ws: string, scenario: string, opts: StartOpts = {}): Promise<RunSup> {
   const bin = writeMockLauncher(ws, provider, scenario);
   const mgr = makeMgr(provider, bin, {}, opts.autoResume ?? true);
   const session = store.createSession({
@@ -71,6 +78,7 @@ async function startSup(provider: ProviderId, ws: string, scenario: string, opts
   sup.taskPrompt = opts.taskPrompt;
   sup.adapterArgs = opts.sessionArgs;
   sups.push(sup);
+  opts.beforeStart?.(sup, session);
   await sup.start();
   return { session, sup, mgr, bin, ws };
 }
@@ -421,5 +429,117 @@ describe("audit defect 3 — manager.cancel genuinely terminates the child", () 
     expect(rec.state).toBe("CANCELLED");
     expect(isPidAlive(pid)).toBe(false);
     expect(store.ownerInfo(session.id)).toBeUndefined();
+  });
+});
+
+/* ================= P0: stderr is never delivery/completion evidence ================= */
+
+describe("P0 — stderr-only output cannot confirm or complete a session", () => {
+  it("confirmation-shaped stderr never confirms; the silent resume parks unconfirmed", async () => {
+    const ws = mkdtempSync(join(root, "ws-stderr-"));
+    const { session } = await startSup("codex", ws, "stderr-only", { taskPrompt: "stderr is not evidence" });
+    await waitForState(session.id, "WAITING_FOR_RESET");
+    await clock.advance(store.getSession(session.id)!.nextWakeAtMs! - clock.nowMs() + 5);
+    await waitFor(() => store.countResumeOps(session.id) >= 1, 25_000);
+    const rec = await waitForState(session.id, "WAITING_FOR_USER", 25_000);
+    expect(rec.stateReason ?? rec.lastError ?? "").toMatch(/unconfirmed/i);
+    expect(store.countResumeOps(session.id)).toBe(1);
+
+    // Parked for the user: time alone must never trigger a blind resend.
+    await clock.advance(24 * 3600 * 1000);
+    await new Promise(r => setTimeout(r, 300));
+    expect(store.countResumeOps(session.id)).toBe(1);
+    expect(store.getSession(session.id)!.state).toBe("WAITING_FOR_USER");
+  });
+
+  it("rmcp/MCP auth noise on stderr does not park a healthy resumed session", async () => {
+    const ws = mkdtempSync(join(root, "ws-stderr-auth-"));
+    const { session } = await startSup("codex", ws, "stderr-auth-noise", { taskPrompt: "noise must not park" });
+    await waitForState(session.id, "WAITING_FOR_RESET");
+    await clock.advance(store.getSession(session.id)!.nextWakeAtMs! - clock.nowMs() + 5);
+    await waitForState(session.id, "COMPLETED", 25_000);
+    expect(store.countResumeOps(session.id)).toBe(1);
+  });
+});
+
+/* ================= P0: resumeNow goes through the state machine ================= */
+
+describe("P0 — manual resumeNow is state-machine checked", () => {
+  it("refuses while the supervisor is stopping and leaves state untouched", async () => {
+    const ws = mkdtempSync(join(root, "ws-resume-now-"));
+    const { session, sup } = await startSup("codex", ws, "quota-with-reset", { taskPrompt: "stopping guard", autoResume: false });
+    await waitForState(session.id, "WAITING_FOR_RESET");
+    (sup as unknown as { stopping: boolean }).stopping = true;
+    const r = await sup.resumeNow("manual probe");
+    expect(r.ok).toBe(false);
+    expect(r.detail).toContain("stopping");
+    expect(store.getSession(session.id)!.state).toBe("WAITING_FOR_RESET");
+    expect(store.countResumeOps(session.id)).toBe(0);
+  });
+
+  it("delivers exactly ONE continuation even with autoResume disabled", async () => {
+    const ws = mkdtempSync(join(root, "ws-resume-now2-"));
+    const { session, sup } = await startSup("codex", ws, "quota-with-reset", { taskPrompt: "resume now", autoResume: false });
+    await waitForState(session.id, "WAITING_FOR_RESET");
+    const r = await sup.resumeNow("user asked now");
+    expect(r.ok).toBe(true);
+    await waitForState(session.id, "COMPLETED", 25_000);
+    expect(store.countResumeOps(session.id)).toBe(1);
+    expect((store.getSession(session.id) as { manualWake?: boolean }).manualWake).toBe(false); // consumed
+  });
+});
+
+describe("P0 — weak quota evidence followed by a clean agent exit", () => {
+  it("parks for the user instead of stranding a session with no child and no wake", async () => {
+    const ws = mkdtempSync(join(root, "ws-weak-quota-"));
+    let notified: Array<{ event: string; detail?: string }> = [];
+    const { session } = await startSup("codex", ws, "weak-quota-exit", {
+      taskPrompt: "weak quota exit",
+      beforeStart: (sup) => {
+        notified = [];
+        const ctx = ctxOf(sup);
+        ctx.notifier.notify = ((event: string, detail?: string) => {
+          notified.push({ event, detail });
+        }) as unknown as typeof ctx.notifier.notify;
+      },
+    });
+    const rec = await waitForState(session.id, "WAITING_FOR_USER");
+    expect(rec.nextWakeAtMs).toBeUndefined();
+    expect(rec.stateReason ?? "").toMatch(/no scheduled reset/i);
+    expect(store.countResumeOps(session.id)).toBe(0);
+    expect(notified.some(n => n.event === "recovery-failed")).toBe(true);
+    // Single event sink: the weak limit line is persisted exactly once.
+    const quotaRows = store.eventsFor(session.id).filter(e => e.kind === "QUOTA_EXHAUSTED");
+    expect(quotaRows).toHaveLength(1);
+    expect(quotaRows[0].source).toBe("text");
+    expect(quotaRows[0].confidence).toBeCloseTo(0.55, 5);
+  });
+
+  it("retains the session when a quota reset plan is already pending", async () => {
+    const ws = mkdtempSync(join(root, "ws-weak-quota-planned-"));
+    const wakeAt = clock.nowMs() + 600_000;
+    let notified: Array<{ event: string; detail?: string }> = [];
+    const { session } = await startSup("codex", ws, "weak-quota-exit", {
+      taskPrompt: "weak quota exit with plan",
+      beforeStart: (sup, s) => {
+        notified = [];
+        const ctx = ctxOf(sup);
+        ctx.notifier.notify = ((event: string, detail?: string) => {
+          notified.push({ event, detail });
+        }) as unknown as typeof ctx.notifier.notify;
+        store.updateSession(s.id, { lastKind: "QUOTA_EXHAUSTED", nextWakeAtMs: wakeAt });
+        ctx.scheduler.schedule(s.id, wakeAt, "quota-reset", () => {});
+      },
+    });
+    await waitFor(
+      () => store.tailAudit(200).some(a => a.action === "agent-exit" && (a.detail ?? "").includes(session.id)),
+      20_000,
+    );
+    await new Promise(r => setTimeout(r, 100));
+    const rec = store.getSession(session.id)!;
+    expect(rec.state).toBe("RUNNING");
+    expect(rec.nextWakeAtMs).toBe(wakeAt);
+    expect(store.countResumeOps(session.id)).toBe(0);
+    expect(notified.some(n => n.event === "recovery-failed")).toBe(false);
   });
 });

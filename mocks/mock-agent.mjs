@@ -11,7 +11,8 @@
  * Behavior is driven by an env var LIMITLESS_MOCK_SCENARIO:
  *   completion | quota-with-reset | quota-persistent | quota-no-reset
  *   auth-fail | approval-pending | crash-after-limit | lossy-continue
- *   sleep-long | version-drift | quota-twice | tui-quiet
+ *   sleep-long | version-drift | quota-twice | tui-quiet | stderr-only
+ *   | stderr-auth-noise | weak-quota-exit
  *
  * tui-quiet is an interactive-TUI fixture: it answers --version, stays quiet
  * (no structured thread.started) and exits cleanly after a short delay.
@@ -212,6 +213,16 @@ switch (scenario) {
         ["Usage limit reached."]);
     process.exitCode = 137; break; // hard-kill style exit after reporting the limit
   }
+  case "weak-quota-exit": {
+    // Weak/ambiguous limit signal followed by a CLEAN exit: the supervisor must
+    // not infer COMPLETED, and with no reset plan it must park the session for
+    // manual resume instead of stranding it with no child and no wake.
+    const s = saveSession(); REF = s.ref;
+    out(provider === "codex" ? [codexStarted(s.ref), "up interrupted"] :
+        provider === "claude" ? [claudeInit(s.ref), "to continue, shall I retry?"] :
+        [geminiHeader(), "request failed. retry later"]);
+    process.exitCode = 0; break;
+  }
   case "lossy-continue": {
     const s = saveSession(); REF = s.ref;
     if (resuming) {
@@ -263,6 +274,31 @@ switch (scenario) {
         provider === "claude" ? [claudeInit(s.ref), claudeResult(true, "second resume completed all tasks")] :
         [geminiHeader(), "Second resume — Task completed successfully."]);
     process.exitCode = 0; break;
+  }
+  case "stderr-only": {
+    // stderr is NOT evidence: confirmation-shaped lines on stderr must never
+    // confirm a continuation, complete a session, or supply identity.
+    const s = saveSession(); REF = s.ref;
+    if (resuming) {
+      await sleep(Number(process.env.LIMITLESS_MOCK_SLEEP_MS ?? 500));
+      console.error(codexStarted(s.ref));
+      console.error(codexCompleted());
+      process.exitCode = 0; break;
+    }
+    out([codexStarted(s.ref), codexQuota()]);
+    process.exitCode = 1; break;
+  }
+  case "stderr-auth-noise": {
+    // MCP/tooling auth noise on stderr must not park a healthy session.
+    const s = saveSession(); REF = s.ref;
+    if (resuming) {
+      console.error("2026-10-18T12:42:11.705794Z ERROR rmcp::transport::worker: worker quit with fatal: Transport channel closed, when AuthRequired");
+      await sleep(Number(process.env.LIMITLESS_MOCK_SLEEP_MS ?? 500));
+      out([codexStarted(s.ref), codexActivity("resumed despite stderr noise"), codexCompleted()]);
+      process.exitCode = 0; break;
+    }
+    out([codexStarted(s.ref), codexQuota()]);
+    process.exitCode = 1; break;
   }
   case "tui-quiet": {
     // Interactive TUI fixture: no structured thread.started, clean short exit.

@@ -70,10 +70,24 @@ export interface AgentProcess {
   resize?(cols: number, rows: number): void;
 }
 
+export interface SpawnResult {
+  proc: AgentProcess;
+  write: (data: string) => void;
+  /** stdout lines (line-buffered; trailing partial line flushed on close). */
+  onData: (cb: (chunk: Buffer | string) => void) => void;
+  /**
+   * stderr lines (line-buffered; trailing partial line flushed on close).
+   * Never merged into stdout: stderr noise must not confirm a resume delivery
+   * or masquerade as an auth failure. PTYs merge the streams by design, so
+   * this is a no-op there.
+   */
+  onErr: (cb: (chunk: Buffer | string) => void) => void;
+}
+
 export class AgentProcessFactory {
   constructor(private log: Logger) {}
 
-  async spawn(spec: LaunchSpec): Promise<{ proc: AgentProcess; write: (data: string) => void; onData: (cb: (chunk: Buffer | string) => void) => void }> {
+  async spawn(spec: LaunchSpec): Promise<SpawnResult> {
     if (spec.usePty && isPtyAvailable()) {
       return this.spawnPty(spec);
     }
@@ -83,7 +97,7 @@ export class AgentProcessFactory {
     return this.spawnPipe(spec);
   }
 
-  private spawnPipe(spec: LaunchSpec): { proc: AgentProcess; write: (data: string) => void; onData: (cb: (chunk: Buffer | string) => void) => void } {
+  private spawnPipe(spec: LaunchSpec): SpawnResult {
     let child: ReturnType<typeof spawn>;
     try {
       // Argument fidelity (spec §1.1): NEVER spawn with shell:true — cmd.se
@@ -115,28 +129,49 @@ export class AgentProcessFactory {
     } catch (e) {
       this.log.error("pipe spawn failed", { argv: spec.argv.join(" "), cwd: spec.cwd, error: String(e) });
       const exited = Promise.resolve({ code: -1, signal: null, ptError: e as Error });
-      return { proc: { pid: undefined, exited, kill: () => {} }, write: () => {}, onData: () => {} };
+      return {
+        proc: { pid: undefined, exited, kill: () => {} },
+        write: () => {},
+        onData: () => {},
+        onErr: () => {},
+      };
     }
     this.log.debug("child spawned (pipe)", { argv: spec.argv.join(" "), pid: child.pid });
-    const listeners: Array<(c: Buffer | string) => void> = [];
-    let pending = "";
-    const onData = (cb: (c: Buffer | string) => void) => { listeners.push(cb); };
-    const pump = (chunk: Buffer | string) => {
+    const stdoutListeners: Array<(c: Buffer | string) => void> = [];
+    const stderrListeners: Array<(c: Buffer | string) => void> = [];
+    let stdoutPending = "";
+    let stderrPending = "";
+    let closed = false;
+    const onData = (cb: (c: Buffer | string) => void) => { stdoutListeners.push(cb); };
+    const onErr = (cb: (c: Buffer | string) => void) => { stderrListeners.push(cb); };
+    const emitLine = (listeners: Array<(c: Buffer | string) => void>, line: string) => {
+      for (const cb of listeners) cb(line);
+    };
+    const pump = (listeners: Array<(c: Buffer | string) => void>, chunk: Buffer | string, stream: "stdout" | "stderr") => {
+      let pending = stream === "stdout" ? stdoutPending : stderrPending;
       pending += chunk.toString();
       const lines = pending.split(/\r?\n/);
       pending = lines.pop()!;
-      for (const l of lines) {
-        for (const cb of listeners) cb(l);
-      }
+      if (stream === "stdout") stdoutPending = pending; else stderrPending = pending;
+      for (const l of lines) emitLine(listeners, l);
     };
-    child.stdout?.on("data", pump);
-    child.stderr?.on("data", c => pump(c));
+    const flush = () => {
+      if (closed) return;
+      closed = true;
+      if (stdoutPending.length > 0) emitLine(stdoutListeners, stdoutPending);
+      if (stderrPending.length > 0) emitLine(stderrListeners, stderrPending);
+      stdoutPending = "";
+      stderrPending = "";
+    };
+    child.stdout?.on("data", c => pump(stdoutListeners, c, "stdout"));
+    child.stderr?.on("data", c => pump(stderrListeners, c, "stderr"));
 
     // "close" fires after stdio streams are flushed — "exit" can beat the last
-    // stdout chunks on Windows, losing the tail of the stream.
+    // stdout chunks on Windows, losing the tail of the stream. Flush partial
+    // lines synchronously BEFORE resolving so exit handling sees every byte.
     const exited = new Promise<ExitInfo>(resolve => {
-      child.on("close", (code, sig) => resolve({ code, signal: sig ?? null }));
-      child.on("error", err => resolve({ code: -1, signal: null, ptError: err }));
+      child.on("close", (code, sig) => { flush(); resolve({ code, signal: sig ?? null }); });
+      child.on("error", err => { flush(); resolve({ code: -1, signal: null, ptError: err }); });
     });
     const proc: AgentProcess = {
       pid: child.pid,
@@ -149,10 +184,11 @@ export class AgentProcessFactory {
         try { child.stdin?.write(d); } catch { /* stream gone */ }
       },
       onData,
+      onErr,
     };
   }
 
-  private async spawnPty(spec: LaunchSpec): Promise<{ proc: AgentProcess; write: (data: string) => void; onData: (cb: (chunk: Buffer | string) => void) => void }> {
+  private async spawnPty(spec: LaunchSpec): Promise<SpawnResult> {
     let pty: any;
     try {
       pty = require_("node-pty");
@@ -208,6 +244,8 @@ export class AgentProcessFactory {
         },
         write: (d: string) => { try { p.write(d); } catch { /* pty gone */ } },
         onData,
+        // PTYs merge stderr into the terminal stream by design.
+        onErr: () => {},
       };
     } catch (e) {
       this.log.warn("pty spawn failed, falling back to pipes", { error: String(e) });

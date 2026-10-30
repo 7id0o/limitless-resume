@@ -48,9 +48,13 @@ const PERSISTENCE_FAILURE_LIMIT = 5;
 /** Backoff band for persistence-failure heartbeats (bounded, jittered). */
 const PERSISTENCE_RETRY_MIN_MS = 1_000;
 const PERSISTENCE_RETRY_MAX_MS = 2_000;
+/** Grace period before a terminal session's still-alive child is killed. */
+const TERMINAL_CHILD_GRACE_MS = 30_000;
 
 export class SessionSupervisor {
   private outputBytes = 0;
+  /** stderr carry-over; stderr is NEVER evidence of delivery or completion. */
+  private stderrBuf = "";
   private activeChildPid?: number;
   /** Monotonic child token: only the newest child's exit mutates state. */
   private childToken = 0;
@@ -59,6 +63,10 @@ export class SessionSupervisor {
   private childKiller?: () => void;
   /** Handle for verified control-plane termination (cancel/pause). */
   private activeProc?: { exited: Promise<{ code: number | null; signal: string | null }> };
+  /** Set synchronously by stop/forceStop so an in-flight launch cannot resurrect the session. */
+  private stopping = false;
+  /** When the session reached a terminal state while its child was still alive. */
+  private terminalAtMs?: number;
   /**
    * Interactive terminal event accumulator (§3): reassembles multiline provider
    * interruption messages (the real Codex quota message spans two lines) across
@@ -105,13 +113,24 @@ export class SessionSupervisor {
     store.audit("supervisor-start", `session=${this.session.id}`);
 
     const res = this.res;
+    if (isTerminal(res.state) || res.state === "PAUSED" || res.state === "WAITING_FOR_USER") {
+      // User-controlled states must never be auto-adopted by a restarted
+      // supervisor: PAUSED means the user stopped supervision, and
+      // WAITING_FOR_USER means the agent is blocked on a human decision.
+      // Releasing the claim keeps the session resumable via the explicit CLI.
+      scheduler.cancel(this.session.id);
+      store.releaseSession(this.session.id);
+      store.audit("supervisor-start-skipped", `session=${this.session.id} state=${res.state}; requires explicit user action`);
+      this.log.info("supervisor start skipped: session requires explicit user action", { sessionId: this.session.id, state: res.state });
+      return;
+    }
     if (res.manualWake) {
       // One-shot manual resume intent survived a restart/handoff: replace the
       // reload wake with an immediate attempt (the flag itself is consumed by
       // wakeCheck, so exactly one authorized continuation follows).
       scheduler.schedule(this.session.id, clock.nowMs() + 100, "quota-reset", () => { void this.wakeCheck("manual resume requested"); });
     }
-    if ((res.state === "WAITING_FOR_RESET" || res.state === "PAUSED" || (res.state === "INITIALIZING" && res.sessionRef))) {
+    if (res.state === "WAITING_FOR_RESET" || (res.state === "INITIALIZING" && res.sessionRef)) {
       // Recovery path after supervisor restart (spec §9/§16-Test6).
       // Restore the persisted quota-pause fingerprint (Bug 7): without it a
       // restarted supervisor would skip external-change detection entirely.
@@ -140,10 +159,12 @@ export class SessionSupervisor {
   /**
    * Re-arm exactly one heartbeat timer (reason-keyed; the scheduler cancels a
    * pending "heartbeat" before scheduling, so duplicates are impossible).
-   * Terminal sessions are never re-armed: monitoring retired with the session.
+   * Terminal sessions are only re-armed while their child is still alive so
+   * the reaper can verify/kill it; ownership is never silently dropped while
+   * an agent process may still be running.
    */
   private rearmHeartbeat(delayMs = 5_000): void {
-    if (isTerminal(this.res.state)) return;
+    if (isTerminal(this.res.state) && !this.activeChildPid) return;
     this.ctx.scheduler.schedule(this.session.id, this.ctx.clock.nowMs() + delayMs, "heartbeat", () => { void this.heartbeatTick(); });
   }
 
@@ -154,6 +175,11 @@ export class SessionSupervisor {
    */
   async startWithAttach(attach: { pid?: number; onRaw(cb: (chunk: Buffer | string) => void): void; onExit(cb: (info: { code: number | null; signal: string | null }) => void): void }): Promise<void> {
     const { store, scheduler, clock } = this.ctx;
+    if (this.stopping || isTerminal(this.res.state) || this.res.state === "PAUSED" || this.res.state === "WAITING_FOR_USER") {
+      store.audit("supervisor-start-skipped", `session=${this.session.id} state=${this.res.state} (attached interactive)`);
+      this.log.info("attached supervisor start skipped: session requires explicit user action", { sessionId: this.session.id, state: this.res.state });
+      return;
+    }
     if (!store.claimSession(this.session.id, { heartbeatMs: 15_000 })) {
       this.fail("already owned by another running supervisor");
       return;
@@ -161,12 +187,16 @@ export class SessionSupervisor {
     store.audit("supervisor-start", `session=${this.session.id} (attached interactive)`);
     scheduler.schedule(this.session.id, clock.nowMs() + 5_000, "heartbeat", () => { void this.heartbeatTick(); });
 
+    if (!this.apply({ state: "RUNNING", reason: "attached interactive agent running" })) {
+      store.audit("supervisor-start-skipped", `session=${this.session.id} state=${this.res.state}; transition rejected (attached interactive)`);
+      store.releaseSession(this.session.id);
+      return;
+    }
     const token = ++this.childToken;
     this.activeChildPid = attach.pid;
     this.interactiveAccumulator = undefined; // one accumulator per child generation
     this.activeProc = { exited: new Promise(resolve => attach.onExit(exit => resolve(exit))) };
-    if (attach.pid) store.updateSession(this.session.id, { detachPid: attach.pid, state: "RUNNING" });
-    else store.updateSession(this.session.id, { state: "RUNNING" });
+    if (attach.pid) store.updateSession(this.session.id, { detachPid: attach.pid });
     this.outputBytes = 0;
 
     attach.onRaw(chunk => {
@@ -198,7 +228,7 @@ export class SessionSupervisor {
     if (this.tickInFlight) return; // prevent overlapping executions while a tick awaits
     this.tickInFlight = true;
     try {
-      if (isTerminal(this.res.state)) { store.releaseSession(this.session.id); return; }
+      if (isTerminal(this.res.state) && !this.activeChildPid) { store.releaseSession(this.session.id); return; }
       try {
         store.heartbeat(this.session.id);
         const wasDegraded = this.persistenceFailures > 0;
@@ -238,6 +268,14 @@ export class SessionSupervisor {
       // In degraded mode (failures just cleared below the limit) skip
       // continuation work until one clean write cycle passed.
       if (this.persistenceFailures > 0) return; // wait for a clean cycle (never reached: set to 0 above)
+      if (isTerminal(this.res.state)) {
+        // The session reached a terminal state while its child was still
+        // alive. Keep ownership (and heartbeat) until the child is verifiably
+        // gone, then release — otherwise a later daemon could adopt the
+        // session while the old agent still runs on the same workspace.
+        await this.reapTerminalChild();
+        return;
+      }
       // Cross-process control plane: execute any pending CLI cancel/pause first.
       await this.applyControlRequests();
       const res = this.res;
@@ -267,8 +305,52 @@ export class SessionSupervisor {
     }
   }
 
+  /**
+   * Terminal sessions whose child is still alive are not "done": the child is
+   * an orphaned agent client. Keep ownership while giving it a short grace
+   * window to exit on its own, then kill and verify before releasing.
+   */
+  private async reapTerminalChild(): Promise<void> {
+    const { store, clock, scheduler } = this.ctx;
+    const pid = this.activeChildPid;
+    if (!pid) {
+      this.terminalAtMs = undefined;
+      store.releaseSession(this.session.id);
+      return;
+    }
+    if (!isPidAlive(pid)) {
+      this.activeChildPid = undefined;
+      this.activeProc = undefined;
+      this.childKiller = undefined;
+      this.terminalAtMs = undefined;
+      store.updateSession(this.session.id, { detachPid: undefined });
+      store.releaseSession(this.session.id);
+      return;
+    }
+    const since = this.terminalAtMs ?? clock.nowMs();
+    this.terminalAtMs = since;
+    if (clock.nowMs() - since < TERMINAL_CHILD_GRACE_MS) {
+      this.rearmHeartbeat();
+      return;
+    }
+    const r = await killTreePid(pid, 5_000);
+    store.audit("terminal-child-kill", `session=${this.session.id} pid=${pid} killed=${r.killed} (${r.detail})`);
+    if (isPidAlive(pid)) {
+      store.updateSession(this.session.id, { lastError: `terminal session child pid ${pid} did not exit after kill — ${r.detail}` });
+      scheduler.schedule(this.session.id, clock.nowMs() + 5_000, "heartbeat", () => { void this.heartbeatTick(); });
+      return;
+    }
+    this.activeChildPid = undefined;
+    this.activeProc = undefined;
+    this.childKiller = undefined;
+    this.terminalAtMs = undefined;
+    store.updateSession(this.session.id, { detachPid: undefined });
+    store.releaseSession(this.session.id);
+  }
+
   async stop(_cancel?: boolean): Promise<{ verified: boolean; detail: string }> {
     const { scheduler, store } = this.ctx;
+    this.stopping = true;
     this.flushInteractive(); // no buffered interruption may be lost at teardown
     scheduler.cancel(this.session.id);
     // Real teardown: tree-kill the supervised child and VERIFY it is gone;
@@ -280,16 +362,18 @@ export class SessionSupervisor {
     if (pid) {
       const r = await killTreePid(pid, 5_000);
       detail = `child pid ${pid}: ${r.detail}`;
-      verified = r.killed && !isPidAlive(pid);
+      verified = !isPidAlive(pid);
       store.audit("child-tree-kill", `session=${this.session.id} pid=${pid} killed=${r.killed} (${r.detail})`);
       this.childKiller?.(); // belt & suspenders for attach-path wrappers
     }
     this.activeChildPid = undefined;
     this.childKiller = undefined;
     this.activeProc = undefined;
+    this.terminalAtMs = undefined;
     if (!verified) {
       // The child was NOT verifiably terminated: keep ownership and process
       // metadata so a retried control request / intervention still routes here.
+      this.stopping = false;
       store.updateSession(this.session.id, { lastError: `supervisor stop did not verify child termination — ${detail}` });
       store.audit("supervisor-stop-unverified", `session=${this.session.id} (${detail}); ownership and pid metadata PRESERVED`);
       return { verified: false, detail };
@@ -382,19 +466,22 @@ export class SessionSupervisor {
    * reports the OUTCOME (delivery/park), not a mere DB write.
    */
   async resumeNow(reason: string): Promise<{ ok: boolean; detail: string }> {
-    const { store, clock } = this.ctx;
+    const { clock } = this.ctx;
     const res = this.res;
+    if (this.stopping) return { ok: false, detail: "supervisor is stopping; manual resume refused" };
     if (isTerminal(res.state)) return { ok: false, detail: `session already terminal (${res.state})` };
     if (res.state === "RUNNING" || res.state === "RESUMING" || res.state === "CHECKING_AVAILABILITY") {
       return { ok: true, detail: "supervised agent already active; continuing to supervise it here" };
     }
-    store.updateSession(res.id, {
+    if (!this.apply({
       state: "WAITING_FOR_RESET",
-      stateReason: reason,
+      reason,
       wakeReason: "manual resume requested",
       manualWake: true,
       nextWakeAtMs: clock.nowMs(),
-    });
+    })) {
+      return { ok: false, detail: `manual resume rejected by state machine (state=${this.res.state})` };
+    }
     await this.wakeCheck(reason);
     const after = this.res;
     if (after.state === "RESUMING" || after.state === "RUNNING") {
@@ -406,6 +493,7 @@ export class SessionSupervisor {
   /** Terminate to a terminal/paused target with tree-kill + exit verification. */
   async forceStop(target: "CANCELLED" | "PAUSED", reason: string): Promise<{ verified: boolean; detail: string }> {
     const { store, scheduler, clock } = this.ctx;
+    this.stopping = true;
     scheduler.cancel(this.session.id);
     const pid = this.activeChildPid;
     let verified = true;
@@ -419,19 +507,17 @@ export class SessionSupervisor {
           const win = await Promise.race([this.activeProc.exited, new Promise<typeof loser>(resolve => setTimeout(() => resolve(loser), 2_000))]);
           if (win === loser) { verified = false; detail += "; exit event not observed"; }
         }
-        if (isPidAlive(pid)) { verified = false; detail += "; pid still alive"; }
-      } else {
-        verified = false;
       }
+      // A kill that reports false can still have won the race; the pid is the
+      // only source of truth. Never report success on `killed` alone.
+      if (isPidAlive(pid)) { verified = false; detail += "; pid still alive"; }
     }
-    this.childKiller?.();
-    this.childKiller = undefined;
-
     if (!verified) {
       // Failed-termination coherence (release-blocker): the DB must never say
       // the agent is stopped while the process is still alive. Keep the prior
       // state and ownership, record the failure, cancel every future wake, and
       // keep the heartbeat alive so a retried control request still reaches us.
+      this.stopping = false;
       store.updateSession(this.session.id, {
         lastError: `${reason} NOT completed: ${detail}`,
         nextWakeAtMs: undefined,
@@ -445,6 +531,8 @@ export class SessionSupervisor {
 
     this.activeChildPid = undefined;
     this.activeProc = undefined;
+    this.childKiller = undefined;
+    this.terminalAtMs = undefined;
     store.updateSession(this.session.id, { state: target, stateReason: reason, nextWakeAtMs: undefined, wakeReason: undefined, detachPid: undefined, manualWake: false });
     store.releaseSession(this.session.id);
     store.audit(`control-${target.toLowerCase()}`, `session=${this.session.id} verified (${detail})`);
@@ -456,6 +544,7 @@ export class SessionSupervisor {
   private async launch(kind: "fresh" | "resume", resumeOpts?: Omit<ResumeOptions, "sessionRef" | "continuation" | "workspace">): Promise<void> {
     const { adapter, store, config } = this.ctx;
     void resumeOpts;
+    if (this.stopping) return;
     const mode = (kind === "resume" ? "non-interactive" : this.ctx.interactive ? "interactive" : "non-interactive") as "interactive" | "non-interactive";
     const adapterArgs = this.adapterArgsForLaunch();
     const binOverride = config.providers[this.res.provider]?.bin;
@@ -471,6 +560,11 @@ export class SessionSupervisor {
         binOverride,
         log: this.log,
       });
+      // Identity precreation is async; a stop may have landed meanwhile.
+      if (this.stopping) {
+        store.audit("launch-abandoned", `session=${this.session.id}; stop observed during identity precreation`);
+        return;
+      }
     }
 
     const opts = {
@@ -487,29 +581,48 @@ export class SessionSupervisor {
     };
     if (opts.sessionRef && !this.res.sessionRef) store.updateSession(this.session.id, { sessionRef: opts.sessionRef });
     const spec = adapter.launch(opts);
-    store.updateSession(this.session.id, {
-      state: "RUNNING",
-      masterArgv: spec.argv.join(" "),
-      lastError: undefined,
-    });
+    if (!this.apply({ state: "RUNNING", reason: "agent launched" })) {
+      store.audit("launch-abandoned", `session=${this.session.id} state=${this.res.state}; launch not started (transition rejected)`);
+      return;
+    }
+    store.updateSession(this.session.id, { masterArgv: spec.argv.join(" "), lastError: undefined });
     this.log.info("launching agent", { sessionId: this.session.id, argv: spec.argv.join(" "), cwd: spec.cwd, mode: opts.mode });
     await this.spawn(spec, opts.mode);
+    // A stop may have landed while the child was spawning; the supervisor is
+    // already torn down, so kill the fresh child instead of leaving an orphan.
+    if (this.stopping) {
+      const pid = this.activeChildPid;
+      if (pid) {
+        const kill = await killTreePid(pid, 5_000);
+        if (isPidAlive(pid)) {
+          store.updateSession(this.session.id, { lastError: `stop raced launch; child ${pid} could not be verified dead` });
+          store.audit("launch-abandoned-race", `session=${this.session.id} pid=${pid} kill=${kill.detail}; child may still be alive`);
+        } else {
+          this.activeChildPid = undefined;
+          this.activeProc = undefined;
+          this.childKiller = undefined;
+          store.audit("launch-abandoned-race", `session=${this.session.id} pid=${pid} verified dead after stop raced launch`);
+        }
+      }
+    }
   }
 
   private async spawn(spec: { argv: string[]; cwd: string; usePty: boolean; streamFormat: "jsonl" | "text" }, mode: "interactive" | "non-interactive"): Promise<void> {
     const { store, clock } = this.ctx;
     const factory = new AgentProcessFactory(this.log);
-    const { proc, onData } = await factory.spawn(spec);
+    const { proc, onData, onErr } = await factory.spawn(spec);
     this.activeChildPid = proc.pid;
     this.activeProc = proc;
     const token = ++this.childToken;
     this.utf8acer = new Utf8ChunkDecoder();
     this.interactiveAccumulator = undefined; // one accumulator per child generation
+    this.stderrBuf = "";
     this.childKiller = () => { try { proc.kill("SIGKILL"); } catch { /* gone */ } };
     if (proc.pid) store.updateSession(this.session.id, { detachPid: proc.pid });
     this.outputBytes = 0;
 
     onData(chunk => { if (token === this.childToken && this.utf8acer) this.feedLines(chunk); });
+    onErr(chunk => { if (token === this.childToken) this.handleStderr(chunk); });
     void clock;
     proc.exited.then(info => {
       if (token !== this.childToken) {
@@ -543,6 +656,25 @@ export class SessionSupervisor {
     if (rest.trim().length === 0) return;
     this.outputBytes += rest.length;
     this.handleLine(rest);
+  }
+
+  /**
+   * stderr is a DIAGNOSTIC channel: it must never confirm continuation
+   * delivery, complete a session, or supply a session identity. It is still
+   * inspected for hard auth failures so an expired credential parks instead of
+   * retrying forever.
+   */
+  private handleStderr(chunk: Buffer | string): void {
+    this.stderrBuf += String(chunk);
+    const lines = this.stderrBuf.split(/\r?\n/);
+    this.stderrBuf = lines.pop() ?? "";
+    if (this.stderrBuf.length > 8000) this.stderrBuf = this.stderrBuf.slice(-8000);
+    for (const line of lines) {
+      if (line.trim().length === 0) continue;
+      this.log.debug("agent stderr", { sessionId: this.session.id, line: line.slice(0, 400) });
+      const ev = classify(this.res.provider as ProviderId, line);
+      if (ev?.kind === "AUTH_EXPIRED" && ev.confidence >= 0.75) this.humanize(ev);
+    }
   }
 
   private lineBuf = "";
@@ -635,6 +767,12 @@ export class SessionSupervisor {
               // op-state guard; calling bumpResumeCount here would multiply-count
               // one successful resumption (recorded 3x historically).
               this.ctx.coordinator.markConfirmed(op);
+              // The continuation is proven live: the session is running again,
+              // not merely "resuming". This also lets a later clean exit be
+              // classified as a normal completion instead of unconfirmed delivery.
+              if (this.res.state === "RESUMING") {
+                this.apply({ state: "RUNNING", reason: "resumed agent activity observed; continuation confirmed" });
+              }
               this.applyEvent({
                 kind: "INFO", confidence: 1, source: "structured",
                 summary: "resumed agent activity observed; continuation confirmed", rulesetVersion: 0,
@@ -654,7 +792,12 @@ export class SessionSupervisor {
       const rid = this.res.resumeOpId;
       if (rid) {
         const op = this.ctx.store.resumeOp(rid);
-        if (op && op.state === "sent-unconfirmed") this.ctx.coordinator.markConfirmed(op);
+        if (op && op.state === "sent-unconfirmed") {
+          this.ctx.coordinator.markConfirmed(op);
+          if (this.res.state === "RESUMING") {
+            this.apply({ state: "RUNNING", reason: "resumed agent output observed; continuation confirmed" });
+          }
+        }
       }
     }
     const ev = classify(this.res.provider as ProviderId, line);
@@ -665,7 +808,8 @@ export class SessionSupervisor {
       store.appendEvent({ sessionId: this.session.id, kind: "INFO", confidence: ev.confidence, source: ev.source, summary: ev.summary, raw: undefined });
       return;
     }
-    store.appendEvent({ sessionId: this.session.id, kind: ev.kind, confidence: ev.confidence, source: ev.source, summary: ev.summary, raw: ev.raw });
+    // Persistence happens once, inside applyEvent (the single event sink for
+    // text, structured, interactive-accumulator, and confirmation paths).
     this.applyEvent(ev);
   }
 
@@ -683,8 +827,9 @@ export class SessionSupervisor {
 
     if (ev.kind === "COMPLETED") {
       if (ev.source === "structured" || ev.confidence >= 0.8) {
-        this.markTerminalState("COMPLETED", ev.summary);
-        this.ctx.notifier.notify("session-completed", `${res.provider} session ${res.id.slice(0, 8)}`);
+        if (this.markTerminalState("COMPLETED", ev.summary)) {
+          this.ctx.notifier.notify("session-completed", `${res.provider} session ${res.id.slice(0, 8)}`);
+        }
       }
       return;
     }
@@ -773,11 +918,14 @@ export class SessionSupervisor {
     const res = this.res;
     const now = this.ctx.clock.nowMs();
     const cfg = this.ctx.config;
+    if (this.stopping || isTerminal(res.state) || res.state === "PAUSED" || res.state === "WAITING_FOR_USER") return;
     let basis: SessionRecord["resetBasis"];
     let at: number;
+    let resetForPlan: number | undefined;
 
     if (resetAtMs && resetAtMs > now) {
       at = resetAtMs;
+      resetForPlan = resetAtMs;
       // The provider-declared basis is authoritative when the event carries it
       // (provider wall-clock reset times must NOT be mislabeled as unix
       // epochs — release-blocker §3: the recorded basis is user-facing
@@ -788,6 +936,7 @@ export class SessionSupervisor {
       const parsed = parseResetTime(raw, now, { wallClockAssumesLocal: true });
       if (parsed.atMs && parsed.atMs > now) {
         at = parsed.atMs;
+        resetForPlan = parsed.atMs;
         basis = parsed.basis;
         this.log.info("parsed provider reset time", { sessionId: res.id, at: formatLocal(at), assumption: parsed.assumption });
       } else {
@@ -800,21 +949,30 @@ export class SessionSupervisor {
       basis = "conservative-policy";
     }
 
-    this.apply({ state: "RATE_LIMITED", reason: why });
-    this.fpAtQuota = fingerprint(res.workspace); // capture while agent is idle
-    this.ctx.store.setSessionFingerprint(res.id, JSON.stringify(this.fpAtQuota));
+    if (!this.apply({ state: "RATE_LIMITED", reason: why })) {
+      this.log.warn("quota wait rejected at rate-limited transition", { sessionId: res.id, state: res.state, why });
+      return;
+    }
     // The effective eligibility deadline for PROVIDER reset times:
     // providerReset + safety margin + extra post-reset delay (60s default).
     // Conservative-policy waits (`at` right-shifted from now) respect their own
     // self-imposed safety margin; the extra provider-reset delay doesn't apply — 
     // they already can't fire early by defination.
     const withMargin = basis === "conservative-policy" ? at : at + cfg.resumeSafetyMarginMs + cfg.postResetExtraDelayMs;
-    this.apply({
+    const applied = this.apply({
       state: "WAITING_FOR_RESET", reason: why,
-      resetAtMs: resetAtMs ?? undefined, resetBasis: basis,
+      resetAtMs: resetForPlan, resetBasis: basis,
       nextWakeAtMs: withMargin, wakeReason: why,
       usageWindow: res.usageWindow + 1,   // each legitimate quota wait consumes a window
     });
+    if (!applied) {
+      this.log.warn("quota wait rejected; no wake scheduled", { sessionId: res.id, state: this.res.state, why });
+      return;
+    }
+    // Capture only after the wait is durably planned, so a rejected transition
+    // cannot leave a continuity fingerprint for a wake that will never fire.
+    this.fpAtQuota = fingerprint(res.workspace);
+    this.ctx.store.setSessionFingerprint(res.id, JSON.stringify(this.fpAtQuota));
     this.ctx.store.appendEvent({ sessionId: res.id, kind: "INFO", confidence: 1, source: "inference", summary: `waiting until ${new Date(withMargin).toISOString()} (${why})` });
     this.ctx.notifier.notify(basis === "conservative-policy" ? "resume-scheduled" : "quota-exhausted",
       `next attempt at ${formatLocal(withMargin)} (in ${formatDuration(withMargin - now)})`);
@@ -840,28 +998,33 @@ export class SessionSupervisor {
   private async runWakeCheck(reason: string): Promise<void> {
     const { store, clock, scheduler, config, notifier, coordinator } = this.ctx;
     const res = this.res;
-    if (isTerminal(res.state) || res.state !== "WAITING_FOR_RESET") return;
+    if (this.stopping || isTerminal(res.state) || res.state !== "WAITING_FOR_RESET") return;
     void reason; // scheduling reason is opaque to the check itself
-    this.apply({ state: "CHECKING_AVAILABILITY", reason: "wake fired" });
+    if (!this.apply({ state: "CHECKING_AVAILABILITY", reason: "wake fired" })) return;
 
     // 1. budget guard (spec §13)
     if (res.budgetExpiresAtMs && clock.nowMs() > res.budgetExpiresAtMs) {
       this.apply({ state: "PAUSED", reason: "unattended budget exhausted" });
-      scheduler.cancel(res.id);
+      // Cancel only the quota wake: the heartbeat must survive so the paused
+      // session stays reachable for control (CLI pause/cancel/resume). PAUSED
+      // is never auto-reactivated, so no wake can fire on its own.
+      scheduler.cancelReason(res.id, "quota-reset");
       return;
     }
     // 2. retry budgets
     if (res.retryCount >= config.retry.maxRetriesPerInterruption || res.usageWindow >= config.retry.maxUsageWindows) {
-      this.humanize({ kind: "UNKNOWN_ERROR", confidence: 1, source: "inference", summary: "retry budget exhausted; manual resumption required", rulesetVersion: 0 });
-      notifier.notify("recovery-failed", `session ${res.id.slice(0, 8)} needs manual resume`);
+      if (this.humanize({ kind: "UNKNOWN_ERROR", confidence: 1, source: "inference", summary: "retry budget exhausted; manual resumption required", rulesetVersion: 0 })) {
+        notifier.notify("recovery-failed", `session ${res.id.slice(0, 8)} needs manual resume`);
+      }
       return;
     }
     // 3. workspace continuity
     if (this.fpAtQuota) {
       const after = fingerprint(res.workspace);
       if (fingerprintDiffers(this.fpAtQuota, after)) {
-        this.humanize({ kind: "UNKNOWN_ERROR", confidence: 1, source: "inference", summary: "workspace changed externally while waiting; continuity not guaranteed", rulesetVersion: 0 });
-        notifier.notify("recovery-failed", "workspace changed while waiting — manual review required");
+        if (this.humanize({ kind: "UNKNOWN_ERROR", confidence: 1, source: "inference", summary: "workspace changed externally while waiting; continuity not guaranteed", rulesetVersion: 0 })) {
+          notifier.notify("recovery-failed", "workspace changed while waiting — manual review required");
+        }
         return;
       }
     }
@@ -884,13 +1047,14 @@ export class SessionSupervisor {
     // 5. duplicate-delivery safety
     const decision = coordinator.decide(res);
     if (decision.action === "wait-for-user") {
-      this.humanize({ kind: "UNKNOWN_ERROR", confidence: 1, source: "inference", summary: decision.reason, rulesetVersion: 0 });
-      notifier.notify("recovery-failed", reasonShort(decision.reason));
+      if (this.humanize({ kind: "UNKNOWN_ERROR", confidence: 1, source: "inference", summary: decision.reason, rulesetVersion: 0 })) {
+        notifier.notify("recovery-failed", reasonShort(decision.reason));
+      }
       return;
     }
 
     // 6. deliver
-    this.apply({ state: "RESUMING", reason: "availability verified; delivering continuation" });
+    if (!this.apply({ state: "RESUMING", reason: "availability verified; delivering continuation" })) return;
     await this.deliverResume();
   }
 
@@ -925,19 +1089,32 @@ export class SessionSupervisor {
     if (adapter.id === "gemini") {
       const spec = geminiResumeSpec(adapter, res, config, this.adapterArgsForLaunch());
       if (!spec) {
-        this.humanize({
+        if (this.humanize({
           kind: "UNKNOWN_ERROR", confidence: 1, source: "inference",
           summary: "Gemini session identity could not be verified against --list-sessions; refusing to resume 'latest'. Resume the correct session manually.",
           rulesetVersion: 0,
-        });
-        this.ctx.notifier.notify("recovery-failed", "gemini session identity unverified — manual review required");
+        })) {
+          this.ctx.notifier.notify("recovery-failed", "gemini session identity unverified — manual review required");
+        }
         return;
       }
       await this.launchResume(spec);
       return;
     }
+    if (!res.sessionRef) {
+      // An empty --resume target silently starts an unrelated conversation in
+      // some CLIs. Never deliver a continuation to an unknown conversation.
+      if (this.humanize({
+        kind: "UNKNOWN_ERROR", confidence: 1, source: "inference",
+        summary: "no provider conversation id persisted; refusing to resume an unknown conversation — resume manually",
+        rulesetVersion: 0,
+      })) {
+        this.ctx.notifier.notify("recovery-failed", "session identity missing — manual resume required");
+      }
+      return;
+    }
     const resumeSpec = adapter.resumeExec({
-      sessionRef: res.sessionRef ?? "",
+      sessionRef: res.sessionRef,
       continuation: cont,
       workspace: res.workspace,
       binOverride: config.providers[res.provider]?.bin,
@@ -951,6 +1128,9 @@ export class SessionSupervisor {
   private async launchResume(resumeSpec: { argv: string[]; cwd: string; usePty: boolean; streamFormat: "jsonl" | "text" }): Promise<void> {
     const { store, coordinator } = this.ctx;
     const res = this.res;
+    // A stop/control request that landed while this delivery was being planned
+    // wins: never commit a continuation for a supervisor being torn down.
+    if (this.stopping) return;
     // Effective eligibility deadline (release requirement §2.2): the automatic
     // CONTINUATION ITSELF may not fire before nextWakeAtMs — the deadline math
     // (provider reset + safety margin + postResetExtraDelayMs) is enforced
@@ -966,12 +1146,47 @@ export class SessionSupervisor {
       this.ctx.scheduler.schedule(res.id, res.nextWakeAtMs, "quota-reset", () => { void this.wakeCheck("quota-reset"); });
       return;
     }
+    // Re-check immediately before committing: user/control-plane intent observed
+    // during planning must not be overwritten by a late wake.
+    if (this.stopping || isTerminal(res.state) || res.state === "PAUSED" || res.state === "WAITING_FOR_USER") {
+      this.log.info("resume delivery skipped: session requires explicit user action", { sessionId: res.id, state: res.state });
+      return;
+    }
     const op = coordinator.commit(res, resumeSpec.argv, "exec-resume");
-    store.updateSession(res.id, { state: "RESUMING", retryCount: res.retryCount + 1, lastError: undefined });
+    if (!this.apply({ state: "RESUMING", reason: "continuation delivery committed" })) {
+      // The commit is at-most-once: if the FSM rejects the delivery the op must
+      // be abandoned explicitly, never left sent-unconfirmed for a later
+      // reconcile to guess about.
+      coordinator.markSupersededOrAbandoned(op, "abandoned");
+      store.audit("resume-abandoned", `session=${res.id} state=${res.state}; continuation not delivered (transition rejected)`);
+      return;
+    }
+    store.updateSession(res.id, { retryCount: res.retryCount + 1, lastError: undefined });
     // The fingerprint belongs to this quota window only; clear it on delivery
     // so a later wake re-captures fresh continuity evidence (Bug 7 hygiene).
-    store.setSessionFingerprint(res.id, null);      this.log.info("resuming session", { sessionId: res.id, op: op.id, argv: resumeSpec.argv.join(" ") });
+    store.setSessionFingerprint(res.id, null);
+    this.log.info("resuming session", { sessionId: res.id, op: op.id, argv: resumeSpec.argv.join(" ") });
     await this.spawn({ argv: resumeSpec.argv, cwd: resumeSpec.cwd, usePty: resumeSpec.usePty, streamFormat: resumeSpec.streamFormat }, "non-interactive");
+    // A stop/control request may have landed while the child was spawning. The
+    // supervisor is being torn down: kill the just-started child and abandon
+    // the op instead of reporting a delivery nobody owns anymore.
+    if (this.stopping) {
+      const pid = this.activeChildPid;
+      if (pid) {
+        const kill = await killTreePid(pid, 5_000);
+        if (isPidAlive(pid)) {
+          store.updateSession(res.id, { lastError: `stop raced continuation delivery; child ${pid} could not be verified dead` });
+          store.audit("resume-abandoned-race", `session=${res.id} pid=${pid} kill=${kill.detail}; child may still be alive`);
+        } else {
+          this.activeChildPid = undefined;
+          this.activeProc = undefined;
+          this.childKiller = undefined;
+          store.audit("resume-abandoned-race", `session=${res.id} pid=${pid} verified dead after stop raced delivery`);
+        }
+      }
+      coordinator.markSupersededOrAbandoned(op, "abandoned");
+      return;
+    }
     // Delivered only when the child is actually running.
     if (this.activeChildPid) {
       coordinator.markDelivered(op);
@@ -979,7 +1194,9 @@ export class SessionSupervisor {
       store.updateSession(res.id, { unattendedStartedAtMs: res.unattendedStartedAtMs ?? undefined });
     } else {
       coordinator.markSupersededOrAbandoned(op, "abandoned");
-      this.humanize({ kind: "UNKNOWN_ERROR", confidence: 1, source: "inference", summary: "resume process failed to start", rulesetVersion: 0 });
+      if (this.humanize({ kind: "UNKNOWN_ERROR", confidence: 1, source: "inference", summary: "resume process failed to start", rulesetVersion: 0 })) {
+        this.ctx.notifier.notify("recovery-failed", "resume process failed to start; manual review required");
+      }
     }
   }
 
@@ -998,35 +1215,56 @@ export class SessionSupervisor {
 
     if (info.code === 0) {
       // Graceful exit: complete unless we were mid-RESUMING with no confirmation.
-      if (res.state === "RESUMING") {
+      // A resume whose delivery was already CONFIRMED by observed agent output is
+      // a normal run finishing — it must not be parked as an ambiguous delivery.
+      if (res.state === "RESUMING" && res.resumeOpState !== "confirmed") {
         // Ambiguous delivery (spec §16-Test11): no output observed; do NOT resend.
-        this.humanize({
+        if (this.humanize({
           kind: "UNKNOWN_ERROR", confidence: 1, source: "inference",
           summary: "resumed process exited without observable output; continuation delivery is unconfirmed — never re-sending automatically",
           rulesetVersion: 0,
-        });
-        this.ctx.notifier.notify("recovery-failed", "resume delivery unconfirmed; your confirmation required");
+        })) {
+          this.ctx.notifier.notify("recovery-failed", "resume delivery unconfirmed; your confirmation required");
+        }
         return;
       }
       if (this.res.lastKind === "QUOTA_EXHAUSTED") {
-        // Agent died right after reporting the limit: retain session, rely on scheduled resume (Test 5).
-        this.log.info("agent terminated after quota report; session state preserved for scheduled resume");
+        // Agent died right after reporting the limit. If a reset plan is
+        // actually pending (nextWakeAtMs and/or a scheduled quota-reset wake),
+        // retaining the session lets that plan resume it. Without a plan the
+        // old bare return stranded a RUNNING/RESUMING session with no child and
+        // no wake — park it explicitly so the user can resume it manually.
+        const planned = this.res.nextWakeAtMs !== undefined
+          || this.ctx.scheduler.pending(this.res.id, "quota-reset") !== undefined;
+        if (planned) {
+          this.log.info("agent terminated after quota report; session state preserved for scheduled resume");
+          return;
+        }
+        if (this.humanize({
+          kind: "QUOTA_EXHAUSTED", confidence: 1, source: "inference",
+          summary: "agent exited after reporting a limit with no scheduled reset time — resume manually once the provider limit clears",
+          rulesetVersion: 0,
+        })) {
+          this.ctx.notifier.notify("recovery-failed", "quota limit reported without a scheduled reset; manual resume required");
+        }
         return;
       }
       if (mode === "interactive") {
         // Spec §1.8: a user exiting an interactive TUI is NOT evidence of task
         // completion. Park the session so it can be resumed later without us
         // ever having inferred COMPLETED from a human closing the terminal.
-        this.apply({
+        if (this.apply({
           state: "WAITING_FOR_USER",
           reason: "interactive session ended by user; session is preserved — resume with: limitless resume " + this.res.id.slice(0, 8),
           lastError: undefined,
-        });
-        this.ctx.notifier.notify("session-paused", `${this.res.provider} interactive session ended; resume with limitless resume`);
+        })) {
+          this.ctx.notifier.notify("session-paused", `${this.res.provider} interactive session ended; resume with limitless resume`);
+        }
         return;
       }
-      this.markTerminalState("COMPLETED", "agent exited cleanly (non-interactive)");
-      this.ctx.notifier.notify("session-completed", `${this.res.provider} session ${this.res.id.slice(0, 8)}`);
+      if (this.markTerminalState("COMPLETED", "agent exited cleanly (non-interactive)")) {
+        this.ctx.notifier.notify("session-completed", `${this.res.provider} session ${this.res.id.slice(0, 8)}`);
+      }
     } else if (info.code === 130 || info.code === 143 || info.signal) {
       // Ctrl+C / SIGTERM: intentional termination (spec §4), not a crash.
       this.log.info("agent terminated intentionally", { code: info.code, signal: info.signal });
@@ -1036,20 +1274,39 @@ export class SessionSupervisor {
     }
   }
 
-  private humanize(ev: ClassifiedEvent): void {
+  private humanize(ev: ClassifiedEvent): boolean {
     const res = this.res;
-    this.apply({ state: "WAITING_FOR_USER", reason: ev.summary, lastError: ev.summary });
+    const ok = this.apply({ state: "WAITING_FOR_USER", reason: ev.summary, lastError: ev.summary });
+    if (!ok) {
+      // A late error must never drag a terminal/paused session backwards; the
+      // caller must not notify the user about a transition that did not happen.
+      this.log.warn("waiting-for-user transition rejected", { sessionId: res.id, from: res.state, reason: ev.summary });
+      return false;
+    }
     this.log.warn("waiting for user", { sessionId: res.id, reason: ev.summary });
+    return true;
   }
 
   private fail(reason: string): void {
     this.apply({ state: "FAILED", reason });
   }
 
-  private markTerminalState(state: "COMPLETED" | "FAILED" | "CANCELLED", reason: string): void {
-    this.apply({ state, reason });
+  private markTerminalState(state: "COMPLETED" | "FAILED" | "CANCELLED", reason: string): boolean {
+    if (!this.apply({ state, reason })) return false;
     this.ctx.scheduler.cancel(this.session.id);
-    this.ctx.store.releaseSession(this.session.id);
+    // The child may still be running (a completion marker can arrive before
+    // the process actually exits). Keep ownership and the heartbeat alive
+    // until the reaper has verified the child is gone; releasing here would
+    // let a daemon adopt the session while the old agent still runs on the
+    // same workspace.
+    if (this.activeChildPid) {
+      this.terminalAtMs ??= this.ctx.clock.nowMs();
+      this.rearmHeartbeat();
+    } else {
+      this.terminalAtMs = undefined;
+      this.ctx.store.releaseSession(this.session.id);
+    }
+    return true;
   }
 
   /* ================= FSM plumbing ================= */
@@ -1063,32 +1320,42 @@ export class SessionSupervisor {
     nextWakeAtMs?: number;
     wakeReason?: string;
     usageWindow?: number;
-  }): void {
+    manualWake?: boolean;
+  }): boolean {
     const store = this.ctx.store;
     const res = this.res;
+    const has = (key: keyof typeof intent): boolean => Object.prototype.hasOwnProperty.call(intent, key);
+    // Absent fields are preserved; explicitly present `undefined` clears the
+    // column. Without this distinction a later quota plan could inherit a
+    // stale reset time (or a paused session could keep a dead wake timer).
+    const patch: Partial<SessionRecord> = {};
+    if (has("reason")) patch.stateReason = intent.reason;
+    if (has("lastError")) patch.lastError = intent.lastError;
+    if (has("resetAtMs")) patch.resetAtMs = intent.resetAtMs;
+    if (has("resetBasis")) patch.resetBasis = intent.resetBasis;
+    if (has("nextWakeAtMs")) patch.nextWakeAtMs = intent.nextWakeAtMs;
+    if (has("wakeReason")) patch.wakeReason = intent.wakeReason;
+    if (has("usageWindow")) patch.usageWindow = intent.usageWindow;
+    if (has("manualWake")) patch.manualWake = intent.manualWake;
+
     if (intent.state) {
       const from = res.state as import("../core/types.ts").SessionState;
       // Re-marking the same state is a field patch, not a transition:
       // restart recovery i.e. WAITING_FOR_RESET → WAITING_FOR_RESET must work.
       if (intent.state === from) {
-        store.updateSession(res.id, {
-          stateReason: intent.reason,
-          lastError: intent.lastError ?? res.lastError,
-          resetAtMs: intent.resetAtMs ?? res.resetAtMs,
-          resetBasis: intent.resetBasis ?? res.resetBasis,
-          nextWakeAtMs: intent.nextWakeAtMs ?? res.nextWakeAtMs,
-          wakeReason: intent.wakeReason !== undefined ? intent.wakeReason : res.wakeReason,
-          usageWindow: intent.usageWindow ?? res.usageWindow,
-        });
-        return;
+        store.updateSession(res.id, patch);
+        return true;
       }
       // Explicit, conservative transition table. Terminal states never change.
+      // Recovery-only edges: a restarted supervisor reconciling an interrupted
+      // RUNNING/RATE_LIMITED session may re-deliver a continuation (→ RESUMING)
+      // or a fresh persisted task (→ RUNNING) from the state it crashed in.
       const allowed: Record<string, string[]> = {
         INITIALIZING: ["RUNNING", "WAITING_FOR_RESET", "FAILED", "CANCELLED", "WAITING_FOR_USER"],
-        RUNNING: ["RATE_LIMITED", "COMPLETED", "WAITING_FOR_USER", "PAUSED", "FAILED", "CANCELLED", "INITIALIZING"],
-        RATE_LIMITED: ["WAITING_FOR_RESET", "WAITING_FOR_USER", "PAUSED", "FAILED", "CANCELLED", "COMPLETED"],
+        RUNNING: ["RATE_LIMITED", "WAITING_FOR_RESET", "COMPLETED", "WAITING_FOR_USER", "PAUSED", "FAILED", "CANCELLED", "INITIALIZING", "RESUMING"],
+        RATE_LIMITED: ["WAITING_FOR_RESET", "WAITING_FOR_USER", "PAUSED", "FAILED", "CANCELLED", "COMPLETED", "RESUMING", "RUNNING"],
         WAITING_FOR_RESET: ["CHECKING_AVAILABILITY", "PAUSED", "CANCELLED", "FAILED", "WAITING_FOR_USER", "COMPLETED"],
-        CHECKING_AVAILABILITY: ["RESUMING", "WAITING_FOR_USER", "PAUSED", "FAILED", "CANCELLED", "WAITING_FOR_RESET"],
+        CHECKING_AVAILABILITY: ["RESUMING", "WAITING_FOR_USER", "PAUSED", "FAILED", "CANCELLED", "WAITING_FOR_RESET", "RUNNING"],
         RESUMING: ["RUNNING", "WAITING_FOR_USER", "RATE_LIMITED", "PAUSED", "FAILED", "CANCELLED", "COMPLETED", "WAITING_FOR_RESET"],
         PAUSED: ["WAITING_FOR_RESET", "CANCELLED", "FAILED", "WAITING_FOR_USER", "COMPLETED"],
         WAITING_FOR_USER: ["RUNNING", "WAITING_FOR_RESET", "CANCELLED", "FAILED", "COMPLETED"],
@@ -1096,29 +1363,17 @@ export class SessionSupervisor {
       };
       if (!(allowed[from] ?? []).includes(intent.state)) {
         this.log.warn("rejected state transition", { sessionId: res.id, from, to: intent.state, reason: intent.reason });
-        return;
+        return false;
       }
-      store.updateSession(res.id, {
-        state: intent.state,
-        stateReason: intent.reason,
-        lastError: intent.lastError ?? res.lastError,
-        resetAtMs: intent.resetAtMs ?? res.resetAtMs,
-        resetBasis: intent.resetBasis ?? res.resetBasis,
-        nextWakeAtMs: intent.nextWakeAtMs ?? res.nextWakeAtMs,
-        wakeReason: intent.wakeReason !== undefined ? intent.wakeReason : res.wakeReason,
-        usageWindow: intent.usageWindow ?? res.usageWindow,
-      });
+      patch.state = intent.state;
+      store.updateSession(res.id, patch);
       store.audit("state", `session=${res.id} ${from} -> ${intent.state}: ${intent.reason ?? ""}`);
       this.log.info("state", { sessionId: res.id, from, to: intent.state, reason: intent.reason });
-      return;
+      return true;
     }
     // Field-only patch
-    store.updateSession(res.id, {
-      resetAtMs: intent.resetAtMs ?? res.resetAtMs,
-      resetBasis: intent.resetBasis ?? res.resetBasis,
-      nextWakeAtMs: intent.nextWakeAtMs ?? res.nextWakeAtMs,
-      wakeReason: intent.wakeReason !== undefined ? intent.wakeReason : res.wakeReason,
-    });
+    store.updateSession(res.id, patch);
+    return true;
   }
 }
 
