@@ -1,21 +1,46 @@
 # Test Results Report
 
-Environment: Windows 11 Pro (MINGW64/Git Bash), Node v22.19.0, vitest 3.2.7, TypeScript 5.9.3.
+Environment: Windows 11 Pro (MINGW64/Git Bash), Node v22.19.0, vitest 5.0.5, TypeScript 5.9.3.
 Run date: 2026-10-20 (final stabilization: SQLite concurrency + heartbeat crash-safety + multiline quota detection).
 Update 2026-10-22 (UI + desktop shell round: control-plane hardening for the browser UI, Tauri 2 shell, real-process wake/timing fixes).
 Update 2026-10-23 (exact-session repair round: Codex TUI identity precreation via `codex app-server`, dated reset times, Windows ConPTY kill crash).
 Update 2026-10-27 (interactive CLI identity precreation, full-suite build/lock race fixes, first real exact-thread continuation delivery under the daemon).
 Update 2026-10-28 (release hardening: zod 4.6.7 migration, UI assets verified in the npm tarball, direct exact-thread resume completed, npm beta publish completed, 0.1.1 docs/metadata patch prepared).
 Update 2026-10-30 (production-hardening round: P0 quota-exit and duplicate-event fixes, true SIGKILL crash/restart recovery proven end-to-end, full suite 275 passed).
+Update 2026-11-01 (production-readiness round: daemon OS-process crash/restart e2e, early-output buffering, vitest 5 migration, Codex 0.161.0/0.163.0 matrix, real daemon-driven post-reset attempt; full suite 280 passed on vitest 5.0.5).
+Update 2026-11-03 (structured-envelope false-positive fix, glued JSONL hardening, live post-reset COMPLETED; full suite 285 passed).
 
-## Summary (current — 2026-10-30)
+## Summary (current - 2026-11-03)
 
 | Suite | Files | Tests | Result |
 |---|---|---|---|
-| Full repository suite (unit + mock e2e + real-process e2e + real-CLI integration) | 34 | 275 active + 6 skipped | ✅ 275 passed, 6 skipped, 0 failed |
-| Clean-install copy (same sources before the two test-only additions) | 32 | 262 active + 6 skipped | ✅ 262 passed, 6 skipped, 0 failed |
+| Full repository suite (unit + mock e2e + real-process e2e + real-CLI integration) | 35 | 285 active + 6 skipped | ✅ 285 passed, 6 skipped, 0 failed |
+| Clean-install copy (historical, before test-only additions) | 32 | 262 active + 6 skipped | ✅ 262 passed, 6 skipped, 0 failed |
 
-Typecheck (`tsc --noEmit`), build (`tsc -p`), and `ui:build` clean. The 6 skips are the intentionally gated billed-call integration tests (`LIMITLESS_ALLOW_REAL=1`). The Windows run prints benign `AttachConsole failed` lines from node-pty's console-list helper after short-lived PTYs exit; no test failed and no supervisor crashed. The full suite was re-run green after the zod `4.6.7` upgrade and again after the production-hardening round: **34 files, 275 passed, 6 skipped (281 total), 0 failed, 77.50s**.
+Typecheck (`tsc --noEmit`), build (`tsc -p`), and `ui:build` (esbuild 0.28.2, `ui/app.js` 31.9kb) clean; `npm audit` reports 0 vulnerabilities. The 6 skips are the intentionally gated billed-call integration tests (`LIMITLESS_ALLOW_REAL=1`). The Windows run prints benign `AttachConsole failed` lines from node-pty's console-list helper after short-lived PTYs exit; no test failed and no supervisor crashed. Final full-suite run on vitest 5.0.5: **35 files, 285 passed, 6 skipped (291 total), 0 failed, 231.49s**.
+
+## Production-readiness round (2026-10-31 → 2026-11-01)
+
+| # | Gap | Result | Evidence |
+|---|---|---|---|
+| 1 | Real daemon crash/restart e2e | ✅ Closed | `tests/e2e/cross-process-cli.test.ts`: a real `daemon start` is SIGKILLed while the session waits; a restarted daemon adopts the orphan through `findOrphanable()`, wakes it, resumes the exact session exactly once, `resumeOpState === "confirmed"`, `COMPLETED` (1 passed / 9 skipped, 20.2s standalone) |
+| 2 | Real daemon-driven post-reset turn | ✅ Closed | 2026-11-03 authorized run: reset credit redeemed, daemon reclaimed seeded session `9a316acb-d3b7-492c-9eca-28123604a448` for real thread `01a19ee0-0c2b-7993-bc23-f77f8aa63909`, woke at `wakeAt=1793666863272`, delivered exactly one `exec-resume` op (`resumeOpState=confirmed`), and reached `COMPLETED` at `2026-11-03T00:49:33.002Z`; daemon pid `34852` stopped cleanly. |
+| 3 | Interactive-exit semantics documented | ✅ Closed | `docs/KNOWN_LIMITATIONS.md` now records interactive TUI exit 0 → `WAITING_FOR_USER` as formally accepted, and `README.md` records Codex 0.161.0/0.163.0 verification |
+| 4 | Codex version matrix | ✅ Closed | 0.163.0 + isolated 0.161.0: resume argv ordering accepted on both (fabricated id → `no rollout found`; TUI resume → `stdin is not a terminal`), zero billing; `thread/start` + `thread/name/set` live-probed on both app-server versions. Documented, no min-version guard added |
+| 5 | Vitest 5 migration | ✅ Closed | `vitest ^5.0.5` + `esbuild ^0.28.2` (ERESOLVE workaround), removed deprecated `poolOptions`; full suite `35 files, 285 passed, 6 skipped (291)`, `npm audit` 0 |
+| 6 | Early-output race | ✅ Closed | `src/supervisor/process.ts` buffers early stdout/stderr lines (1 MB cap) and PTY chunks until consumers attach; `tests/unit/process-early-output.test.ts` 2/2 |
+| 7 | `item.completed` error misclassified as `COMPLETED` | ✅ Closed | Found in the 2026-10-31 live probe: the literal `item.completed` satisfied the textual completion rule. `src/detect/rules.ts` now excludes structured JSON envelopes from completion rules; `tests/unit/quota-stream.test.ts` covers the error item and keeps `turn.completed` authoritative |
+
+Residual: none on the real-provider `COMPLETED` leg - it was live-proven on 2026-11-03. The live probe did prove the previously unproven production legs — wake, continuation delivery, exactly-one resume-op confirmation, and the agent exit path — under the real daemon. The account quota was subsequently reset, and the authorized 2026-11-03 run reached `COMPLETED`.
+
+## Structured-event false-positive round (2026-11-03)
+
+| # | Defect | Root cause -> fix | Regression tests |
+|---|---|---|---|
+| 1 | Real `codex exec --json` command output containing the literal `backoff / backing off` produced spurious `RATE_LIMIT_TRANSIENT` events (`source:"text"`, confidence 0.6) | `handleLine` classified the full JSON envelope with text rules even after parsing structured candidates; `STRUCTURED_ENVELOPE` now suppresses text rules for clean JSON so `item.completed` command output cannot self-match. Structured events carry `raw`/`requiresReset` for reset-time parsing | `tests/unit/quota-stream.test.ts`: command output never text-scanned, glued output stripped, `item.completed` quota/context mapping |
+| 2 | Newline-stripped (glued) JSONL starting directly with `{` lost every event because the whole blob was treated as one clean JSON line | `handleLine` now treats a line as clean only when `adapter.parseStreamLine(trimmed).candidates.length > 0`; otherwise it splits with `splitStructuredSegments` | `tests/e2e/regressions.test.ts` Test B9: glued `thread.started`+`turn.completed` reaches `COMPLETED`; live probe replayed in clean, glued-prose and glued-json modes produced exactly one `COMPLETED`, zero `RATE_LIMIT_TRANSIENT` |
+
+Live proof: `C:\Temp\opencode\false-positive-probe.jsonl` (real Codex thread `01a1a125-ed80-7880-bb8d-e4fdf42f67f0`) replayed through the harness in all three modes produced exactly one structured `COMPLETED` (0.99) and zero `RATE_LIMIT_TRANSIENT` events. The real post-reset daemon run reached `COMPLETED` as recorded above.
 
 ## Production-hardening round (2026-10-30)
 
@@ -112,7 +137,7 @@ The user-observed production crash — `Error: database is locked` at `Store.hea
 
 Clean-install verification this round: `npm pack` → tarball → fresh dir → `npm install <tarball>` → `npx limitless --version` (0.1.0) → `npx limitless doctor` — all exit 0.
 
-Real-provider integration status is UNCHANGED by this round (no new billable calls): codex/claude/gemini probes + zero-billing argv verification remain as documented below; real billed quota-reset recovery remains mock-verified only, `LIMITLESS_ALLOW_REAL=1` gated.
+Real-provider integration status is UNCHANGED by this round (no new billable calls): codex/claude/gemini probes + zero-billing argv verification remain as documented below; real billed quota-reset recovery was mock-verified at the time of this round; it was later live-proven on 2026-11-03 (see the structured-event round), with `LIMITLESS_ALLOW_REAL=1` still the opt-in.
 
 ## UI + desktop-shell round — 2026-10-22
 
@@ -287,7 +312,7 @@ Probe design: every resume argv shape was executed against the **real installed 
 | Claude `claude -p --resume <id> --output-format=stream-json --verbose <prompt>` | ✅ argv accepted (2.1.263); CLI emitted the exact `stream-json` `result` event schema our parser consumes: `total_cost_usd: 0`, `num_turns: 0`, errors present |
 | Gemini `--list-sessions` → `exactIndexFromListing` | ✅ real listing from a machine with real gemini history fed through the production parser: exact/exact-dup/absent/fabricated all resolve to the documented behavior (index or `undefined` — never `latest`) |
 
-Residual after this round: gemini's numbered listing format (`1. <ts> (<uuid>)`) is validated from CLI documentation + unit fixtures, but has **not** been captured from a new live billable session (creating one requires a real prompt — still an authorized `LIMITLESS_ALLOW_REAL=1` action). The end-to-end "quota exhaustion → wake → deliver continuation → completion" chain on real provider quota likewise remains mock-verified only by design.
+Residual after this round: gemini's numbered listing format (`1. <ts> (<uuid>)`) is validated from CLI documentation + unit fixtures, but has **not** been captured from a new live billable session (creating one requires a real prompt — still an authorized `LIMITLESS_ALLOW_REAL=1` action). The real-provider chain was subsequently exercised on 2026-10-31 (see the production-readiness section): quota exhaustion → wake → continuation delivery → exactly-one resume-op confirmation → agent exit was observed under the real daemon; the final `COMPLETED` leg was live-proven on 2026-11-03 after the account quota was reset.
 
 ## Notable defects found & fixed during validation
 

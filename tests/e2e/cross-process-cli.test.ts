@@ -209,6 +209,51 @@ describe("resume --once performs a REAL daemon handoff (defect 13, e2e)", () => 
   });
 });
 
+describe("daemon crash/restart recovery (production hardening)", () => {
+  it("a SIGKILLed daemon leaves a real orphan; a restarted daemon adopts it and resumes exactly once", async () => {
+    makeFixture("codex", "quota-with-reset", { autoResume: true, marginMs: 100, postResetMs: 0 });
+    const s = fx.store.createSession({ provider: "codex", displayName: "mock codex", workspace: fx.ws, taskPrompt: "survive a daemon crash", state: "WAITING_FOR_RESET" });
+    // Wake far enough out that the crash lands while the daemon is genuinely
+    // waiting — not after it already delivered the continuation.
+    fx.store.updateSession(s.id, { sessionRef: "sess_daemon_crash", nextWakeAtMs: Date.now() + 15_000 });
+
+    const start = spawnSync(process.execPath, [BIN, "--config", fx.cfgPath, "--state-file", fx.statePath, "daemon", "start"], { cwd: projectRoot, encoding: "utf8", timeout: 60_000 });
+    expect(start.status).toBe(0);
+    const daemonPid = Number(/pid (\d+)/.exec(start.stdout ?? "")?.[1]);
+    expect(daemonPid).toBeGreaterThan(0);
+
+    let restartedPid: number | undefined;
+    try {
+      // The REAL daemon process claims the persisted session…
+      await waitFor(() => fx.store.ownerInfo(s.id)?.pid === daemonPid, 20_000);
+      expect(fx.store.getSession(s.id)!.state).toBe("WAITING_FOR_RESET");
+      expect(fx.store.countResumeOps(s.id)).toBe(0);
+
+      // …and dies without any graceful shutdown (no wake-time rewrite).
+      process.kill(daemonPid, "SIGKILL");
+      await waitFor(() => !isPidAlive(daemonPid), 15_000);
+      expect(fx.store.getSession(s.id)!.state).toBe("WAITING_FOR_RESET");
+      expect(fx.store.countResumeOps(s.id)).toBe(0);
+
+      // A brand-new daemon process must discover the dead owner, claim the
+      // orphan, reload the persisted wake time, and deliver exactly ONE resume.
+      const restart = spawnSync(process.execPath, [BIN, "--config", fx.cfgPath, "--state-file", fx.statePath, "daemon", "start"], { cwd: projectRoot, encoding: "utf8", timeout: 60_000 });
+      expect(restart.status).toBe(0);
+      restartedPid = Number(/pid (\d+)/.exec(restart.stdout ?? "")?.[1]);
+      expect(restartedPid).toBeGreaterThan(0);
+
+      await waitFor(() => fx.store.getSession(s.id)!.state === "COMPLETED", 60_000);
+      expect(fx.store.countResumeOps(s.id)).toBe(1);
+      expect(fx.store.getSession(s.id)!.resumeOpState).toBe("confirmed");
+    } finally {
+      spawnSync(process.execPath, [BIN, "--config", fx.cfgPath, "--state-file", fx.statePath, "daemon", "stop"], { cwd: projectRoot, encoding: "utf8", timeout: 60_000 });
+      for (const pid of [daemonPid, restartedPid]) {
+        if (pid && isPidAlive(pid)) await killTreePid(pid, 3_000);
+      }
+    }
+  }, 120_000);
+});
+
 describe("detached supervision preserves the user's auto-resume preference (defect 5, e2e)", () => {
   it("autoResume FALSE survives the detached re-exec: wake NEVER auto-continues", async () => {
     makeFixture("codex", "quota-with-reset", { autoResume: false, marginMs: 1_000, postResetMs: 0 });

@@ -10,7 +10,7 @@ import { AgentProcessFactory } from "./process.ts";
 import type { AppConfig } from "../config/config.ts";
 import { isTerminal } from "../core/stateMachine.ts";
 import { classify, classifyInteractive, isAutoResumeGrade, kindRequiresUserAttention, type StructuredCandidate } from "../detect/classifier.ts";
-import { splitStructuredSegments } from "../providers/structured.ts";
+import { splitStructuredSegments, stripStructuredSegments } from "../providers/structured.ts";
 import type { ClassifiedEvent, EventKind } from "../core/types.ts";
 import { parseResetTime, formatLocal, formatDuration } from "../time/resetTime.ts";
 import type { ProviderId } from "../detect/rules.ts";
@@ -746,9 +746,14 @@ export class SessionSupervisor {
 
   private handleLine(line: string): void {
     const { adapter, store, clock } = this.ctx;
+    let textForRules = line;
     if (adapter.capabilities.structuredEvents && line.includes(`{"`)) {
-      const clean = line.trimStart().startsWith("{");
-      const segs = clean ? [line] : splitStructuredSegments(line);
+      // A glued blob can start with `{` when no stderr prose precedes it. Only
+      // treat the line as a single clean event when it actually parses as one;
+      // otherwise split it so newline-stripped JSONL is never dropped.
+      const trimmed = line.trimStart();
+      const clean = trimmed.startsWith("{") && adapter.parseStreamLine(trimmed).candidates.length > 0;
+      const segs = clean ? [trimmed] : splitStructuredSegments(line);
       for (const seg of segs) {
         const ext = adapter.parseStreamLine(seg);
         for (const ref of ext.sessionRefs) {
@@ -784,8 +789,11 @@ export class SessionSupervisor {
         if (ev) this.applyEvent(ev);
       }
       if (clean) return; // clean JSONL line: prose rules add nothing here
-      // Glued blob (newline-stripped stream): fall through so textual rules
-      // still see the prose inside it (interruption wording, reset clock …).
+      // Glued blob (newline-stripped stream): textual rules must see only the
+      // prose, never JSON payloads. Live codex 0.163.0 matched its own backoff
+      // rule from a command_execution item's aggregated_output.
+      textForRules = stripStructuredSegments(line);
+      if (!textForRules) return;
     }
     // Confirmation via plain-text streams too — resumed child said anything meaningful.
     if (this.res.resumeOpState === "sent-unconfirmed" && this.outputBytes > CONFIRM_MIN_OUTPUT_BYTES && !isTerminal(this.res.state)) {
@@ -800,7 +808,7 @@ export class SessionSupervisor {
         }
       }
     }
-    const ev = classify(this.res.provider as ProviderId, line);
+    const ev = classify(this.res.provider as ProviderId, textForRules);
     if (!ev) return;
     if (ev.kind === "INFO") {
       if (clock.nowMs() - this.lastInfoAt < 400) return;
