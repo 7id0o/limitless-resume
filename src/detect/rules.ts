@@ -36,11 +36,19 @@ export type ProviderId = "codex" | "claude" | "gemini";
  */
 export const AUTH_FALSE_POSITIVE = /rmcp::transport|\bMCP\b[^\n]{0,80}\bauth|worker[^\n]{0,80}\bAuthRequired\b|NativeCommandError/i;
 
+/**
+ * Completion is never inferred from provider JSON envelopes: codex emits
+ * `{"type":"item.completed",...}` for ordinary items (including error items),
+ * and the literal `item.completed` used to satisfy the `completed` text rule.
+ * Structured `turn.completed`/`result` events remain the authoritative signal.
+ */
+export const STRUCTURED_ENVELOPE = /^\s*\{[^\n]*"(?:type|event)"\s*:/i;
+
 const COMPLETION_RULES: TextRule[] = [
-  { kind: "COMPLETED", pattern: /\b(?:task\s+)?(?:is\s+)?comp(?:leted|ete|lètes)\d?\b/i, confidence: 0.7 },
-  { kind: "COMPLETED", pattern: /\bcompleted successfully\b/i, confidence: 0.9 },
-  { kind: "COMPLETED", pattern: /all (?:tasks|work) (?:are )?finished/i, confidence: 0.8 },
-  { kind: "COMPLETED", pattern: /\btask (?:is )?(?:done|finished|complete[d]?)\b/i, confidence: 0.8 },
+  { kind: "COMPLETED", pattern: /\b(?:task\s+)?(?:is\s+)?comp(?:leted|ete|lètes)\d?\b/i, confidence: 0.7, negative: STRUCTURED_ENVELOPE },
+  { kind: "COMPLETED", pattern: /\bcompleted successfully\b/i, confidence: 0.9, negative: STRUCTURED_ENVELOPE },
+  { kind: "COMPLETED", pattern: /all (?:tasks|work) (?:are )?finished/i, confidence: 0.8, negative: STRUCTURED_ENVELOPE },
+  { kind: "COMPLETED", pattern: /\btask (?:is )?(?:done|finished|complete[d]?)\b/i, confidence: 0.8, negative: STRUCTURED_ENVELOPE },
 ];
 
 const SHARED_LIMIT_RULES: TextRule[] = [

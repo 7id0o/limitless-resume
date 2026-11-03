@@ -4,7 +4,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { classify } from "../../src/detect/classifier.ts";
-import { extractStructured, splitStructuredSegments } from "../../src/providers/structured.ts";
+import { extractStructured, splitStructuredSegments, stripStructuredSegments } from "../../src/providers/structured.ts";
 import { drainStreamBuffer, Utf8ChunkDecoder } from "../../src/supervisor/streamBuffer.ts";
 import { parseResetTime } from "../../src/time/resetTime.ts";
 
@@ -35,6 +35,79 @@ describe("quota classification (§1.7)", () => {
     expect(splitStructuredSegments(`x{"a":1}`)).toEqual([`{"a":1}`]);
     const clean = JSON.stringify({ type: "turn.completed" });
     expect(extractStructured("codex", clean).sessionRefs).toEqual([]); // still parses cleanly
+  });
+
+  // Real-world regression (live codex 0.163.0, 2026-10-31): `item.completed`
+  // is an envelope for ANY item, including error items. Its literal text used
+  // to satisfy the `completed` rule and persisted a spurious COMPLETED event.
+  it("structured item.completed error is not a completion", () => {
+    const line = '{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Exceeded skills context budget."}}';
+    const ext = extractStructured("codex", line);
+    expect(ext.candidates.map(c => c.kind)).not.toContain("COMPLETED");
+    const ev = classify("codex", line, ext.candidates.filter(c => c.kind !== "INFO"));
+    expect(ev?.kind).not.toBe("COMPLETED");
+    expect(ev).toBeNull(); // ordinary item errors stay INFO, not UNKNOWN_ERROR noise
+  });
+
+  // Live codex 0.163.0 regression (2026-11-03): a command_execution item printed
+  // the classifier's own event JSON, whose summary contains the literal
+  // `/backoff|backing off/i` rule. The text fallback then matched command output
+  // and persisted a spurious RATE_LIMIT_TRANSIENT event.
+  it("structured command output is never scanned by textual rules", () => {
+    const line = JSON.stringify({
+      type: "item.completed",
+      item: {
+        id: "item_1",
+        type: "command_execution",
+        command: 'git grep -n "backoff|backing off" src',
+        aggregated_output: '{"kind":"RATE_LIMIT_TRANSIENT","summary":"rate limit transient (rule: /backoff|backing off/i)"}',
+        exit_code: 0,
+        status: "completed",
+      },
+    });
+    const ext = extractStructured("codex", line);
+    const ev = classify("codex", line, ext.candidates.filter(c => c.kind !== "INFO"));
+    expect(ev).toBeNull();
+  });
+
+  it("glued command output is stripped before text rules run", () => {
+    const blob =
+      "Reading additional input from stdin..." +
+      JSON.stringify({
+        type: "item.completed",
+        item: { type: "command_execution", aggregated_output: "backoff|backing off", status: "completed" },
+      }) +
+      "plain prose after the payload";
+    expect(stripStructuredSegments(blob)).toBe("Reading additional input from stdin... plain prose after the payload");
+  });
+
+  it("item.completed error with quota wording maps to exhaustion and keeps reset text", () => {
+    const line = JSON.stringify({
+      type: "item.completed",
+      item: { type: "error", message: "You've hit your usage limit. Try again at 7:27 PM." },
+    });
+    const ext = extractStructured("codex", line);
+    const ev = classify("codex", line, ext.candidates.filter(c => c.kind !== "INFO"));
+    expect(ev?.kind).toBe("QUOTA_EXHAUSTED");
+    expect(ev?.requiresReset).toBe(true);
+    expect(ev?.raw).toContain("7:27 PM");
+  });
+
+  it("item.completed error with context wording maps to context exhaustion", () => {
+    const line = JSON.stringify({
+      type: "item.completed",
+      item: { type: "error", message: "context window exceeded" },
+    });
+    const ext = extractStructured("codex", line);
+    const ev = classify("codex", line, ext.candidates.filter(c => c.kind !== "INFO"));
+    expect(ev?.kind).toBe("CONTEXT_EXHAUSTED");
+  });
+
+  it("structured turn.completed still completes", () => {
+    const line = JSON.stringify({ type: "turn.completed" });
+    const ext = extractStructured("codex", line);
+    const ev = classify("codex", line, ext.candidates.filter(c => c.kind !== "INFO"));
+    expect(ev?.kind).toBe("COMPLETED");
   });
 
   // Test G — rate-limit telemetry is NOT exhaustion.

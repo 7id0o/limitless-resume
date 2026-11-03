@@ -317,4 +317,20 @@ describe("Phase-7 regressions", () => {
     expect(store.getSession(session.id)!.resumeCount).toBe(1); // exactly once (was 3 before the fix)
     expect(store.getSession(session.id)!.resumeOpState).toBe("confirmed");
   });
+
+  // ---------------------------------------------------------------- Test B9
+  it("Test B9 - newline-stripped JSONL starting with { is still split and classified", () => {
+    const ws = mkdtempSync(join(root, "wsb9-"));
+    const session = store.createSession({
+      provider: "codex", providerVersion: "mock 1.0.0", displayName: "Codex",
+      workspace: ws, state: "RUNNING",
+    });
+    const sup = new SessionSupervisor(mgr.ctxFor("codex", false), session);
+    startedSups.push(sup);
+    // No prose prefix: the glued blob starts directly with the first event.
+    const blob = JSON.stringify({ type: "thread.started", thread_id: "thread-b9" })
+      + JSON.stringify({ type: "turn.completed" });
+    (sup as unknown as { handleLine: (l: string) => void }).handleLine(blob);
+    expect(store.getSession(session.id)!.state).toBe("COMPLETED");
+  });
 });

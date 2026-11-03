@@ -6,7 +6,6 @@ export default defineConfig({
     testTimeout: 60_000,
     hookTimeout: 30_000,
     pool: "forks",
-    poolOptions: { forks: { singleFork: false } },
     env: { NODE_SQLITE_WARN: "0" },
   },
 });

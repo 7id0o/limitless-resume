@@ -9,6 +9,14 @@ export type ExitInfo = { code: number | null; signal: string | null; ptError?: E
 
 const require_ = createRequire(import.meta.url);
 
+/**
+ * Output can arrive between spawn() and the caller attaching onData/onErr.
+ * Anything emitted with no listener is buffered and replayed on attach, so no
+ * early line is silently dropped. The cap only guards against an unbounded
+ * producer in that window; the oldest chunks are discarded first.
+ */
+const MAX_EARLY_OUTPUT_CHARS = 1_000_000;
+
 export function isPtyAvailable(): boolean {
   try { require_.resolve("node-pty"); return true; } catch { return false; }
 }
@@ -73,13 +81,17 @@ export interface AgentProcess {
 export interface SpawnResult {
   proc: AgentProcess;
   write: (data: string) => void;
-  /** stdout lines (line-buffered; trailing partial line flushed on close). */
+  /**
+   * stdout lines (line-buffered; trailing partial line flushed on close).
+   * Output emitted before this attaches is buffered and replayed.
+   */
   onData: (cb: (chunk: Buffer | string) => void) => void;
   /**
    * stderr lines (line-buffered; trailing partial line flushed on close).
    * Never merged into stdout: stderr noise must not confirm a resume delivery
    * or masquerade as an auth failure. PTYs merge the streams by design, so
-   * this is a no-op there.
+   * this is a no-op there. Output emitted before this attaches is buffered
+   * and replayed.
    */
   onErr: (cb: (chunk: Buffer | string) => void) => void;
 }
@@ -139,32 +151,55 @@ export class AgentProcessFactory {
     this.log.debug("child spawned (pipe)", { argv: spec.argv.join(" "), pid: child.pid });
     const stdoutListeners: Array<(c: Buffer | string) => void> = [];
     const stderrListeners: Array<(c: Buffer | string) => void> = [];
+    type Early = { lines: string[]; chars: number };
+    const early: Record<"stdout" | "stderr", Early> = {
+      stdout: { lines: [], chars: 0 },
+      stderr: { lines: [], chars: 0 },
+    };
     let stdoutPending = "";
     let stderrPending = "";
     let closed = false;
-    const onData = (cb: (c: Buffer | string) => void) => { stdoutListeners.push(cb); };
-    const onErr = (cb: (c: Buffer | string) => void) => { stderrListeners.push(cb); };
-    const emitLine = (listeners: Array<(c: Buffer | string) => void>, line: string) => {
+    const pushEarly = (target: Early, line: string) => {
+      target.lines.push(line);
+      target.chars += line.length;
+      while (target.chars > MAX_EARLY_OUTPUT_CHARS && target.lines.length > 1) {
+        target.chars -= target.lines.shift()!.length;
+      }
+    };
+    const attach = (listeners: Array<(c: Buffer | string) => void>, target: Early, cb: (c: Buffer | string) => void) => {
+      listeners.push(cb);
+      const pending = target.lines.splice(0);
+      target.chars = 0;
+      for (const line of pending) cb(line);
+    };
+    const onData = (cb: (c: Buffer | string) => void) => attach(stdoutListeners, early.stdout, cb);
+    const onErr = (cb: (c: Buffer | string) => void) => attach(stderrListeners, early.stderr, cb);
+    const emitLine = (stream: "stdout" | "stderr", line: string) => {
+      const listeners = stream === "stdout" ? stdoutListeners : stderrListeners;
+      if (listeners.length === 0) {
+        pushEarly(early[stream], line);
+        return;
+      }
       for (const cb of listeners) cb(line);
     };
-    const pump = (listeners: Array<(c: Buffer | string) => void>, chunk: Buffer | string, stream: "stdout" | "stderr") => {
+    const pump = (stream: "stdout" | "stderr", chunk: Buffer | string) => {
       let pending = stream === "stdout" ? stdoutPending : stderrPending;
       pending += chunk.toString();
       const lines = pending.split(/\r?\n/);
       pending = lines.pop()!;
       if (stream === "stdout") stdoutPending = pending; else stderrPending = pending;
-      for (const l of lines) emitLine(listeners, l);
+      for (const l of lines) emitLine(stream, l);
     };
     const flush = () => {
       if (closed) return;
       closed = true;
-      if (stdoutPending.length > 0) emitLine(stdoutListeners, stdoutPending);
-      if (stderrPending.length > 0) emitLine(stderrListeners, stderrPending);
+      if (stdoutPending.length > 0) emitLine("stdout", stdoutPending);
+      if (stderrPending.length > 0) emitLine("stderr", stderrPending);
       stdoutPending = "";
       stderrPending = "";
     };
-    child.stdout?.on("data", c => pump(stdoutListeners, c, "stdout"));
-    child.stderr?.on("data", c => pump(stderrListeners, c, "stderr"));
+    child.stdout?.on("data", c => pump("stdout", c));
+    child.stderr?.on("data", c => pump("stderr", c));
 
     // "close" fires after stdio streams are flushed — "exit" can beat the last
     // stdout chunks on Windows, losing the tail of the stream. Flush partial
@@ -222,8 +257,24 @@ export class AgentProcessFactory {
         env: { ...process.env, ...(spec.env ?? {}) } as Record<string, string>,
       });
       const listeners: Array<(c: Buffer | string) => void> = [];
-      const onData = (cb: (c: Buffer | string) => void) => { listeners.push(cb); };
-      p.onData((chunk: string) => { for (const cb of listeners) cb(chunk); });
+      const early: { chunks: Array<Buffer | string>; chars: number } = { chunks: [], chars: 0 };
+      const pushEarly = (chunk: Buffer | string) => {
+        early.chunks.push(chunk);
+        early.chars += String(chunk).length;
+        while (early.chars > MAX_EARLY_OUTPUT_CHARS && early.chunks.length > 1) {
+          early.chars -= String(early.chunks.shift()).length;
+        }
+      };
+      const onData = (cb: (c: Buffer | string) => void) => {
+        listeners.push(cb);
+        const pending = early.chunks.splice(0);
+        early.chars = 0;
+        for (const chunk of pending) cb(chunk);
+      };
+      p.onData((chunk: string) => {
+        if (listeners.length === 0) { pushEarly(chunk); return; }
+        for (const cb of listeners) cb(chunk);
+      });
       const exited = new Promise<ExitInfo>(resolve => {
         p.onExit(({ exitCode, signal }: { exitCode: number; signal?: number }) =>
           resolve({ code: exitCode, signal: signal != null ? String(signal) : null }));

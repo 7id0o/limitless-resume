@@ -1,5 +1,5 @@
 import type { ClassifiedEvent, EvidenceSource, EventKind } from "../core/types.ts";
-import { AUTH_FALSE_POSITIVE, AUTO_RESUME_THRESHOLD, RULESET_VERSION, rulesFor, type ProviderId, type TextRule } from "./rules.ts";
+import { AUTH_FALSE_POSITIVE, AUTO_RESUME_THRESHOLD, RULESET_VERSION, STRUCTURED_ENVELOPE, rulesFor, type ProviderId, type TextRule } from "./rules.ts";
 
 /**
  * Rate-limit classifier (spec §5): structured provider events (trusted) take
@@ -16,6 +16,9 @@ export interface StructuredCandidate {
   resetAtMs?: number;
   retryAfterMs?: number;
   summary: string;
+  /** Human-readable provider message, kept so reset-time parsers can resolve
+   * wall-clock tails that structured events carry but epochs do not. */
+  raw?: string;
 }
 
 // Severity ranking: quota exhaustion ranks above transient limits.
@@ -63,6 +66,8 @@ export function classify(
       resetAtMs: s.resetAtMs,
       retryAfterMs: s.retryAfterMs,
       summary: s.summary,
+      raw: s.raw,
+      requiresReset: s.requiresReset,
       rulesetVersion: RULESET_VERSION,
     });
   }
@@ -80,23 +85,28 @@ export function classify(
     });
   }
 
-  // 3. Textual rules (lowest precedence)
-  for (const rule of rulesFor(provider)) {
-    if (rule.negative?.test(raw)) continue;
-    const m = rule.pattern.exec(raw);
-    if (m) {
-      candidates.push({
-        kind: rule.kind,
-        confidence: rule.confidence,
-        source: "text",
-        summary: `${rule.kind.toLowerCase().replace(/_/g, " ")} (rule: ${bounded(String(rule.pattern), 40)})`,
-        // Preserve BOTH ends of the original output: reset-time parsers need
-        // the surrounding tail ("try again at 7:27 PM"), not only the matched
-        // phrase, and not a head-truncated blob (spec §1.7).
-        raw: headTail(raw, 300, 300),
-        requiresReset: rule.requiresReset,
-        rulesetVersion: RULESET_VERSION,
-      });
+  // 3. Textual rules (lowest precedence). Never scan provider JSON envelopes:
+  // command output and error payloads can contain rule words (a live codex run
+  // matched its own `backoff` rule from a command_execution item), and clean
+  // JSON is authoritative through structured candidates only.
+  if (!STRUCTURED_ENVELOPE.test(raw)) {
+    for (const rule of rulesFor(provider)) {
+      if (rule.negative?.test(raw)) continue;
+      const m = rule.pattern.exec(raw);
+      if (m) {
+        candidates.push({
+          kind: rule.kind,
+          confidence: rule.confidence,
+          source: "text",
+          summary: `${rule.kind.toLowerCase().replace(/_/g, " ")} (rule: ${bounded(String(rule.pattern), 40)})`,
+          // Preserve BOTH ends of the original output: reset-time parsers need
+          // the surrounding tail ("try again at 7:27 PM"), not only the matched
+          // phrase, and not a head-truncated blob (spec §1.7).
+          raw: headTail(raw, 300, 300),
+          requiresReset: rule.requiresReset,
+          rulesetVersion: RULESET_VERSION,
+        });
+      }
     }
   }
 

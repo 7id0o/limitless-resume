@@ -50,6 +50,35 @@ function retryFromSeconds(v: unknown, source: string): StructuredCandidate | und
   return undefined;
 }
 
+/**
+ * Map a provider error message to a known interruption class. Only classes the
+ * supervisor can act on are promoted; ordinary item errors (for example
+ * "Exceeded skills context budget") stay INFO noise instead of parking a
+ * healthy session.
+ */
+function errorTextCandidate(em: string, source: string): StructuredCandidate | undefined {
+  if (!em) return undefined;
+  const summary = `${source}: ${em.slice(0, 100)}`;
+  if (/usage limit|limit reached|you'?ve hit|quota exceeded|usage_limit/i.test(em)) {
+    return {
+      kind: "QUOTA_EXHAUSTED",
+      summary,
+      raw: em,
+      requiresReset: /\btry again (?:at|after|in)\b/i.test(em),
+    };
+  }
+  if (/429|too many requests|rate limit|RESOURCE_EXHAUSTED/i.test(em)) {
+    return { kind: "RATE_LIMIT_TRANSIENT", summary, raw: em };
+  }
+  if (/context (?:window|length) (?:exceeded|full|limit|reached)|maximum context length/i.test(em)) {
+    return { kind: "CONTEXT_EXHAUSTED", summary, raw: em };
+  }
+  if (/auth|login|api key|widget/i.test(em)) {
+    return { kind: "AUTH_EXPIRED", summary, raw: em };
+  }
+  return undefined;
+}
+
 function fromObj(obj: Record<string, unknown>): { kind: EventKind; c?: StructuredCandidate; ref?: string } {
   const t = String(obj.type ?? obj.event ?? "");
   const subtype = String((obj as { subtype?: unknown }).subtype ?? "");
@@ -66,7 +95,8 @@ function fromObj(obj: Record<string, unknown>): { kind: EventKind; c?: Structure
     }
     const usageLimit = /usage limit|limit reached|quota/i.test(msg + " " + String(obj.result ?? ""));
     if (obj.is_error === true && usageLimit) {
-      return { kind: "QUOTA_EXHAUSTED", c: { kind: "QUOTA_EXHAUSTED", summary: `limit reported in result: ${msg.slice(0, 80)}` } };
+      const text = `${msg} ${String(obj.result ?? "")}`.trim();
+      return { kind: "QUOTA_EXHAUSTED", c: { kind: "QUOTA_EXHAUSTED", summary: `limit reported in result: ${msg.slice(0, 80)}`, raw: text, requiresReset: /\btry again (?:at|after|in)\b/i.test(text) } };
     }
     if (obj.is_error === true) {
       const auth = /auth|login|api key/i.test(msg);
@@ -88,6 +118,17 @@ function fromObj(obj: Record<string, unknown>): { kind: EventKind; c?: Structure
   if (t === "turn.completed" || t === "task_complete") {
     return { kind: "COMPLETED", c: { kind: "COMPLETED", summary: "codex turn completed" } };
   }
+  if (t === "item.completed") {
+    const item = obj.item as Record<string, unknown> | undefined;
+    if (item?.type === "error") {
+      const em = typeof item.message === "string" ? item.message : "";
+      const known = errorTextCandidate(em, "item error");
+      return known
+        ? { kind: known.kind, c: known }
+        : { kind: "INFO", c: { kind: "INFO", summary: `item error: ${em.slice(0, 100) || "unspecified"}` } };
+    }
+    return { kind: "INFO", c: { kind: "INFO", summary: "agent activity" } };
+  }
   if (t === "turn.failed" || t === "error") {
     const err = obj.error as Record<string, unknown> | undefined;
     const em = (typeof obj.message === "string" ? obj.message : String(err?.message ?? ""));
@@ -97,7 +138,7 @@ function fromObj(obj: Record<string, unknown>): { kind: EventKind; c?: Structure
     // attached to a usage-limit message) suspends the session.
     if (/usage limit|limit reached|you'?ve hit|quota exceeded|usage_limit/i.test(em)) {
       const retry = retryFromSeconds((obj as Record<string, unknown>).resets_in_seconds ?? (err as { resets_in_seconds?: unknown } | undefined)?.resets_in_seconds, "turn.failed");
-      return { kind: "QUOTA_EXHAUSTED", c: q ?? retry ?? { kind: "QUOTA_EXHAUSTED", summary: em.slice(0, 100) || "usage limit reported in structured error" } };
+      return { kind: "QUOTA_EXHAUSTED", c: q ?? retry ?? { kind: "QUOTA_EXHAUSTED", summary: em.slice(0, 100) || "usage limit reported in structured error", raw: em, requiresReset: /\btry again (?:at|after|in)\b/i.test(em) } };
     }
     if (/429|too many requests|rate limit|RESOURCE_EXHAUSTED/i.test(em)) {
       const retry = retryFromSeconds((obj as Record<string, unknown>).resets_in_seconds ?? (err as { resets_in_seconds?: unknown } | undefined)?.resets_in_seconds, "turn.failed 429");
@@ -165,6 +206,25 @@ export function splitStructuredSegments(line: string): string[] {
     i = next;
   }
   return out;
+}
+
+/**
+ * Text-only view of a glued line: removes every JSON object recovered by
+ * splitStructuredSegments so textual rules never read command output or
+ * provider envelopes. Live codex 0.163.0 matched its own backoff rule from a
+ * command_execution item's aggregated_output.
+ */
+export function stripStructuredSegments(line: string): string {
+  let out = "";
+  let cursor = 0;
+  for (const seg of splitStructuredSegments(line)) {
+    const at = line.indexOf(seg, cursor);
+    if (at < 0) continue;
+    out += line.slice(cursor, at);
+    out += " ";
+    cursor = at + seg.length;
+  }
+  return (out + line.slice(cursor)).replace(/\s+/g, " ").trim();
 }
 
 /** Best-effort structured line parse; returns nothing for plain text. */
