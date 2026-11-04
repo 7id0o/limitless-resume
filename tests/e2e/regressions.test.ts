@@ -333,4 +333,19 @@ describe("Phase-7 regressions", () => {
     (sup as unknown as { handleLine: (l: string) => void }).handleLine(blob);
     expect(store.getSession(session.id)!.state).toBe("COMPLETED");
   });
+
+  // ---------------------------------------------------------------- Test B10
+  it("Test B10 - spaced JSONL events are still classified as structured", () => {
+    const ws = mkdtempSync(join(root, "wsb10-"));
+    const session = store.createSession({
+      provider: "codex", providerVersion: "mock 1.0.0", displayName: "Codex",
+      workspace: ws, state: "RUNNING",
+    });
+    const sup = new SessionSupervisor(mgr.ctxFor("codex", false), session);
+    startedSups.push(sup);
+    // Pretty-printed/spaced output must not fall through to the text rules.
+    (sup as unknown as { handleLine: (l: string) => void }).handleLine('{ "type": "thread.started", "thread_id": "thread-b10" }');
+    (sup as unknown as { handleLine: (l: string) => void }).handleLine('{ "type": "turn.completed" }');
+    expect(store.getSession(session.id)!.state).toBe("COMPLETED");
+  });
 });

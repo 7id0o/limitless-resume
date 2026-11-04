@@ -30,7 +30,12 @@ export type FsmResult = { state: SessionState; reason?: string } | null;
 const TERMINAL: readonly SessionState[] = ["COMPLETED", "FAILED", "CANCELLED"];
 export function isTerminal(state: SessionState): boolean { return TERMINAL.includes(state); }
 
-/** Allowed transitions; anything not listed is rejected (no implicit transitions). */
+/**
+ * Allowed transitions; anything not listed is rejected (no implicit transitions).
+ * Reference table only: runtime enforcement lives in SessionSupervisor.apply(),
+ * which also permits same-state field patches and engine-specific recovery edges.
+ * Keep this table aligned when apply()'s transition table changes.
+ */
 export function transition(state: SessionState, cmd: FsmCommand): FsmResult {
   switch (cmd.type) {
     case "start": {
@@ -78,7 +83,9 @@ export function transition(state: SessionState, cmd: FsmCommand): FsmResult {
     case "cancel":
       return isTerminal(state) ? null : { state: "CANCELLED", reason: "user cancelled" };
     case "budget-expired":
-      if (state === "WAITING_FOR_RESET" || state === "RATE_LIMITED" || state === "CHECKING_AVAILABILITY") {
+      // RUNNING is included for crash recovery, which can hit the budget gate
+      // before it has a chance to classify a quota event.
+      if (state === "RUNNING" || state === "WAITING_FOR_RESET" || state === "RATE_LIMITED" || state === "CHECKING_AVAILABILITY") {
         return { state: "PAUSED", reason: "unattended budget exhausted" };
       }
       return null;

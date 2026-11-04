@@ -38,5 +38,7 @@ describe("finite-state machine", () => {
 
   it("budget-expired pauses a waiting session", () => {
     expect(transition("WAITING_FOR_RESET", { type: "budget-expired" })?.state).toBe("PAUSED");
+    // Crash recovery can reach the budget gate while the record still says RUNNING.
+    expect(transition("RUNNING", { type: "budget-expired" })?.state).toBe("PAUSED");
   });
 });
