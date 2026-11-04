@@ -16,6 +16,7 @@ import { SessionManager } from "../../src/supervisor/manager.ts";
 import { FakeClock } from "../../src/core/clock.ts";
 import { StructuredLogger } from "../../src/logging/logger.ts";
 import { writeMockLauncher, testConfig, waitFor, rmRfRetry, killFixtureProcs } from "./helpers.ts";
+import { fingerprint } from "../../src/supervisor/fingerprint.ts";
 import type { SessionRecord, SessionState } from "../../src/core/types.ts";
 import type { ProviderId } from "../../src/detect/rules.ts";
 
@@ -64,6 +65,17 @@ function createSessionAt(ws: string, provider: ProviderId, state: SessionState, 
 function makeWsManager(ws: string, provider: ProviderId, scenario: string): SessionManager {
   const bin = writeMockLauncher(ws, provider, scenario);
   const cfg = testConfig(root, provider, bin);
+  return new SessionManager(cfg, store, clock, log);
+}
+
+/** Same restart path with delivery-policy overrides applied to the config. */
+function makeGatedManager(
+  ws: string, provider: ProviderId, scenario: string,
+  mutate: (cfg: ReturnType<typeof testConfig>) => void,
+): SessionManager {
+  const bin = writeMockLauncher(ws, provider, scenario);
+  const cfg = testConfig(root, provider, bin);
+  mutate(cfg);
   return new SessionManager(cfg, store, clock, log);
 }
 
@@ -194,6 +206,112 @@ describe("daemon restart discovers abandoned RUNNING sessions and reconciles the
     const rec = store.getSession(session.id)!;
     expect(rec.state).toBe("WAITING_FOR_USER");
     expect(rec.stateReason ?? "").toMatch(/resume manually/i);
+    expect(store.countResumeOps(session.id)).toBe(0);
+    expect(existsSync(join(ws, RECEIVED))).toBe(false);
+  });
+});
+
+/* ================= 3b. recovery honors the same delivery policy as a wake ================= */
+
+describe("crash recovery cannot bypass the auto-resume safety gates", () => {
+  it("autoResume=false parks a RUNNING orphan without delivering anything", async () => {
+    const ws = mkdtempSync(join(tmpdir(), "limitless-orphan-gate-auto-"));
+    const session = createSessionAt(ws, "codex", "RUNNING", { sessionRef: "sess_no_auto", taskPrompt: "work" });
+    const mgr = makeGatedManager(ws, "codex", "echo-task", cfg => { cfg.autoResume = false; });
+    managers.push(mgr);
+    await mgr.recoverAndSupervise();
+
+    const rec = store.getSession(session.id)!;
+    expect(rec.state).toBe("WAITING_FOR_USER");
+    expect(rec.stateReason ?? "").toMatch(/auto-resume not enabled/i);
+    expect(store.countResumeOps(session.id)).toBe(0);
+    expect(existsSync(join(ws, RECEIVED))).toBe(false);
+  });
+
+  it("manualOnly=true parks a RUNNING orphan even when autoResume is enabled", async () => {
+    const ws = mkdtempSync(join(tmpdir(), "limitless-orphan-gate-manual-"));
+    const session = createSessionAt(ws, "codex", "RUNNING", { sessionRef: "sess_manual_only", taskPrompt: "work" });
+    const mgr = makeGatedManager(ws, "codex", "echo-task", cfg => { cfg.manualOnly = true; });
+    managers.push(mgr);
+    await mgr.recoverAndSupervise();
+
+    const rec = store.getSession(session.id)!;
+    expect(rec.state).toBe("WAITING_FOR_USER");
+    expect(rec.stateReason ?? "").toMatch(/manual-only mode/i);
+    expect(store.countResumeOps(session.id)).toBe(0);
+    expect(existsSync(join(ws, RECEIVED))).toBe(false);
+  });
+
+  it("dryRun=true pauses a RUNNING orphan without delivering anything", async () => {
+    const ws = mkdtempSync(join(tmpdir(), "limitless-orphan-gate-dry-"));
+    const session = createSessionAt(ws, "codex", "RUNNING", { sessionRef: "sess_dry_run", taskPrompt: "work" });
+    const mgr = makeGatedManager(ws, "codex", "echo-task", cfg => { cfg.dryRun = true; });
+    managers.push(mgr);
+    await mgr.recoverAndSupervise();
+
+    const rec = store.getSession(session.id)!;
+    expect(rec.state).toBe("PAUSED");
+    expect(rec.stateReason ?? "").toMatch(/dry-run/i);
+    expect(store.countResumeOps(session.id)).toBe(0);
+    expect(existsSync(join(ws, RECEIVED))).toBe(false);
+  });
+
+  it("an explicit manualWake authorizes exactly one recovery attempt despite autoResume=false", async () => {
+    const ws = mkdtempSync(join(tmpdir(), "limitless-orphan-gate-wake-"));
+    const session = createSessionAt(ws, "codex", "RUNNING", { sessionRef: "sess_manual_wake", taskPrompt: "work" });
+    store.updateSession(session.id, { manualWake: true, nextWakeAtMs: clock.nowMs() });
+    const mgr = makeGatedManager(ws, "codex", "echo-task", cfg => { cfg.autoResume = false; });
+    managers.push(mgr);
+    await mgr.recoverAndSupervise();
+
+    await waitFor(() => store.getSession(session.id)!.state === "COMPLETED", 25_000);
+    expect(store.countResumeOps(session.id)).toBe(1);
+    expect(store.getSession(session.id)!.manualWake).toBeFalsy();
+  });
+
+  it("an exhausted unattended budget pauses instead of resuming", async () => {
+    const ws = mkdtempSync(join(tmpdir(), "limitless-orphan-gate-budget-"));
+    const session = createSessionAt(ws, "codex", "RUNNING", { sessionRef: "sess_budget", taskPrompt: "work" });
+    store.updateSession(session.id, { budgetExpiresAtMs: clock.nowMs() - 1 });
+    const mgr = makeGatedManager(ws, "codex", "echo-task", () => { /* defaults */ });
+    managers.push(mgr);
+    await mgr.recoverAndSupervise();
+
+    const rec = store.getSession(session.id)!;
+    expect(rec.state).toBe("PAUSED");
+    expect(rec.stateReason ?? "").toMatch(/budget exhausted/i);
+    expect(store.countResumeOps(session.id)).toBe(0);
+    expect(existsSync(join(ws, RECEIVED))).toBe(false);
+  });
+
+  it("an exhausted retry budget parks for manual resumption", async () => {
+    const ws = mkdtempSync(join(tmpdir(), "limitless-orphan-gate-retry-"));
+    const session = createSessionAt(ws, "codex", "RUNNING", { sessionRef: "sess_retry", taskPrompt: "work" });
+    store.updateSession(session.id, { retryCount: 3 });
+    const mgr = makeGatedManager(ws, "codex", "echo-task", () => { /* defaults */ });
+    managers.push(mgr);
+    await mgr.recoverAndSupervise();
+
+    const rec = store.getSession(session.id)!;
+    expect(rec.state).toBe("WAITING_FOR_USER");
+    expect(rec.stateReason ?? "").toMatch(/retry budget exhausted/i);
+    expect(store.countResumeOps(session.id)).toBe(0);
+    expect(existsSync(join(ws, RECEIVED))).toBe(false);
+  });
+
+  it("a persisted workspace fingerprint blocks recovery when the workspace changed", async () => {
+    const ws = mkdtempSync(join(tmpdir(), "limitless-orphan-gate-fp-"));
+    const bin = writeMockLauncher(ws, "codex", "echo-task");
+    const session = createSessionAt(ws, "codex", "RESUMING", { sessionRef: "sess_fp", taskPrompt: "work" });
+    store.setSessionFingerprint(session.id, JSON.stringify(fingerprint(ws)));
+    writeFileSync(join(ws, "external-change.txt"), "changed while the supervisor was down");
+    const mgr = new SessionManager(testConfig(root, "codex", bin), store, clock, log);
+    managers.push(mgr);
+    await mgr.recoverAndSupervise();
+
+    const rec = store.getSession(session.id)!;
+    expect(rec.state).toBe("WAITING_FOR_USER");
+    expect(rec.stateReason ?? "").toMatch(/workspace changed/i);
     expect(store.countResumeOps(session.id)).toBe(0);
     expect(existsSync(join(ws, RECEIVED))).toBe(false);
   });

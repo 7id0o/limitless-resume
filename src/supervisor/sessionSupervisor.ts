@@ -366,10 +366,6 @@ export class SessionSupervisor {
       store.audit("child-tree-kill", `session=${this.session.id} pid=${pid} killed=${r.killed} (${r.detail})`);
       this.childKiller?.(); // belt & suspenders for attach-path wrappers
     }
-    this.activeChildPid = undefined;
-    this.childKiller = undefined;
-    this.activeProc = undefined;
-    this.terminalAtMs = undefined;
     if (!verified) {
       // The child was NOT verifiably terminated: keep ownership and process
       // metadata so a retried control request / intervention still routes here.
@@ -378,6 +374,10 @@ export class SessionSupervisor {
       store.audit("supervisor-stop-unverified", `session=${this.session.id} (${detail}); ownership and pid metadata PRESERVED`);
       return { verified: false, detail };
     }
+    this.activeChildPid = undefined;
+    this.childKiller = undefined;
+    this.activeProc = undefined;
+    this.terminalAtMs = undefined;
     store.releaseSession(this.session.id);
     store.audit("supervisor-stop", `session=${this.session.id} (${detail})`);
     return { verified: true, detail };
@@ -397,7 +397,7 @@ export class SessionSupervisor {
    *      park when nothing persisted can be re-delivered safely).
    */
   private async reconcileInterrupted(): Promise<void> {
-    const { store } = this.ctx;
+    const { store, clock, scheduler, config, notifier, coordinator } = this.ctx;
     const res = this.res;
     if (res.detachPid && isPidAlive(res.detachPid)) {
       store.audit("recovery-parked", `session=${res.id} supervisor crashed while agent pid ${res.detachPid} is STILL running`);
@@ -409,10 +409,57 @@ export class SessionSupervisor {
       return;
     }
     if (res.detachPid) store.updateSession(res.id, { detachPid: undefined });
+
+    // Crash recovery MUST honor the same delivery policy as a normal wake:
+    // recovery is automatic resumption, so it may not bypass the budget,
+    // retry limits, workspace continuity, or the autoResume/manualOnly/dryRun
+    // modes. The one-shot manualWake intent remains its own authorization.
+    if (res.budgetExpiresAtMs && clock.nowMs() > res.budgetExpiresAtMs) {
+      store.audit("recovery-paused-budget", `session=${res.id}`);
+      this.apply({ state: "PAUSED", reason: "unattended budget exhausted" });
+      scheduler.cancelReason(res.id, "quota-reset");
+      return;
+    }
+    if (res.retryCount >= config.retry.maxRetriesPerInterruption || res.usageWindow >= config.retry.maxUsageWindows) {
+      if (this.humanize({ kind: "UNKNOWN_ERROR", confidence: 1, source: "inference", summary: "retry budget exhausted; manual resumption required", rulesetVersion: 0 })) {
+        notifier.notify("recovery-failed", `session ${res.id.slice(0, 8)} needs manual resume`);
+      }
+      return;
+    }
+    // The quota-pause fingerprint is only meaningful when the agent has not
+    // run since it was captured. A RUNNING/RESUMING crash may have left the
+    // agent's own writes in the workspace, so continuity is only checked when
+    // a fingerprint was actually persisted (crash during/around a quota wake).
+    const fpRaw = (res as SessionRecordWithMeta).fpAtQuota;
+    if (!this.fpAtQuota && fpRaw) {
+      try { this.fpAtQuota = JSON.parse(fpRaw) as WorkspaceFingerprint; } catch { /* corrupt fp: ignore */ }
+    }
+    if (this.fpAtQuota && fingerprintDiffers(this.fpAtQuota, fingerprint(res.workspace))) {
+      if (this.humanize({ kind: "UNKNOWN_ERROR", confidence: 1, source: "inference", summary: "workspace changed externally while waiting; continuity not guaranteed", rulesetVersion: 0 })) {
+        notifier.notify("recovery-failed", "workspace changed while waiting — manual review required");
+      }
+      return;
+    }
+
+    const manualAttempt = res.manualWake === true;
+    if (manualAttempt) store.updateSession(res.id, { manualWake: false }); // consume: exactly one attempt
+    if (config.dryRun) {
+      store.audit("dry-run-recovery", `session=${res.id}`);
+      this.log.info("[dry-run] recovery resume would happen now", { sessionId: res.id });
+      this.apply({ state: "PAUSED", reason: "dry-run: recovery plan verified, no delivery made" });
+      scheduler.cancelReason(res.id, "quota-reset");
+      return;
+    }
+    if (!manualAttempt && (config.manualOnly || !config.autoResume)) {
+      this.humanize({ kind: "UNKNOWN_ERROR", confidence: 1, source: "inference",
+        summary: config.manualOnly ? "manual-only mode (automatic recovery disabled; use `limitless resume <id>` for one authorized attempt)" : "auto-resume not enabled (run `limitless resume <id>` or enable autoResume)", rulesetVersion: 0 });
+      return;
+    }
+
     // Unclear continuation delivery (case D FIRST): the at-most-once
     // coordinator decides — wait-for-user when the previous op is
     // sent-unconfirmed without confirming evidence, never a blind resend.
-    const decision = this.ctx.coordinator.decide(res);
+    const decision = coordinator.decide(res);
     if (decision.action === "wait-for-user") {
       this.apply({ state: "WAITING_FOR_USER", reason: decision.reason, lastError: decision.reason });
       return;
@@ -429,13 +476,15 @@ export class SessionSupervisor {
       await this.deliverResume();
       return;
     }
-    if (res.taskPrompt) {      // Fresh task delivery (case B): no provider thread to keep continuity,
+    if (res.taskPrompt) {
+      // Fresh task delivery (case B): no provider thread to keep continuity,
       // but the original task IS persisted — the coordinator has already
       // reconciled uncertain prior deliveries above, so re-delivery of the
       // task itself is not an unconfirmed continuation resend.
       await this.launch("fresh", undefined);
       return;
-    }    // Neither persisted (case C): nothing safe to (re)deliver — park for
+    }
+    // Neither persisted (case C): nothing safe to (re)deliver — park for
     // manual resumption instead of guessing.
     this.apply({ state: "WAITING_FOR_USER", reason: "supervisor crashed; no persisted task prompt and no provider conversation id — resume manually", lastError: undefined });
   }
@@ -747,7 +796,7 @@ export class SessionSupervisor {
   private handleLine(line: string): void {
     const { adapter, store, clock } = this.ctx;
     let textForRules = line;
-    if (adapter.capabilities.structuredEvents && line.includes(`{"`)) {
+    if (adapter.capabilities.structuredEvents && line.includes("{") && /"(?:type|event)"\s*:/.test(line)) {
       // A glued blob can start with `{` when no stderr prose precedes it. Only
       // treat the line as a single clean event when it actually parses as one;
       // otherwise split it so newline-stripped JSONL is never dropped.

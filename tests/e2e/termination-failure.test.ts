@@ -90,4 +90,18 @@ describe("failed termination never produces false success (defect 7)", () => {
     await expect(mgr.cancel(session.id)).rejects.toMatchObject({ message: expect.stringMatching(/not verified|survived/) });
     expect(store.getSession(session.id)!.state).toBe("RUNNING");
   });
+
+  it("a retried stop() keeps targeting the original pid and ownership (no false success)", async () => {
+    const first = await sup.stop();
+    expect(first.verified).toBe(false);
+    const pid = childPid();
+    expect(pid).toBeGreaterThan(0);
+    expect(store.ownerInfo(session.id)).toBeDefined();
+    expect(store.getSession(session.id)!.detachPid).toBeDefined();
+
+    // Pre-fix the first unverified stop cleared the metadata, so this retry
+    // reported "no child process" and released ownership.
+    const second = await sup.stop();
+    expect(second.detail).toContain(`child pid ${pid}`);
+  });
 });

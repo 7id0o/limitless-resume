@@ -9,15 +9,27 @@ Update 2026-10-28 (release hardening: zod 4.6.7 migration, UI assets verified in
 Update 2026-10-30 (production-hardening round: P0 quota-exit and duplicate-event fixes, true SIGKILL crash/restart recovery proven end-to-end, full suite 275 passed).
 Update 2026-11-01 (production-readiness round: daemon OS-process crash/restart e2e, early-output buffering, vitest 5 migration, Codex 0.161.0/0.163.0 matrix, real daemon-driven post-reset attempt; full suite 280 passed on vitest 5.0.5).
 Update 2026-11-03 (structured-envelope false-positive fix, glued JSONL hardening, live post-reset COMPLETED; full suite 285 passed).
+Update 2026-11-04 (crash-recovery delivery gates: budget/retry/fingerprint/manual-only/autoResume/dryRun/manualWake enforced on the reconcile path; spaced-JSON guard and stop() unverified-retry metadata fix; full suite 294 passed).
 
-## Summary (current - 2026-11-03)
+## Summary (current - 2026-11-04)
 
 | Suite | Files | Tests | Result |
 |---|---|---|---|
-| Full repository suite (unit + mock e2e + real-process e2e + real-CLI integration) | 35 | 285 active + 6 skipped | ✅ 285 passed, 6 skipped, 0 failed |
+| Full repository suite (unit + mock e2e + real-process e2e + real-CLI integration) | 35 | 294 active + 6 skipped | ✅ 294 passed, 6 skipped, 0 failed |
 | Clean-install copy (historical, before test-only additions) | 32 | 262 active + 6 skipped | ✅ 262 passed, 6 skipped, 0 failed |
 
-Typecheck (`tsc --noEmit`), build (`tsc -p`), and `ui:build` (esbuild 0.28.2, `ui/app.js` 31.9kb) clean; `npm audit` reports 0 vulnerabilities. The 6 skips are the intentionally gated billed-call integration tests (`LIMITLESS_ALLOW_REAL=1`). The Windows run prints benign `AttachConsole failed` lines from node-pty's console-list helper after short-lived PTYs exit; no test failed and no supervisor crashed. Final full-suite run on vitest 5.0.5: **35 files, 285 passed, 6 skipped (291 total), 0 failed, 231.49s**.
+Typecheck (`tsc --noEmit`), build (`tsc -p`), and `ui:build` (esbuild 0.28.2, `ui/app.js` 31.9kb) clean; `npm audit` reports 0 vulnerabilities. The 6 skips are the intentionally gated billed-call integration tests (`LIMITLESS_ALLOW_REAL=1`). The Windows run prints benign `AttachConsole failed` lines from node-pty's console-list helper after short-lived PTYs exit; no test failed and no supervisor crashed. Final full-suite run on vitest 5.0.5: **35 files, 294 passed, 6 skipped (300 total), 0 failed, 95.36s**.
+
+## Crash-recovery delivery-gate round (2026-11-04)
+
+| # | Gap | Result | Evidence |
+|---|---|---|---|
+| 1 | `reconcileInterrupted()` could resume a crashed session without honoring delivery policy (budget, retry exhaustion, `manualOnly`, `autoResume`, `dryRun`, `manualWake`) | ✅ Closed | the reconcile path now applies the same gates as `wakeCheck`: budget expiry → `PAUSED` + audit, retry exhaustion → `WAITING_FOR_USER`, manual-only/autoResume-off → park, dry run → `PAUSED` with no delivery, manualWake → exactly one authorized attempt (flag consumed before delivery) |
+| 2 | Restart recovery skipped the persisted workspace-continuity check | ✅ Closed | `fpAtQuota` is restored from session metadata and compared before delivery; an external workspace change parks `WAITING_FOR_USER` instead of resuming into a changed tree |
+| 3 | Spaced JSON events (`{ "type": ... }`) could fall through to text rules | ✅ Closed | `handleLine` JSON candidate regex accepts optional whitespace; `tests/e2e/regressions.test.ts` Test B10 covers spaced `thread.started` + `turn.completed` |
+| 4 | A retried `stop()` after an unverified kill could report "no child process" and release ownership | ✅ Closed | process metadata is cleared only after a verified termination; `tests/e2e/termination-failure.test.ts` retries `stop()` and asserts the original pid is still targeted |
+
+Gate regressions: 7 new tests in `tests/e2e/orphan-recovery.test.ts` (autoResume off, manualOnly, dryRun, manualWake exactly-once, budget expired, retry exhausted, fingerprint mismatch). `tests/unit/stateMachine.test.ts` also asserts the recovery-only `RUNNING → PAUSED` budget edge. Residual: a `RUNNING` crash with no persisted fingerprint cannot be continuity-checked, and a `RESUMING` crash where the agent itself wrote to the workspace may conservatively park — both fail safe with no delivery.
 
 ## Production-readiness round (2026-10-31 → 2026-11-01)
 
