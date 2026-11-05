@@ -47,6 +47,12 @@ limitless run --provider gemini --detach --workspace ~/infra  --prompt "…" &
 limitless dashboard
 ```
 
+## Provider notes (live-verified 2026-11-05)
+
+- **Codex:** the post-reset daemon path is live-proven through `COMPLETED` (exact-thread `codex exec resume`). Interactive TUI recovery still requires the original TUI process to exit first.
+- **Gemini:** the post-reset daemon path is live-proven through `COMPLETED` (exact-session `--resume <index> -p ...`, one confirmed resume op, agent exit 0). Headless/daemon runs need the workspace trusted: add `"--skip-trust"` to `providers.gemini.adapterArgs` (or set `GEMINI_CLI_TRUST_WORKSPACE=true` in the daemon environment). Free-tier quota is low-volume: default routing hit `gemini-3.1-pro` (0 free-tier requests), and the tested `gemini-3.6-flash` path allows 20 requests/day; the successful 2026-11-05 daemon proof used `--model gemini-2.5-flash`. When exhausted, the supervisor parks honestly. Gemini 0.53.1 can also make a session disappear from `--list-sessions` after a completed resume, so a second automatic resume may ask for you instead of guessing `latest`.
+- **Claude:** argv and `stream-json` parsing are verified, but a live resume requires an authenticated Claude Code login. If `claude -p` reports `authentication_failed`, run `claude` interactively once and complete the login, then retry.
+
 ## Notifications
 
 Terminal notices always fire. Native notifications (Windows balloon / macOS notification / Linux `notify-send`) can be enabled via `notifications.native: true`.

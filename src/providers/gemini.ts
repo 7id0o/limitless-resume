@@ -15,10 +15,16 @@ import { exactIndexFromListing } from "../resume/coordinator.ts";
  * documented. We inject our own session UUID at launch and match it at resume
  * time via --list-sessions output, then resume by the matching index. This chain
  * is the documented supported path; direct uuid resume is flagged experimental.
- * Live probe (2026-10-18, 0.53.1): `--list-sessions` output fed through
- * exactIndexFromListing returns undefined on real (unresolvable) listings;
- * the numbered `1. <ts> (<uuid>)` format itself is captured from the CLI's
- * documented output, not yet from a live billable session.
+ * Live probe (2026-11-04, 0.53.1): the real numbered listing format is
+ * `N. <title> (<relative time>) [<uuid>]`; exactIndexFromListing matches it
+ * after trim. Exact-session manual resume was live-proven with `-r <index>`.
+ * Caveats observed upstream: `--list-sessions` may block while the CLI
+ * generates a session summary (a session carrying `memoryScratchpad` metadata
+ * is skipped), and a resume re-creates the session JSONL under the same UUID
+ * with a new timestamp, so the session can disappear from the listing after a
+ * completed resume. We still refuse to fall back to "latest". The full daemon
+ * path (wake -> exact-index resume -> COMPLETED, one confirmed resume op) was
+ * live-proven on 2026-11-05 with --model gemini-2.5-flash.
  */
 
 const DEFAULT_CONTINUATION = "Continue the original unfinished task using the existing conversation and current project state. Preserve all previous requirements and decisions. Check what has already been completed before making changes. Do not redo finished work or repeat potentially destructive operations. Continue from the last verified point. Stop if explicit user authorization is required.";

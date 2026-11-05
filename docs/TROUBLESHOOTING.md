@@ -54,6 +54,27 @@ Late child-exit callbacks after shutdown. These are safety-guarded no-ops in cur
 **Detach didn't survive terminal close**
 Windows: detached processes survive close but not logoff/shutdown. `limitless run --detach` boots a fresh supervisor; check `limitless sessions` and the log files under `~/.limitless-resume/logs/`.
 
+**Gemini parks on a workspace trust prompt**
+The adapter intentionally does not pass `--skip-trust` by default. For headless/daemon runs, add it explicitly:
+
+```json
+{ "providers": { "gemini": { "adapterArgs": ["--skip-trust"] } } }
+```
+
+Alternatively set `GEMINI_CLI_TRUST_WORKSPACE=true` in the daemon environment (live-proven on 0.53.1).
+
+**Gemini `--list-sessions` hangs, or the session parks instead of resuming**
+Gemini 0.53.1 generates a session summary while listing; with provider 503s that can exceed the adapter's 30-second listing timeout. A session that already carries `memoryScratchpad` metadata is skipped by the summary generator and lists immediately. Retry once the provider recovers; the resolver deliberately refuses to fall back to `latest`.
+
+**Gemini session disappeared from `--list-sessions` after a resume**
+0.53.1 re-creates the session JSONL under the same id with a new timestamp and removes the old file; the resumed session may not be listed afterward. The first resume is unaffected (the index is resolved before delivery). For a second continuation, start a fresh session or resume manually while the session is listable.
+
+**Gemini quota exhausted on the free tier**
+The tested account's free tier allows 20 `generate_content_free_tier_requests` per day for `gemini-3.6-flash`; `--model` overrides did not change the model named in the error. Wait for the provider's retry window or configure a paid/quota-available key. The supervisor parks rather than guessing.
+
+**Claude reports `authentication_failed` / OAuth session expired**
+Run `claude` interactively once and complete the login; the stored OAuth tokens in this environment were zero-length/expired, so `claude -p` failed before any turn (cost $0). LIMITLESS cannot refresh provider credentials for you.
+
 ## Inspecting state
 
 ```bash
