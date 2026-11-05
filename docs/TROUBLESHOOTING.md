@@ -22,6 +22,12 @@ The CLI is not on PATH. Install it, or set the binary path in config:
 **Session stuck in `WAITING_FOR_USER` with reason "auto-resume not enabled"**
 Automatic resumption needs explicit opt-in: `limitless config init` → set `"autoResume": true`, or rerun with `--auto-resume`. Then `limitless resume <id>`.
 
+**`error: unknown option '--yolo'` (Windows PowerShell)**
+Windows PowerShell 5.1 consumes a bare `--` before it reaches the npm shim. Quote the separator: `limitless codex --auto-resume '--' --yolo`, use `cmd /c "limitless codex --auto-resume -- --yolo"`, or move the flag into config (`providers.codex.adapterArgs: ["--yolo"]`).
+
+**Interactive Codex session parked while the TUI is open**
+This is the two-agents guard: the supervisor will not spawn a second agent on a conversation that a live TUI still owns. Exit the TUI (`Ctrl+C` twice or `/quit`); the pending wake then resumes the exact thread non-interactively, or run `limitless resume <id>`. The TUI is not reattached automatically.
+
 **"Resume delivery unconfirmed; your confirmation required"**
 The provider never showed proof the continuation reached it (code churned or stream died). The supervisor holds the send. Check the session manually (`limitless logs <id>`), get the agent into the state you want, then `limitless resume <id>`.
 

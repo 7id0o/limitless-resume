@@ -82,6 +82,24 @@ limitless run --provider gemini -- my extra --flags  # forwarded to the provider
 
 You interact with the agent normally; the supervisor watches the stream in the background and parks state across interruptions and exits.
 
+### Chat normally, continue automatically
+
+Start an interactive session with no initial prompt, then let the supervisor take over when the provider limit hits:
+
+```powershell
+limitless codex --auto-resume -- --yolo
+```
+
+Windows PowerShell 5.1 consumes a bare `--` before it reaches the npm shim; quote it (`'--'`) or use `cmd /c`:
+
+```powershell
+limitless codex --auto-resume '--' --yolo
+```
+
+You get the normal Codex TUI. When the usage-limit message appears, **exit the TUI** (`Ctrl+C` twice or `/quit`). If it stays open, the supervisor parks in `WAITING_FOR_USER` instead of starting a second agent on the same conversation. After you exit, it waits for the reset and resumes the same thread non-interactively with its built-in continuation prompt — no message from you. It does not reopen the TUI; watch progress with `limitless status` / `limitless logs <id>`.
+
+To avoid the separator entirely, put `--yolo` in `providers.codex.adapterArgs` in `~/.limitless-resume/config.json` and run `limitless codex --auto-resume`.
+
 ### Supervise headless
 
 ```bash
