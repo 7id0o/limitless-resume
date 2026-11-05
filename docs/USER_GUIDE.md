@@ -15,6 +15,24 @@ Work normally in the TUI. When Codex prints *"You've hit your usage limit… lim
 4. At the wake time the supervisor verifies the workspace, resumes via `codex exec resume <original-session-id>` and lets Codex continue the *same* conversation.
 5. If the task completes — session marked `COMPLETED`, and the supervisor disengages. No stray "continue" is ever sent to an already-finished agent.
 
+## Scenario 1b: Chat first, continue automatically
+
+If you want your normal interactive Codex chat without an initial prompt:
+
+```bash
+limitless codex --auto-resume
+```
+
+To pass provider flags such as `--yolo`:
+
+```powershell
+limitless codex --auto-resume '--' --yolo
+```
+
+On Windows PowerShell 5.1, the npm shim drops a bare `--`; quoting it (`'--'`) or using `cmd /c "..."` preserves it. Alternatively, set `providers.codex.adapterArgs: ["--yolo"]` in config and run `limitless codex --auto-resume`.
+
+Chat normally. When the limit message appears, exit the TUI (`Ctrl+C` twice or `/quit`). The supervisor will not start a second agent while the TUI is alive; once it exits, the reset-time wake resumes the same thread headlessly with the built-in continuation prompt. It does not reopen the TUI.
+
 ## Scenario 2: The CLI dies when the quota hits
 
 The supervisor keeps the persisted session state. After the wait it still resumes by session id — the provider's CLI (not a live process) rebuilds the conversation.
