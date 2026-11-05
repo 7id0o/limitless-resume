@@ -10,15 +10,31 @@ Update 2026-10-30 (production-hardening round: P0 quota-exit and duplicate-event
 Update 2026-11-01 (production-readiness round: daemon OS-process crash/restart e2e, early-output buffering, vitest 5 migration, Codex 0.161.0/0.163.0 matrix, real daemon-driven post-reset attempt; full suite 280 passed on vitest 5.0.5).
 Update 2026-11-03 (structured-envelope false-positive fix, glued JSONL hardening, live post-reset COMPLETED; full suite 285 passed).
 Update 2026-11-04 (crash-recovery delivery gates: budget/retry/fingerprint/manual-only/autoResume/dryRun/manualWake enforced on the reconcile path; spaced-JSON guard and stop() unverified-retry metadata fix; full suite 294 passed).
+Update 2026-11-05 (Gemini live daemon proof: real post-reset wake → exact-session resume → `COMPLETED` with one confirmed resume op; docs/verification refresh).
 
-## Summary (current - 2026-11-04)
+## Summary (current - 2026-11-05)
 
 | Suite | Files | Tests | Result |
 |---|---|---|---|
 | Full repository suite (unit + mock e2e + real-process e2e + real-CLI integration) | 35 | 294 active + 6 skipped | ✅ 294 passed, 6 skipped, 0 failed |
 | Clean-install copy (historical, before test-only additions) | 32 | 262 active + 6 skipped | ✅ 262 passed, 6 skipped, 0 failed |
 
-Typecheck (`tsc --noEmit`), build (`tsc -p`), and `ui:build` (esbuild 0.28.2, `ui/app.js` 31.9kb) clean; `npm audit` reports 0 vulnerabilities. The 6 skips are the intentionally gated billed-call integration tests (`LIMITLESS_ALLOW_REAL=1`). The Windows run prints benign `AttachConsole failed` lines from node-pty's console-list helper after short-lived PTYs exit; no test failed and no supervisor crashed. Final full-suite run on vitest 5.0.5: **35 files, 294 passed, 6 skipped (300 total), 0 failed, 95.36s**.
+Typecheck (`tsc --noEmit`), build (`tsc -p`), and `ui:build` (esbuild 0.28.2, `ui/app.js` 31.9kb) clean; `npm audit` reports 0 vulnerabilities. The 6 skips are the intentionally gated billed-call integration tests (`LIMITLESS_ALLOW_REAL=1`). The Windows run prints benign `AttachConsole failed` lines from node-pty's console-list helper after short-lived PTYs exit; no test failed and no supervisor crashed. Final full-suite run on vitest 5.0.5 (2026-11-05, after the docs refresh): **35 files, 294 passed, 6 skipped (300 total), 0 failed, 205.08s**.
+
+## Gemini live daemon proof (2026-11-05)
+
+The daemon-level Gemini `COMPLETED` leg — previously blocked by free-tier quota — was re-run against a real Gemini CLI 0.53.1 session and passed end-to-end on Windows 11.
+
+| Step | Observation |
+|---|---|
+| Real session creation | `gemini --skip-trust --session-id 66d0bbb6-f409-4834-a392-8327b7604eb1 --model gemini-2.5-flash -p <story prompt>` exited 0 (508 stdout chars); JSONL `C:\Users\kanto\.gemini\tmp\ws-20261104\chats\session-2026-11-05T11-39-66d0bbb6.jsonl`; `--list-sessions` resolved the exact UUID |
+| Seeded supervision row | session `05f4f8c1-4699-4e1a-977b-b9037c0f9435`, provider `gemini`, `sessionRef=66d0bbb6-…`, state `WAITING_FOR_RESET`, `wakeAt=1793878787854`, isolated workspace/state DB under `C:\Temp\opencode\live-gemini-daemon5` |
+| Daemon start | real daemon started (pid 6920) and adopted the pre-seeded row through the restart-orphan recovery path (`reclaimed restart-orphaned session=05f4f8c1… (state=WAITING_FOR_RESET)`) |
+| Wake + resume | `WAITING_FOR_RESET → CHECKING_AVAILABILITY` (wake fired) → `RESUMING` (availability verified) → exactly one `resume-op-committed` (`op=fd2785bd-f507-42b6-951b-2f591f1269b8`, mode `exec-resume`, `sent-unconfirmed`) |
+| Confirmation + completion | `RESUMING → RUNNING` (resumed agent output observed; continuation confirmed), `agent-exit code=0 signal=null`, `RUNNING → COMPLETED` (`resumeOpState=confirmed`, `resumeOps=1`, `retryCount=1`, `usageWindow=0`) |
+| Result artifact | `C:\Temp\opencode\live-gemini-daemon5\proof-result.json` → `"ok": true`, `finishedAtUtc=2026-11-05T11:41:10Z`; daemon stopped cleanly afterward |
+
+Residual (documented, not a failure): Gemini 0.53.1 can drop a session from `--list-sessions` after a completed resume, so a *second* automatic resume may park `WAITING_FOR_USER`; free-tier daily request caps still apply. Claude's live daemon leg remains unproven until the user authenticates `claude` (the stored OAuth session is expired/zero-length in this environment).
 
 ## Crash-recovery delivery-gate round (2026-11-04)
 
@@ -324,7 +340,23 @@ Probe design: every resume argv shape was executed against the **real installed 
 | Claude `claude -p --resume <id> --output-format=stream-json --verbose <prompt>` | ✅ argv accepted (2.1.263); CLI emitted the exact `stream-json` `result` event schema our parser consumes: `total_cost_usd: 0`, `num_turns: 0`, errors present |
 | Gemini `--list-sessions` → `exactIndexFromListing` | ✅ real listing from a machine with real gemini history fed through the production parser: exact/exact-dup/absent/fabricated all resolve to the documented behavior (index or `undefined` — never `latest`) |
 
-Residual after this round: gemini's numbered listing format (`1. <ts> (<uuid>)`) is validated from CLI documentation + unit fixtures, but has **not** been captured from a new live billable session (creating one requires a real prompt — still an authorized `LIMITLESS_ALLOW_REAL=1` action). The real-provider chain was subsequently exercised on 2026-10-31 (see the production-readiness section): quota exhaustion → wake → continuation delivery → exactly-one resume-op confirmation → agent exit was observed under the real daemon; the final `COMPLETED` leg was live-proven on 2026-11-03 after the account quota was reset.
+Residual after this round: gemini's numbered listing format was later captured live on 2026-11-04 (see below). The real-provider chain was subsequently exercised on 2026-10-31 (see the production-readiness section): quota exhaustion → wake → continuation delivery → exactly-one resume-op confirmation → agent exit was observed under the real daemon; the final `COMPLETED` leg was live-proven on 2026-11-03 after the account quota was reset.
+
+## Live provider verification round — Gemini manual resume (2026-11-04, user-authorized)
+
+| Check | Result | Evidence |
+|---|---|---|
+| Gemini headless launch | ✅ | `gemini --skip-trust -p "Reply with exactly: LIMITLESS_GEMINI_OK" --session-id 32ca45fb-3add-4d7d-8aad-f7882c09ca16` → `LIMITLESS_GEMINI_OK`, exit 0 |
+| Gemini manual exact-session resume | ✅ | `gemini --skip-trust -r 1 -p "Reply with exactly: LIMITLESS_GEMINI_RESUME_OK"` in the same project → `LIMITLESS_GEMINI_RESUME_OK`, exit 0 |
+| Gemini live `--list-sessions` format | ✅ | Captured `N. <title> (<relative time>) [<uuid>]`; production `exactIndexFromListing` matches after trim |
+| Gemini second model probe | ✅ | `MODEL_PROBE_OK` (session `bf1ee340-1fba-48da-9749-2698fa0abd3b`), exit 0, ~73s with transient 503 retries |
+| Gemini daemon-level post-reset `COMPLETED` | ⏸ BLOCKED | Free-tier quota exhausted: default routing hit `gemini-3.1-pro` (limit 0); explicit `--model` probes hit `gemini-3.6-flash` (20/day). Daemon sessions `37cef4e1-3c4c-4fc4-a4f9-94ecbac1e237`, `36d2440b-dcd2-4542-94ea-3433a5072e3d` hit 503/timeout before a model response |
+| Gemini model override behavior | ⚠️ | `--model gemini-2.0-flash`, `gemini-2.5-flash`, `gemini-3.5-flash` all still reported `model: gemini-3.6-flash` in the quota error on 0.53.1 |
+| Claude live post-reset `COMPLETED` | ⏸ BLOCKED | Installed 2.1.263 OAuth session expired; stored access/refresh tokens zero-length; `claude -p` → `authentication_failed`, cost $0 |
+
+**Post-resume listing behavior (Gemini 0.53.1):** resume re-creates the session JSONL under the same `sessionId` with a new timestamp and removes the previous file. After the manual resume, `gemini --list-sessions` returned `No previous sessions found for this project.` while the resumed JSONL remained on disk. The first resume succeeds because the index is resolved before delivery; a second automatic resume or daemon restart after a completed resume may park `WAITING_FOR_USER` instead of guessing `latest`. This is documented in `KNOWN_LIMITATIONS.md`.
+
+**Quota blocker:** both the environment `GEMINI_API_KEY` and a user-supplied key returned free-tier quota errors; default routing hit `gemini-3.1-pro` (limit 0), while explicit `--model` probes hit `gemini-3.6-flash` (20/day). The last retry window observed was ~2h50m at 2026-11-04T05:10Z. No further billable Gemini calls were possible during this round. The daemon-level Gemini proof remains the only open live-proof item; re-run it after the quota resets or with a paid/quota-available key.
 
 ## Notable defects found & fixed during validation
 

@@ -29,6 +29,8 @@ When the agent reports a usage-limit interruption, LIMITLESS RESUME:
   - Anthropic Claude Code (verified against `2.1.263`)
   - Google Gemini CLI (verified against `0.53.1`)
 
+Live verification status (2026-11-05): Codex and Gemini post-reset daemon `COMPLETED` are live-proven. Gemini: the daemon woke a seeded session, resolved exact session `66d0bbb6-f409-4834-a392-8327b7604eb1`, delivered one `exec-resume` continuation (`resumeOpState=confirmed`), and completed on agent exit 0 (`--model gemini-2.5-flash`). Claude argv/`stream-json` handling is proven at zero cost, but a live resume requires an authenticated Claude login.
+
 ## Installation
 
 ```bash
@@ -147,14 +149,17 @@ limitless run --provider codex
 #                                     codex exec --json (fresh non-interactive)
 #                                     codex queue --thread <id> --message <text> (live queueing, when enabled)
 
-# Claude Code:
+# Claude Code (live resume requires an authenticated `claude` login):
 limitless run --provider claude
 # Resume machinery used internally: claude -p --resume <session-id> --output-format=stream-json "<continuation>"
 #                                     claude --resume <session-id>   (interactive)
 
 # Gemini CLI (sessions tracked via our injected --session-id UUID):
 limitless run --provider gemini
-# Resume machinery used internally: gemini --list-sessions → index resolution → gemini --resume <idx> -p "<continuation>"
+# Resume machinery used internally: gemini --list-sessions → exact UUID→index resolution → gemini --resume <idx> -p "<continuation>"
+# Headless/daemon runs need the workspace trusted: add "--skip-trust" via providers.gemini.adapterArgs
+# (or set GEMINI_CLI_TRUST_WORKSPACE=true in the daemon environment). Free-tier quota is low-volume;
+# expect the supervisor to park honestly when the account's daily request cap is exhausted.
 ```
 
 ### Retaining the original task
@@ -199,9 +204,9 @@ See `docs/SECURITY.md` for the full model.
 ## Testing
 
 ```bash
-npm test                # 70 tests pass; 6 real-CLI checks honestly SKIPPED
+npm test                # 294 active tests pass; 6 real-CLI checks honestly SKIPPED
 limitless test --mock   # same via the CLI
-LIMITLESS_ALLOW_REAL=1  # not required for anything above
+LIMITLESS_ALLOW_REAL=1  # opt-in for billed real-provider checks; not required for the mock suite
 ```
 
 Mock suite covers the full recovery matrix (normal completion, exact reset timestamps, unknown reset times, persistent quota, killed children, supervisor restarts, multi-provider isolation, auth/approval parking, duplicate-delivery uncertainty, external workspace changes, accelerated multi-hour waits, CLI version drift).
@@ -233,7 +238,7 @@ docs/           architecture, user guide, security, troubleshooting, limitations
 
 ## Known limitations
 
-See `docs/KNOWN_LIMITATIONS.md`. Highlights: Gemini resumption relies on `--resume latest|<index>` (uuid-level resume not documented by 0.53.1); interactive-resume reattach for Codex TUI requires user presence; exact-once delivery of continuations is genuinely unattainable — the supervisor implements confirmed at-most-once plus explicit reconciliation instead.
+See `docs/KNOWN_LIMITATIONS.md`. Highlights: Gemini resumption relies on `--resume latest|<index>` (uuid-level resume not documented by 0.53.1), and Gemini 0.53.1 can remove a session from `--list-sessions` after a completed resume, so a second automatic resume may park for the user; Gemini free-tier quota is low-volume; interactive-resume reattach for Codex TUI requires user presence; a live Claude resume requires an authenticated login; exact-once delivery of continuations is genuinely unattainable — the supervisor implements confirmed at-most-once plus explicit reconciliation instead.
 
 ## License
 
