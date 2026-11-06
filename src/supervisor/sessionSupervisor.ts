@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Clock, Logger, SessionRecord } from "../core/types.ts";
 import type { Store } from "../persist/store.ts";
-import type { ProviderAdapter, ResumeOptions } from "../providers/types.ts";
+import type { LaunchSpec, ProviderAdapter, ResumeOptions } from "../providers/types.ts";
 import { Scheduler } from "../scheduler/scheduler.ts";
 import { ResumeCoordinator } from "../resume/coordinator.ts";
 import { Notifier } from "../notify/notify.ts";
@@ -38,6 +38,24 @@ export interface SupervisorContext {
   adapter: ProviderAdapter;
   coordinator: ResumeCoordinator;
   interactive?: boolean;
+  /**
+   * Interactive only: re-open the provider's TUI for an automatic resume. The
+   * CLI supplies the real terminal/PTY attach; absent → headless delivery.
+   */
+  reattachInteractive?: (spec: LaunchSpec) => Promise<InteractiveAttach>;
+}
+
+/**
+ * Live interactive agent handle (real terminal or PTY) owned by the CLI. The
+ * supervisor binds to it exactly like the initially attached child, so the
+ * resumed conversation is rendered to — and typed into by — the same terminal.
+ */
+export interface InteractiveAttach {
+  pid?: number;
+  write(data: string): void;
+  onRaw(cb: (chunk: Buffer | string) => void): void;
+  onExit(cb: (info: { code: number | null; signal: string | null }) => void): void;
+  cleanup(): void;
 }
 
 const LOW_CONFIDENCE_REPEAT_LIMIT = 3;
@@ -65,6 +83,10 @@ export class SessionSupervisor {
   private activeProc?: { exited: Promise<{ code: number | null; signal: string | null }> };
   /** Set synchronously by stop/forceStop so an in-flight launch cannot resurrect the session. */
   private stopping = false;
+  /** Pending CLI wait: resolved with the newly attached TUI (or undefined to exit). */
+  private reattachWaiter?: { resolve: (attach: InteractiveAttach | undefined) => void };
+  /** Reattached TUI delivered before the CLI parked its wait (wake raced the exit loop). */
+  private pendingReattach?: InteractiveAttach;
   /** When the session reached a terminal state while its child was still alive. */
   private terminalAtMs?: number;
   /**
@@ -173,7 +195,7 @@ export class SessionSupervisor {
    * Avoids double-launching the agent TUI: one process is both the user's
    * terminal session and the supervised child.
    */
-  async startWithAttach(attach: { pid?: number; onRaw(cb: (chunk: Buffer | string) => void): void; onExit(cb: (info: { code: number | null; signal: string | null }) => void): void }): Promise<void> {
+  async startWithAttach(attach: InteractiveAttach): Promise<void> {
     const { store, scheduler, clock } = this.ctx;
     if (this.stopping || isTerminal(this.res.state) || this.res.state === "PAUSED" || this.res.state === "WAITING_FOR_USER") {
       store.audit("supervisor-start-skipped", `session=${this.session.id} state=${this.res.state} (attached interactive)`);
@@ -192,12 +214,23 @@ export class SessionSupervisor {
       store.releaseSession(this.session.id);
       return;
     }
+    this.wireAttach(attach);
+  }
+
+  /**
+   * Bind the supervisor to a live interactive child (initial attach or TUI
+   * reattach). Extracted from startWithAttach so both paths use identical
+   * token/exit/accounting semantics.
+   */
+  private wireAttach(attach: InteractiveAttach): void {
+    const { store } = this.ctx;
     const token = ++this.childToken;
     this.activeChildPid = attach.pid;
     this.interactiveAccumulator = undefined; // one accumulator per child generation
     this.activeProc = { exited: new Promise(resolve => attach.onExit(exit => resolve(exit))) };
     if (attach.pid) store.updateSession(this.session.id, { detachPid: attach.pid });
     this.outputBytes = 0;
+    this.stderrBuf = "";
 
     attach.onRaw(chunk => {
       if (token !== this.childToken) return;
@@ -212,6 +245,33 @@ export class SessionSupervisor {
       store.audit("agent-exit", `session=${this.session.id} code=${info.code} signal=${info.signal}`);
       void this.onAgentExit(info, "interactive");
     });
+  }
+
+  /**
+   * CLI wait after the attached TUI exits: resolves with the reattached TUI
+   * when an automatic resume fires, or undefined when the session no longer
+   * wants an interactive child (terminal, paused, blocked on the user, or the
+   * feature is unavailable). WAITING_FOR_RESET/RATE_LIMITED keep waiting.
+   */
+  async waitForInteractiveAttach(): Promise<InteractiveAttach | undefined> {
+    const { adapter, config } = this.ctx;
+    if (!this.ctx.reattachInteractive || !config.resume.reopenTui || adapter.capabilities.interactiveResumePrompt !== true) return undefined;
+    const res = this.res;
+    if (this.stopping || isTerminal(res.state) || res.state === "PAUSED" || res.state === "WAITING_FOR_USER") return undefined;
+    if (this.pendingReattach) {
+      const attach = this.pendingReattach;
+      this.pendingReattach = undefined;
+      return attach;
+    }
+    return new Promise<InteractiveAttach | undefined>(resolve => { this.reattachWaiter = { resolve }; });
+  }
+
+  /** Resolve a parked CLI wait exactly once (attach delivered, or exit). */
+  private resolveReattachWaiter(attach?: InteractiveAttach): void {
+    const waiter = this.reattachWaiter;
+    this.reattachWaiter = undefined;
+    if (waiter) waiter.resolve(attach);
+    else if (attach) this.pendingReattach = attach; // wake raced the CLI exit loop
   }
 
   /** Heartbeat tick serialization (§2): never two overlapping ticks for this session. */
@@ -351,6 +411,8 @@ export class SessionSupervisor {
   async stop(_cancel?: boolean): Promise<{ verified: boolean; detail: string }> {
     const { scheduler, store } = this.ctx;
     this.stopping = true;
+    this.resolveReattachWaiter(undefined); // a parked CLI wait must not outlive teardown
+    this.pendingReattach = undefined;
     this.flushInteractive(); // no buffered interruption may be lost at teardown
     scheduler.cancel(this.session.id);
     // Real teardown: tree-kill the supervised child and VERIFY it is gone;
@@ -543,6 +605,8 @@ export class SessionSupervisor {
   async forceStop(target: "CANCELLED" | "PAUSED", reason: string): Promise<{ verified: boolean; detail: string }> {
     const { store, scheduler, clock } = this.ctx;
     this.stopping = true;
+    this.resolveReattachWaiter(undefined);
+    this.pendingReattach = undefined;
     scheduler.cancel(this.session.id);
     const pid = this.activeChildPid;
     let verified = true;
@@ -1170,6 +1234,15 @@ export class SessionSupervisor {
       }
       return;
     }
+    // Interactive TUI reattach (opt-in via --reopen-tui): instead of a hidden
+    // headless child, re-open the provider's TUI on THIS terminal so the user
+    // sees the conversation continue in place (Gemini is excluded by
+    // capability: it has no launch-argument resume).
+    if (this.canReattachInteractively()) {
+      const outcome = await this.launchInteractiveResume(cont);
+      if (outcome !== "fallback") return;
+      // fallback: the TUI could not be opened; deliver headlessly as before.
+    }
     const resumeSpec = adapter.resumeExec({
       sessionRef: res.sessionRef,
       continuation: cont,
@@ -1182,33 +1255,119 @@ export class SessionSupervisor {
     await this.launchResume(resumeSpec);
   }
 
-  private async launchResume(resumeSpec: { argv: string[]; cwd: string; usePty: boolean; streamFormat: "jsonl" | "text" }): Promise<void> {
-    const { store, coordinator } = this.ctx;
+  /** Interactive TUI reattach is available only when every gate is explicit. */
+  private canReattachInteractively(): boolean {
+    const { adapter, config } = this.ctx;
+    return this.ctx.reattachInteractive !== undefined
+      && config.resume.reopenTui
+      && adapter.capabilities.interactiveResumePrompt === true
+      && !!this.res.sessionRef;
+  }
+
+  /**
+   * Re-open the provider TUI on the user's terminal and let it consume the
+   * continuation (Codex/Claude interactive `resume <id> <prompt>`; Gemini is
+   * excluded by capability). Falls back to headless delivery when the attach
+   * cannot be established; "stop" means a user/control intent won the race.
+   */
+  private async launchInteractiveResume(continuation: string): Promise<"delivered" | "fallback" | "stop"> {
+    const { store, coordinator, adapter, config } = this.ctx;
+    const res = this.res;
+    const sessionRef = res.sessionRef;
+    if (!sessionRef || !this.ctx.reattachInteractive) return "fallback";
+    if (!this.deliveryAllowed()) return "stop";
+    const spec = adapter.launch({
+      workspace: res.workspace,
+      prompt: continuation,
+      adapterArgs: this.adapterArgsForLaunch(),
+      mode: "interactive",
+      binOverride: config.providers[res.provider]?.bin,
+      sessionRef,
+    });
+    const op = coordinator.commit(res, spec.argv, "exec-resume");
+    // Clear the stale wake plan: the continuation is being delivered NOW and a
+    // leftover deadline must not masquerade as a future quota cycle. A fresh
+    // plan is recorded if the reopened TUI reports quota again.
+    store.updateSession(res.id, {
+      retryCount: res.retryCount + 1,
+      lastError: undefined,
+      nextWakeAtMs: undefined,
+      wakeReason: undefined,
+      manualWake: false,
+    });
+    store.setSessionFingerprint(res.id, null);
+    this.log.info("reopening interactive TUI for continuation", { sessionId: res.id, op: op.id, argv: spec.argv.join(" ") });
+    let attach: InteractiveAttach;
+    try {
+      attach = await this.ctx.reattachInteractive(spec);
+    } catch (e) {
+      // At-most-once: the commit must be abandoned explicitly, never left
+      // sent-unconfirmed for a later reconcile to guess about.
+      coordinator.markSupersededOrAbandoned(op, "abandoned");
+      store.audit("resume-abandoned", `session=${res.id}; interactive TUI reattach failed: ${String(e)}`);
+      this.log.warn("interactive TUI reattach failed; falling back to headless continuation", { sessionId: res.id, error: String(e) });
+      return "fallback";
+    }
+    if (this.stopping || !this.apply({ state: "RUNNING", reason: "interactive TUI reattached; continuation delivered" })) {
+      // The user paused/stopped while the TUI was spawning: the fresh child is
+      // unsupervised, so terminate and verify it instead of leaving two agents.
+      this.log.warn("reattached TUI rejected by session state; terminating it", { sessionId: res.id, state: this.res.state });
+      if (attach.pid) {
+        await killTreePid(attach.pid, 5_000);
+        if (isPidAlive(attach.pid)) {
+          store.updateSession(res.id, { lastError: `reattached TUI pid ${attach.pid} could not be verified dead` });
+          store.audit("resume-abandoned", `session=${res.id} pid=${attach.pid}; reattached TUI kill unverified`);
+        } else {
+          store.audit("resume-abandoned", `session=${res.id} pid=${attach.pid}; reattached TUI terminated after state change`);
+        }
+      }
+      attach.cleanup();
+      coordinator.markSupersededOrAbandoned(op, "abandoned");
+      return "fallback";
+    }
+    this.wireAttach(attach);
+    coordinator.markDelivered(op);
+    store.audit("resume-delivered-interactive", `session=${res.id} op=${op.id} pid=${attach.pid ?? "?"}`);
+    this.ctx.notifier.notify("resume-successful", `continuation delivered via interactive TUI (${spec.argv[0]})`);
+    this.resolveReattachWaiter(attach);
+    return "delivered";
+  }
+
+  /**
+   * Effective eligibility + user-intent gate shared by every delivery path
+   * (§2.2). The continuation itself may not fire before nextWakeAtMs — the
+   * deadline math (provider reset + safety margin + postResetExtraDelayMs) is
+   * enforced here, on the LAST path into a spawn, for every delivery mode.
+   * All pre-delivery safety gates above (budget, retries, workspace
+   * continuity, mode gates, live-child park, identity verification) still ran:
+   * an early stale timer can park or fail-safe, it just cannot deliver. The
+   * one-shot manualWake intent is its own authorization and bypasses the
+   * deadline; a replacement timer keeps the exact plan intact.
+   */
+  private deliveryAllowed(): boolean {
     const res = this.res;
     // A stop/control request that landed while this delivery was being planned
     // wins: never commit a continuation for a supervisor being torn down.
-    if (this.stopping) return;
-    // Effective eligibility deadline (release requirement §2.2): the automatic
-    // CONTINUATION ITSELF may not fire before nextWakeAtMs — the deadline math
-    // (provider reset + safety margin + postResetExtraDelayMs) is enforced
-    // here, on the LAST path into a spawn, for every delivery mode. All
-    // pre-delivery safety gates above (budget, retries, workspace continuity,
-    // mode gates, live-child park, identity verification) still ran: an early
-    // stale timer can park or fail-safe, it just cannot deliver. The one-shot
-    // manualWake intent is its own authorization and bypasses the deadline; a
-    // replacement timer keeps the exact plan intact.
+    if (this.stopping) return false;
     if (!res.manualWake && res.nextWakeAtMs && this.ctx.clock.nowMs() < res.nextWakeAtMs) {
       this.log.debug("delivery gated: before effective eligibility deadline", { sessionId: res.id, nowMs: this.ctx.clock.nowMs(), deadline: res.nextWakeAtMs });
       this.apply({ state: "WAITING_FOR_RESET", reason: "waiting until the effective eligibility deadline" });
       this.ctx.scheduler.schedule(res.id, res.nextWakeAtMs, "quota-reset", () => { void this.wakeCheck("quota-reset"); });
-      return;
+      return false;
     }
     // Re-check immediately before committing: user/control-plane intent observed
     // during planning must not be overwritten by a late wake.
-    if (this.stopping || isTerminal(res.state) || res.state === "PAUSED" || res.state === "WAITING_FOR_USER") {
+    if (isTerminal(res.state) || res.state === "PAUSED" || res.state === "WAITING_FOR_USER") {
       this.log.info("resume delivery skipped: session requires explicit user action", { sessionId: res.id, state: res.state });
-      return;
+      return false;
     }
+    return true;
+  }
+
+  private async launchResume(resumeSpec: { argv: string[]; cwd: string; usePty: boolean; streamFormat: "jsonl" | "text" }): Promise<void> {
+    const { store, coordinator } = this.ctx;
+    const res = this.res;
+    if (!this.deliveryAllowed()) return;
     const op = coordinator.commit(res, resumeSpec.argv, "exec-resume");
     if (!this.apply({ state: "RESUMING", reason: "continuation delivery committed" })) {
       // The commit is at-most-once: if the FSM rejects the delivery the op must
@@ -1426,6 +1585,12 @@ export class SessionSupervisor {
       store.updateSession(res.id, patch);
       store.audit("state", `session=${res.id} ${from} -> ${intent.state}: ${intent.reason ?? ""}`);
       this.log.info("state", { sessionId: res.id, from, to: intent.state, reason: intent.reason });
+      // A parked CLI wait ends when the session no longer wants an interactive
+      // child. WAITING_FOR_RESET/RATE_LIMITED/C… are deliberately NOT resolved:
+      // the pending quota cycle must keep the terminal generation alive.
+      if (intent.state === "PAUSED" || intent.state === "WAITING_FOR_USER" || isTerminal(intent.state)) {
+        this.resolveReattachWaiter(undefined);
+      }
       return true;
     }
     // Field-only patch

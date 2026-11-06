@@ -44,6 +44,9 @@ export class GeminiAdapter implements ProviderAdapter {
     queueSync: false,
     ptyInjection: true,
     sessionAccessibilityProbe: "native-list",
+    // Interactive resume needs an exactly-resolved list index; not available
+    // as a launch-argument resume, so automatic interactive reattach stays off.
+    interactiveResumePrompt: false,
   };
 
   newSessionId(): string { return randomUUID(); }

@@ -33,6 +33,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     queueSync: false,
     ptyInjection: true,
     sessionAccessibilityProbe: "none",
+    interactiveResumePrompt: true,
   };
 
   async probe(binOverride?: string): Promise<ProviderProbe> {

@@ -74,7 +74,14 @@ export const ConfigSchema = z.object({
     allowPtyInjection: z.boolean().default(false),
     /** Send continuation prompts even when quota may not have returned (never default). */
     requireVerifiedAvailability: z.boolean().default(true),
-  }).default({ allowPtyInjection: false, requireVerifiedAvailability: true }),
+    /**
+     * Re-open the provider's interactive TUI (same exact conversation) when an
+     * automatic resume fires, instead of continuing headlessly. Opt-in: only
+     * meaningful for an interactive `limitless <provider>` invocation whose
+     * terminal is still attached.
+     */
+    reopenTui: z.boolean().default(false),
+  }).default({ allowPtyInjection: false, requireVerifiedAvailability: true, reopenTui: false }),
 
   /**
    * Desktop UI companion (Phase 5/6):

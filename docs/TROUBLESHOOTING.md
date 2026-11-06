@@ -26,7 +26,10 @@ Automatic resumption needs explicit opt-in: `limitless config init` → set `"au
 Windows PowerShell 5.1 consumes a bare `--` before it reaches the npm shim. Quote the separator: `limitless codex --auto-resume '--' --yolo`, use `cmd /c "limitless codex --auto-resume -- --yolo"`, or move the flag into config (`providers.codex.adapterArgs: ["--yolo"]`).
 
 **Interactive Codex session parked while the TUI is open**
-This is the two-agents guard: the supervisor will not spawn a second agent on a conversation that a live TUI still owns. Exit the TUI (`Ctrl+C` twice or `/quit`); the pending wake then resumes the exact thread non-interactively, or run `limitless resume <id>`. The TUI is not reattached automatically.
+This is the two-agents guard: the supervisor will not spawn a second agent on a conversation that a live TUI still owns. Exit the TUI (`Ctrl+C` twice or `/quit`); the pending wake then resumes the exact thread (headlessly, or by reopening the TUI when `--reopen-tui` is set), or run `limitless resume <id>`.
+
+**`--reopen-tui` did not reopen the TUI**
+Reattach degrades to the headless resume instead of starting a second hidden/visible agent when any prerequisite is missing: the provider cannot resume by conversation id (Gemini), the session id was not captured, `resume.reopenTui` is not enabled, no PTY is available, or the session was paused/stopped before delivery. The `limitless` process must still be running at wake time — if its terminal was closed, only the headless resume happens. Confirm which path ran with `limitless logs <id>`: `resume-delivered-interactive` means the TUI was reattached; `resume-delivered` means headless. While the reopened TUI is live, `Ctrl+C` goes to the agent; during the wait, `Ctrl+C` stops supervision.
 
 **"Resume delivery unconfirmed; your confirmation required"**
 The provider never showed proof the continuation reached it (code churned or stream died). The supervisor holds the send. Check the session manually (`limitless logs <id>`), get the agent into the state you want, then `limitless resume <id>`.
