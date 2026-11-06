@@ -79,6 +79,11 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
     program.opts().autoResume === true,
     cmdOpts.detachedInternal === true,
   );
+  // Opt-in (per invocation): re-open the provider's interactive TUI when an
+  // automatic resume fires. Never implied by the internal detached re-exec.
+  if (program.opts().reopenTui === true) {
+    config.resume = { ...config.resume, reopenTui: true };
+  }
   const workspace = String(cmdOpts.workspace ?? process.cwd());
   const prompt = cmdOpts.prompt as string | undefined;
   const interactive = !cmdOpts.headless;
@@ -174,17 +179,49 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
     process.stderr.write(`(command: ${specFull.argv.join(" ")} in ${workspace})\n\n`);
     const attach = await attachInteractiveAsync(specFull, log);
     // ONE child process serves both the user's terminal and the supervisor.
-    const sup = new SessionSupervisor(mgr.ctxFor(provider, true), session);
+    // The same callback lets an automatic resume RE-OPEN the agent TUI on this
+    // terminal instead of spawning a hidden headless child (--reopen-tui).
+    const ctx = mgr.ctxFor(provider, true);
+    ctx.reattachInteractive = (s) => attachInteractiveAsync(s, log);
+    const sup = new SessionSupervisor(ctx, session);
     sup.session = store.getSession(session.id)!;
     sup.session.workspace = workspace;
     await sup.startWithAttach(attach);
-    const exit = await awaitAttachExit(attach);
-    attach.cleanup();
-    try { await sup.stop(); } finally { mgr.dispose(); }
+
+    // Terminal generations: the user's TUI, then each auto-resumed TUI. The
+    // supervisor stays the sole owner between generations (quota wait/retry);
+    // this loop only parks until it either hands us a new attach or ends.
+    let current: AttachResult = attach;
+    let attachActive = true;
+    let exiting = false;
+    const shutdown = async (code: number): Promise<void> => {
+      if (exiting) return;
+      exiting = true;
+      try { await sup.stop(); } finally { mgr.dispose(); store.close(); }
+      process.exit(code);
+    };
+    // While a TUI is attached its terminal layer forwards SIGINT/SIGTERM to the
+    // child (Ctrl+C interrupts the agent, never the supervisor). A signal while
+    // parked BETWEEN generations must stop supervision.
+    const onSignal = (): void => { if (!attachActive) void shutdown(0); };
+    process.on("SIGINT", onSignal);
+    process.on("SIGTERM", onSignal);
+    process.on("SIGBREAK", onSignal);
+    let exit = await awaitAttachExit(current);
+    for (;;) {
+      current.cleanup();
+      attachActive = false;
+      if (exiting) return;
+      const next = await sup.waitForInteractiveAttach();
+      if (!next) break;
+      current = next;
+      attachActive = true;
+      console.error("\n(supervisor re-opened the agent TUI to continue the same conversation)\n");
+      exit = await awaitAttachExit(current);
+    }
     console.error(`\nagent exited (code ${exit.code}${exit.signal ? `, signal ${exit.signal}` : ""}); state persisted in ${store.file}`);
     console.error("Resume later with: limitless sessions && limitless resume <id>");
-    store.close();
-    process.exit(0);
+    await shutdown(0);
     return;
   }
 
@@ -236,7 +273,8 @@ export function buildProgram(): Command {
     .version("0.1.1")
     .option("--state-file <path>", "SQLite state database path (overrides config)")
     .option("--config <path>", "config file to load")
-    .option("--auto-resume", "enable automatic resumption for this invocation (explicit opt-in)");
+    .option("--auto-resume", "enable automatic resumption for this invocation (explicit opt-in)")
+    .option("--reopen-tui", "re-open the agent's interactive TUI when an automatic resume fires (opt-in)");
 
   /* ---------------- run ---------------- */
   program
@@ -879,9 +917,10 @@ async function controlSession(
 }
 
 /**
- * Program-level options (--config, --state-file, --auto-resume) must work in
- * ANY position: after a subcommand too (a detached child re-executes with them
- * appended). Hoist them to the front before parsing (spec §1.2 fix).
+ * Program-level options (--config, --state-file, --auto-resume, --reopen-tui)
+ * must work in ANY position: after a subcommand too (a detached child
+ * re-executes with them appended). Hoist them to the front before parsing
+ * (spec §1.2 fix).
  */
 function hoistGlobals(argv: string[]): string[] {
   // The bin entry passes the full process.argv (node + script first); keep
@@ -891,13 +930,14 @@ function hoistGlobals(argv: string[]): string[] {
   const user = argv.slice(pre.length);
   const globals: string[] = [];
   const rest: string[] = [];
-  const globalFlags = new Set(["--config", "--state-file", "--auto-resume"]);
+  const globalFlags = new Set(["--config", "--state-file", "--auto-resume", "--reopen-tui"]);
+  const booleanGlobals = new Set(["--auto-resume", "--reopen-tui"]);
   let i = 0;
   while (i < user.length) {
     const a = user[i];
     if (globalFlags.has(a)) {
       globals.push(a);
-      if (a !== "--auto-resume" && i + 1 < user.length) { globals.push(user[i + 1]); i++; }
+      if (!booleanGlobals.has(a) && i + 1 < user.length) { globals.push(user[i + 1]); i++; }
       i++;
       continue;
     }

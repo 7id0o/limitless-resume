@@ -31,7 +31,19 @@ limitless codex --auto-resume '--' --yolo
 
 On Windows PowerShell 5.1, the npm shim drops a bare `--`; quoting it (`'--'`) or using `cmd /c "..."` preserves it. Alternatively, set `providers.codex.adapterArgs: ["--yolo"]` in config and run `limitless codex --auto-resume`.
 
-Chat normally. When the limit message appears, exit the TUI (`Ctrl+C` twice or `/quit`). The supervisor will not start a second agent while the TUI is alive; once it exits, the reset-time wake resumes the same thread headlessly with the built-in continuation prompt. It does not reopen the TUI.
+Chat normally. When the limit message appears, exit the TUI (`Ctrl+C` twice or `/quit`). The supervisor will not start a second agent while the TUI is alive; once it exits, the reset-time wake resumes the same thread with the built-in continuation prompt. By default it resumes headlessly.
+
+## Scenario 1c: Reopen the TUI when the resume fires
+
+Pass `--reopen-tui` to bring the provider TUI back at reset time instead of running the continuation headlessly:
+
+```powershell
+limitless codex --auto-resume --reopen-tui '--' --yolo
+```
+
+Keep the `limitless` process running. When the reset fires, the TUI you exited is replaced by the resumed one, already continuing the same conversation. While the reopened TUI is live, `Ctrl+C` is forwarded to the agent; while the supervisor is waiting, `Ctrl+C` stops it. The same config key is available as `"resume": { "reopenTui": true }`.
+
+Reattach needs an identified conversation (Codex/Claude), the opt-in flag/config, and a working PTY. If any is missing — Gemini cannot resume by id here, the session id was not captured, or PTY creation fails — delivery falls back to the normal headless resume and the CLI exits with instructions instead of opening a second agent.
 
 ## Scenario 2: The CLI dies when the quota hits
 

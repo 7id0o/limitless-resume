@@ -101,6 +101,7 @@ export class CodexAdapter implements ProviderAdapter {
     queueSync: true,
     ptyInjection: true,
     sessionAccessibilityProbe: "resume-dry",
+    interactiveResumePrompt: true,
   };
 
   async probe(binOverride?: string): Promise<ProviderProbe> {

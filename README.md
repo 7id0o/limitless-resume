@@ -96,7 +96,15 @@ Windows PowerShell 5.1 consumes a bare `--` before it reaches the npm shim; quot
 limitless codex --auto-resume '--' --yolo
 ```
 
-You get the normal Codex TUI. When the usage-limit message appears, **exit the TUI** (`Ctrl+C` twice or `/quit`). If it stays open, the supervisor parks in `WAITING_FOR_USER` instead of starting a second agent on the same conversation. After you exit, it waits for the reset and resumes the same thread non-interactively with its built-in continuation prompt — no message from you. It does not reopen the TUI; watch progress with `limitless status` / `limitless logs <id>`.
+You get the normal Codex TUI. When the usage-limit message appears, **exit the TUI** (`Ctrl+C` twice or `/quit`). If it stays open, the supervisor parks in `WAITING_FOR_USER` instead of starting a second agent on the same conversation. After you exit, it waits for the reset and resumes the same thread automatically with its built-in continuation prompt — no message from you. By default the continuation runs headlessly; watch progress with `limitless status` / `limitless logs <id>`.
+
+Add `--reopen-tui` to reopen the provider TUI at reset time instead, so you can keep chatting in the same conversation:
+
+```powershell
+limitless codex --auto-resume --reopen-tui '--' --yolo
+```
+
+Keep the `limitless` process running. When the reset fires, the exited TUI is replaced by the resumed one; `Ctrl+C` while the TUI is live is forwarded to the agent, while `Ctrl+C` during the wait stops supervision. Reattach requires an identified conversation (Codex or Claude), `resume.reopenTui` enabled, and a working PTY; otherwise delivery falls back to the headless resume.
 
 To avoid the separator entirely, put `--yolo` in `providers.codex.adapterArgs` in `~/.limitless-resume/config.json` and run `limitless codex --auto-resume`.
 

@@ -96,6 +96,12 @@ export interface ProviderCapabilities {
   queueSync: boolean;          // e.g. codex queue --thread
   ptyInjection: boolean;       // last-resort input injection
   sessionAccessibilityProbe: "none" | "native-list" | "resume-dry";
+  /**
+   * `launch({ mode: "interactive", sessionRef, prompt })` resumes the EXACT
+   * conversation and submits `prompt` without a picker/injection step. When
+   * absent, automatic resume must fall back to the non-interactive path.
+   */
+  interactiveResumePrompt?: boolean;
 }
 
 export interface LaunchSpec {
