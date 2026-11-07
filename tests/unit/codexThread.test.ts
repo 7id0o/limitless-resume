@@ -19,7 +19,7 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-function writeAppServerMock(): { launcher: string; paramsPath: string; rolloutPath: string } {
+function writeAppServerMock(opts: { hangNameSet?: boolean } = {}): { launcher: string; paramsPath: string; rolloutPath: string } {
   const paramsPath = join(root, "thread-start.json");
   const rolloutPath = join(root, "rollout.jsonl");
   const mockPath = join(root, "mock-appserver.mjs");
@@ -41,12 +41,12 @@ function writeAppServerMock(): { launcher: string; paramsPath: string; rolloutPa
     '  }',
     '  if (msg.method === "thread/name/set") {',
     '    writeFileSync(rolloutPath, JSON.stringify(msg.params) + "\\n");',
-    '    send({ id: msg.id, result: {} });',
+    opts.hangNameSet ? '' : '    send({ id: msg.id, result: {} });',
     '    return;',
     '  }',
     '  send({ id: msg.id, error: { code: -32601, message: "unknown method" } });',
     '});',
-  ].join("\n"));
+  ].filter((line) => line !== '').join("\n"));
 
   if (process.platform === "win32") {
     const launcher = join(root, "mock-codex.cmd");
@@ -106,5 +106,18 @@ describe("codex thread precreation", () => {
 
     const named = JSON.parse(readFileSync(rolloutPath, "utf8")) as Record<string, unknown>;
     expect(named).toEqual({ threadId: THREAD_ID, name: "limitless-sess-1" });
+  });
+
+  it("returns the thread id when thread/name/set never responds", async () => {
+    const { launcher, rolloutPath } = writeAppServerMock({ hangNameSet: true });
+    const id = await new CodexAdapter().prepareSessionRef({
+      workspace: ws,
+      binOverride: launcher,
+      sessionId: "sess-2",
+    });
+
+    expect(id).toBe(THREAD_ID);
+    const named = JSON.parse(readFileSync(rolloutPath, "utf8")) as Record<string, unknown>;
+    expect(named).toMatchObject({ threadId: THREAD_ID, name: "limitless-sess-2" });
   });
 });
