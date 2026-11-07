@@ -1,10 +1,11 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { existsSync } from "node:fs";
+import { statSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { resolveExecutable } from "../supervisor/process.ts";
 
-const DEFAULT_TIMEOUT_MS = 15_000;
-const ROLLOUT_WAIT_MS = 2_000;
+const DEFAULT_TIMEOUT_MS = 30_000;
+const ROLLOUT_WAIT_MS = 10_000;
+const NAME_SET_TIMEOUT_MS = 4_000;
 const SHUTDOWN_GRACE_MS = 1_500;
 const SHUTDOWN_KILL_MS = 750;
 const STDERR_LIMIT = 8_192;
@@ -124,17 +125,18 @@ export async function createCodexThread(opts: CodexThreadOptions): Promise<Codex
     ));
   });
 
-  const request = (method: string, params?: unknown): Promise<unknown> => {
+  const request = (method: string, params?: unknown, timeoutOverrideMs?: number): Promise<unknown> => {
     if (exitMessage) return Promise.reject(exitMessage);
     if (stopped) return Promise.reject(new CodexThreadError("codex app-server has exited"));
     const remaining = deadline - Date.now();
     if (remaining <= 0) return Promise.reject(new CodexThreadError(`codex app-server timed out before ${method}`));
+    const timeoutMs = timeoutOverrideMs === undefined ? remaining : Math.min(remaining, timeoutOverrideMs);
     const id = ++nextId;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(id);
         reject(new CodexThreadError(`codex app-server ${method} timed out`));
-      }, remaining);
+      }, timeoutMs);
       pending.set(id, { resolve, reject, timer });
       try {
         child.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
@@ -187,10 +189,18 @@ export async function createCodexThread(opts: CodexThreadOptions): Promise<Codex
 
     const name = opts.name.trim();
     if (!name) throw new CodexThreadError("codex thread name is required to persist the rollout");
-    await request("thread/name/set", { threadId, name });
+    // codex-cli 0.163.0 can leave this RPC unanswered for many seconds even
+    // though the server has already started persisting the rollout. Do not
+    // make thread identity depend on the response; wait for the rollout file.
+    const nameRequest = request("thread/name/set", { threadId, name }, NAME_SET_TIMEOUT_MS);
+    void nameRequest.catch(() => {});
 
     const rolloutPath = typeof started?.thread?.path === "string" ? started.thread.path : undefined;
-    if (rolloutPath) await waitForRollout(rolloutPath);
+    if (rolloutPath) {
+      await waitForRollout(rolloutPath);
+    } else {
+      await nameRequest;
+    }
 
     return { threadId, rolloutPath };
   } finally {
@@ -201,7 +211,10 @@ export async function createCodexThread(opts: CodexThreadOptions): Promise<Codex
 async function waitForRollout(path: string): Promise<void> {
   const deadline = Date.now() + ROLLOUT_WAIT_MS;
   while (Date.now() < deadline) {
-    if (existsSync(path)) return;
+    try {
+      if (statSync(path).size > 0) return;
+    } catch {
+    }
     await delay(50);
   }
   throw new CodexThreadError(`codex thread rollout was not persisted at ${path}`);
