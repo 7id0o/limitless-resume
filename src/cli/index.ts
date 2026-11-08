@@ -20,6 +20,7 @@ import { isPidAlive, type Store } from "../persist/store.ts";
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import type { ProviderId } from "../detect/rules.ts";
+import { startResetTicker, statusBlock, watchRow } from "./resetDisplay.ts";
 
 const PROVIDER_IDS = ["codex", "claude", "gemini"] as const;
 
@@ -191,12 +192,19 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
     // Terminal generations: the user's TUI, then each auto-resumed TUI. The
     // supervisor stays the sole owner between generations (quota wait/retry);
     // this loop only parks until it either hands us a new attach or ends.
+    // The ticker only touches the console title while the TUI is attached and
+    // draws a live countdown line on stderr while parked, so the agent's
+    // full-screen interface is never written over.
+    const ticker = startResetTicker(() => {
+      try { return store.getSession(session.id); } catch { return undefined; }
+    });
     let current: AttachResult = attach;
     let attachActive = true;
     let exiting = false;
     const shutdown = async (code: number): Promise<void> => {
       if (exiting) return;
       exiting = true;
+      ticker.stop();
       try { await sup.stop(); } finally { mgr.dispose(); store.close(); }
       process.exit(code);
     };
@@ -211,8 +219,10 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
     for (;;) {
       current.cleanup();
       attachActive = false;
+      ticker.setAttached(false);
       if (exiting) return;
       const next = await sup.waitForInteractiveAttach();
+      ticker.setAttached(true);
       if (!next) break;
       current = next;
       attachActive = true;
@@ -238,10 +248,14 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
   //   • Ctrl+C / SIGTERM / SIGBREAK       → stop supervision gracefully,
   //                                         persist state, exit 0.
   const sid = headRec.id;
+  const ticker = startResetTicker(() => {
+    try { return store.getSession(sid); } catch { return undefined; }
+  });
   let exiting = false;
   const shutdown = (reason: string, code = 0): void => {
     if (exiting) return;
     exiting = true;
+    ticker.stop();
     void (async () => {
       console.error(reason);
       const sup = mgr.supervisor(sid);
@@ -339,25 +353,64 @@ export function buildProgram(): Command {
     store.close();
   });
 
-  program.command("status [id]").description("show status of one or all sessions").action((id?: string) => {
-    const { config } = loadConfig(program.opts().config);
-    const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile, true);
-    const rows = id ? store.findSessions().filter(s => s.id.startsWith(id)) : store.findSessions();
-    if (rows.length === 0) { console.log("no matching sessions"); return; }
-    for (const s of rows) {
-      console.log(`${s.id}
-  provider:    ${s.displayName} (${s.provider}${s.providerVersion ? ` ${s.providerVersion}` : ""})
-  workspace:   ${s.workspace}
-  state:       ${s.state}${s.stateReason ? ` — ${s.stateReason}` : ""}
-  session ref: ${s.sessionRef ?? "(none yet)"}
-  reset:       ${s.resetAtMs ? new Date(s.resetAtMs).toISOString() : "—"}${s.resetBasis ? ` (${s.resetBasis})` : ""}
-  next wake:   ${s.nextWakeAtMs ? new Date(s.nextWakeAtMs).toISOString() : "—"}
-  retries:     ${s.retryCount} (windows used: ${s.usageWindow})
-  last error:  ${s.lastError ?? "—"}
-  resume op:   ${s.resumeOpId ? `${s.resumeOpId} (${s.resumeOpState})` : "—"}`);
-    }
-    store.close();
-  });
+  program
+    .command("status [id]")
+    .description("show status of one or all sessions (--watch: live reset countdown)")
+    .option("--watch", "refresh every second until Ctrl+C (requires an interactive terminal)")
+    .action((id: string | undefined, cmdOpts: { watch?: boolean }) => {
+      const { config } = loadConfig(program.opts().config);
+      const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile, true);
+      const collect = (): SessionRecord[] =>
+        id ? store.findSessions().filter(s => s.id.startsWith(id)) : store.findSessions();
+      const rows = collect();
+      if (rows.length === 0) {
+        console.log("no matching sessions");
+        store.close();
+        return;
+      }
+      if (!cmdOpts.watch) {
+        const now = Date.now();
+        for (const s of rows) console.log(statusBlock(s, now));
+        store.close();
+        return;
+      }
+      if (!process.stdout.isTTY) {
+        console.error("--watch requires an interactive terminal (stdout is not a TTY).");
+        process.exitCode = 1;
+        store.close();
+        return;
+      }
+
+      let stopping = false;
+      let timer: ReturnType<typeof setInterval> | undefined;
+      const draw = (): void => {
+        if (stopping) return;
+        const now = Date.now();
+        let fresh: SessionRecord[] = [];
+        try { fresh = collect(); } catch { fresh = []; }
+        const body = fresh.length === 0
+          ? "no matching sessions"
+          : fresh.length === 1
+            ? statusBlock(fresh[0], now)
+            : fresh.map(s => watchRow(s, now)).join("\n");
+        const stamp = new Date(now).toLocaleTimeString();
+        process.stdout.write(`\x1b[2J\x1b[H${body}\n\nwatching — 1s refresh · Ctrl+C to stop · ${stamp}\n`);
+      };
+      const stop = (): void => {
+        if (stopping) return;
+        stopping = true;
+        if (timer) clearInterval(timer);
+        process.stdout.write("\x1b[?25h\n");
+        try { store.close(); } catch { /* already closed */ }
+        process.exit(0);
+      };
+      process.on("SIGINT", stop);
+      process.on("SIGTERM", stop);
+      process.on("SIGBREAK", stop);
+      process.stdout.write("\x1b[?25l");
+      draw();
+      timer = setInterval(draw, 1_000);
+    });
 
   program.command("pause <id>").description("pause supervision (wake timer cancelled; a running agent is stopped and verified)").action(async (id: string) => {
     const { config } = loadConfig(program.opts().config);
