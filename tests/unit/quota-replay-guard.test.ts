@@ -155,3 +155,29 @@ describe("G3 — a genuinely new quota event still parks after a reattach", () =
     expect(rec.nextWakeAtMs!).toBeGreaterThan(Date.now());
   });
 });
+
+describe("G4 — the satisfied-reset guard survives a supervisor restart", () => {
+  it("a freshly constructed supervisor still ignores the replayed banner", async () => {
+    const ctx = buildCtx("codex");
+    ctx.config.resume = { ...ctx.config.resume, reopenTui: true };
+    ctx.reattachInteractive = async () => fakeAttach();
+    const resetAtMs = Math.floor((Date.now() - 5_000) / 60_000) * 60_000;
+    const session = parkedSession({ resetAtMs, nextWakeAtMs: Date.now() - 1_000 });
+    const sup = new SessionSupervisor(ctx, store.getSession(session.id)!);
+
+    await (sup as unknown as PrivateSup).wakeCheck("quota-reset");
+    const persisted = store.getSession(session.id)!;
+    expect(persisted.state).toBe("RUNNING");
+    expect(persisted.satisfiedResetAtMs).toBe(resetAtMs);
+
+    // Restart: the in-memory guard is gone, only the persisted record remains.
+    const restarted = new SessionSupervisor(ctx, persisted);
+    (restarted as unknown as PrivateSup).handleLine(quotaLine(resetAtMs));
+
+    const rec = store.getSession(session.id)!;
+    expect(rec.state).toBe("RUNNING");
+    expect(rec.nextWakeAtMs).toBeUndefined();
+    expect(rec.wakeReason).toBeUndefined();
+    expect(store.eventsFor(session.id).some(e => e.summary.includes("already-satisfied reset"))).toBe(true);
+  });
+});

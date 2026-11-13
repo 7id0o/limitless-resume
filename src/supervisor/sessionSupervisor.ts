@@ -132,7 +132,9 @@ export class SessionSupervisor {
 
   private get log(): Logger { return this.ctx.log; }
 
-  constructor(private ctx: SupervisorContext, public session: SessionRecord) {}
+  constructor(private ctx: SupervisorContext, public session: SessionRecord) {
+    this.satisfiedQuotaResetAtMs = session.satisfiedResetAtMs;
+  }
 
   private get res(): SessionRecord {
     this.session = this.ctx.store.getSession(this.session.id) ?? this.session;
@@ -1457,8 +1459,10 @@ export class SessionSupervisor {
     if (res.resetAtMs !== undefined) {
       // The reopened TUI will replay the rollout (including the past quota
       // banner). Remember the reset that was just satisfied so the replay is
-      // recognised as history, not a fresh interruption, even after restarts.
+      // recognised as history, not a fresh interruption — persisted so the
+      // guard also holds after a supervisor restart.
       this.satisfiedQuotaResetAtMs = res.resetAtMs;
+      store.updateSession(res.id, { satisfiedResetAtMs: res.resetAtMs });
     }
     coordinator.markDelivered(op);
     store.audit("resume-delivered-interactive", `session=${res.id} op=${op.id} pid=${attach.pid ?? "?"}`);
