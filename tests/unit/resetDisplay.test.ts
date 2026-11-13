@@ -10,6 +10,7 @@ import {
   watchRow,
   statusBlock,
   startResetTicker,
+  formatClock,
 } from "../../src/cli/resetDisplay.ts";
 import type { SessionRecord } from "../../src/core/types.ts";
 
@@ -32,10 +33,19 @@ function rec(over: Partial<SessionRecord> = {}): SessionRecord {
   };
 }
 
+describe("formatClock", () => {
+  it("renders a fixed-width local 24h clock", () => {
+    expect(formatClock(NOW)).toMatch(/^\d{2}:\d{2}:\d{2}$/);
+    expect(formatClock(Date.UTC(2026, 10, 8, 1, 2, 3))).toMatch(/^\d{2}:\d{2}:\d{2}$/);
+  });
+});
+
 describe("sessionTitle", () => {
-  it("shows reset clock and wake countdown while waiting for quota", () => {
+  const clock = formatClock(NOW);
+
+  it("leads with the live clock and shows reset clock + wake countdown", () => {
     const title = sessionTitle(rec({ nextWakeAtMs: NOW + 42 * 60_000 }), NOW);
-    expect(title).toContain("limitless — reset pending");
+    expect(title).toContain(`limitless — ${clock} · reset pending`);
     expect(title).toContain("resume in 42m");
   });
 
@@ -44,24 +54,25 @@ describe("sessionTitle", () => {
   });
 
   it("shows running/resume count and terminal states", () => {
-    expect(sessionTitle(rec({ state: "RUNNING", resumeCount: 2 }), NOW)).toBe("limitless — running · 2 resumes");
-    expect(sessionTitle(rec({ state: "RUNNING", resumeCount: 1 }), NOW)).toBe("limitless — running · 1 resume");
-    expect(sessionTitle(rec({ state: "WAITING_FOR_USER" }), NOW)).toBe("limitless — waiting for you");
-    expect(sessionTitle(rec({ state: "FAILED" }), NOW)).toBe("limitless — failed");
+    expect(sessionTitle(rec({ state: "RUNNING", resumeCount: 2 }), NOW)).toBe(`limitless — ${clock} · running · 2 resumes`);
+    expect(sessionTitle(rec({ state: "RUNNING", resumeCount: 1 }), NOW)).toBe(`limitless — ${clock} · running · 1 resume`);
+    expect(sessionTitle(rec({ state: "WAITING_FOR_USER" }), NOW)).toBe(`limitless — ${clock} · waiting for you`);
+    expect(sessionTitle(rec({ state: "FAILED" }), NOW)).toBe(`limitless — ${clock} · failed`);
   });
 
   it("never copies stateReason or error text into the title", () => {
     const title = sessionTitle(rec({ state: "PAUSED", stateReason: "token sk-secret" }), NOW);
-    expect(title).toBe("limitless — paused");
+    expect(title).toBe(`limitless — ${clock} · paused`);
   });
 });
 
 describe("parkedLine", () => {
-  it("renders the quota countdown with local times and retry count", () => {
+  it("renders the live clock, quota countdown, and retry count", () => {
     const line = parkedLine(
       rec({ resetAtMs: NOW - 10 * 60_000, nextWakeAtMs: NOW + 42 * 60_000, retryCount: 2 }),
       NOW,
     );
+    expect(line.startsWith(`${formatClock(NOW)} · `)).toBe(true);
     expect(line).toContain("waiting for quota reset");
     expect(line).toContain("(in 42m)");
     expect(line).toContain("2 retries");
@@ -127,6 +138,19 @@ describe("startResetTicker", () => {
     expect(chunks.join("")).toContain("waiting for quota reset");
     ticker.setAttached(true);
     expect(chunks[chunks.length - 1]).toBe("\r\x1b[K");
+    ticker.stop();
+  });
+
+  it("starts the parked line on a fresh row after the TUI exits", () => {
+    const chunks: string[] = [];
+    const out = { write: (s: string) => { chunks.push(s); return true; } } as unknown as NodeJS.WritableStream;
+    const ticker = startResetTicker(
+      () => rec({ nextWakeAtMs: Date.now() + 60_000 }),
+      { out, intervalMs: 60_000, title: false, startAttached: true },
+    );
+    ticker.setAttached(false);
+    expect(chunks[0]).toBe("\n");
+    expect(chunks.join("")).toContain("waiting for quota reset");
     ticker.stop();
   });
 });

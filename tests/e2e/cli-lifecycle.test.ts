@@ -223,7 +223,9 @@ describe("foreground headless CLI lifecycle", () => {
 
       // The recovered supervisor must wake from the PERSISTED plan (no help
       // from the dead process) and resume the SAME conversation exactly once.
-      await waitStoreState(id, "COMPLETED", 45_000);
+      // Generous cap: a saturated full-suite run can delay the wake by tens
+      // of seconds without violating the contract.
+      await waitStoreState(id, "COMPLETED", 90_000);
       expect(fx.store.countResumeOps(id)).toBe(1);
       const opId = fx.store.getSession(id)!.resumeOpId;
       expect(opId).toBeDefined();
@@ -236,5 +238,5 @@ describe("foreground headless CLI lifecycle", () => {
       if (savedReset === undefined) delete process.env.LIMITLESS_MOCK_RESET_SECONDS;
       else process.env.LIMITLESS_MOCK_RESET_SECONDS = savedReset;
     }
-  });
+  }, 130_000);
 });

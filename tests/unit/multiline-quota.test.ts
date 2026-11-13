@@ -43,6 +43,16 @@ describe("TEST E: the exact real-world multiline Codex quota message", () => {
     expect(ev.resetAtMs!).toBeGreaterThan(Date.now());
   });
 
+  it("real typographic apostrophe (You’ve) still yields ONE event with the reset time", () => {
+    const first = "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/codex/";
+    const acc = newAcc();
+    expect(acc.push(first)).toBeNull();
+    const ev = acc.push(REAL_SECOND) as { kind: string; resetAtMs?: number; raw?: string } | null;
+    expect(ev?.kind).toBe("QUOTA_EXHAUSTED");
+    expect(ev?.raw).toContain("You’ve hit your usage limit");
+    expect(ev?.resetAtMs).toBeDefined();
+  });
+
   it("two separate lines → ONE event; line 2's reset time is associated with line 1's quota event", () => {
     const acc = newAcc();
     const ev1 = acc.push(REAL_FIRST);

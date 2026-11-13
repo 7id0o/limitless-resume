@@ -96,7 +96,7 @@ Windows PowerShell 5.1 consumes a bare `--` before it reaches the npm shim; quot
 limitless codex --auto-resume '--' --yolo
 ```
 
-You get the normal Codex TUI. When the usage-limit message appears, **exit the TUI** (`Ctrl+C` twice or `/quit`). If it stays open, the supervisor parks in `WAITING_FOR_USER` instead of starting a second agent on the same conversation. After you exit, it waits for the reset and resumes the same thread automatically with its built-in continuation prompt — no message from you. By default the continuation runs headlessly; watch progress with `limitless status` / `limitless logs <id>`. While the supervisor waits, the window title shows the reset time and resume countdown; for a live clock in a second terminal run `limitless status --watch <id>`.
+You get the normal Codex TUI. When the usage-limit message appears, **exit the TUI** (`Ctrl+C` twice or `/quit`). If it stays open, the supervisor parks in `WAITING_FOR_USER` instead of starting a second agent on the same conversation. After you exit, it waits for the reset and resumes the same thread automatically with its built-in continuation prompt — no message from you. By default the continuation runs headlessly; watch progress with `limitless status` / `limitless logs <id>`. The window title stays live for the whole run — a 24h `HH:MM:SS` clock plus the reset time and resume countdown — and is re-asserted every second, so it survives the TUI setting its own title; while parked between TUI generations the same clock and countdown are also drawn as a single line on stderr. For the same view in a second terminal run `limitless status --watch <id>`.
 
 Add `--reopen-tui` to reopen the provider TUI at reset time instead, so you can keep chatting in the same conversation:
 

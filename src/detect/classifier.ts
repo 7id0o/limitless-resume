@@ -1,5 +1,5 @@
 import type { ClassifiedEvent, EvidenceSource, EventKind } from "../core/types.ts";
-import { AUTH_FALSE_POSITIVE, AUTO_RESUME_THRESHOLD, RULESET_VERSION, STRUCTURED_ENVELOPE, rulesFor, type ProviderId, type TextRule } from "./rules.ts";
+import { AUTH_FALSE_POSITIVE, AUTO_RESUME_THRESHOLD, RULESET_VERSION, STRUCTURED_ENVELOPE, normalizeApostrophes, rulesFor, type ProviderId, type TextRule } from "./rules.ts";
 
 /**
  * Rate-limit classifier (spec §5): structured provider events (trusted) take
@@ -89,10 +89,11 @@ export function classify(
   // command output and error payloads can contain rule words (a live codex run
   // matched its own `backoff` rule from a command_execution item), and clean
   // JSON is authoritative through structured candidates only.
-  if (!STRUCTURED_ENVELOPE.test(raw)) {
+  const matchable = normalizeApostrophes(raw);
+  if (!STRUCTURED_ENVELOPE.test(matchable)) {
     for (const rule of rulesFor(provider)) {
-      if (rule.negative?.test(raw)) continue;
-      const m = rule.pattern.exec(raw);
+      if (rule.negative?.test(matchable)) continue;
+      const m = rule.pattern.exec(matchable);
       if (m) {
         candidates.push({
           kind: rule.kind,
@@ -160,9 +161,10 @@ export function classifyInteractive(provider: ProviderId, line: string): Classif
     { kind: "CONTEXT_EXHAUSTED", re: /context (?:window|length) (?:exceeded|full|limit)|maximum context length/i, confidence: 0.9 },
   ];
   void provider; // TUI rules are provider-agnostic; shared wording settles most vendors
+  const matchable = normalizeApostrophes(line);
   for (const r of tuiRules) {
-    if (r.negative?.test(line)) continue;
-    if (r.re.test(line)) {
+    if (r.negative?.test(matchable)) continue;
+    if (r.re.test(matchable)) {
       return { kind: r.kind, confidence: r.confidence, source: "text", summary: `${r.kind.toLowerCase().replace(/_/g, " ")} (interactive)`, raw: headTail(line, 90, 90), rulesetVersion: RULESET_VERSION };
     }
   }

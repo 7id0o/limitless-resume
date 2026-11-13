@@ -5,7 +5,7 @@
  * "database is locked", corrupt records, a wedged writer, or lost ownership.
  */
 import { describe, it, expect, beforeAll, beforeEach, afterAll } from "vitest";
-import { mkdtempSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
@@ -121,8 +121,13 @@ describe("TEST C: a heartbeat-fired write against a temporarily held write lock"
     main.seedOwnershipForTest(s.id, process.pid);
 
     // Spawn the holder WITHOUT awaiting its completion; wait for the signal
-    // line (printed AFTER the write lock is engaged).
-    const holder = runWorker("lock-holder", { holdMs: "7000" }, 20_000);
+    // line (printed AFTER the write lock is engaged). The holder keeps the
+    // transaction open until THIS test releases it: under a fully parallel
+    // suite the caller can be starved for seconds, and a wall-clock hold would
+    // expire before the heartbeat is even scheduled — the lock would already
+    // be gone and the call would silently succeed (the old flake).
+    const releaseFile = join(root, "release.lock");
+    const holder = runWorker("lock-holder", { holdMs: "90000", releaseFile }, 120_000);
     await holder.started;
     // tiny settle so the txn is definitely open in OS land
     await new Promise(r => setTimeout(r, 300));
@@ -139,9 +144,10 @@ describe("TEST C: a heartbeat-fired write against a temporarily held write lock"
     const waited = Date.now() - t0;
     expect(classified).toBe(true);                    // error surfaced but categorized
     expect(waited).toBeGreaterThanOrEqual(4_000);     // bounded waiting happened
-    expect(waited).toBeLessThan(8_000);               // ...and did NOT hang forever
+    expect(waited).toBeLessThan(20_000);              // ...and did NOT hang forever (generous: a starved scheduler stretches wall time)
 
-    // Lock released (holder finished its 7s) → persistence recovers by itself.
+    // Explicit release → persistence recovers by itself.
+    writeFileSync(releaseFile, "release");
     const holderClosed = await holder.closed;
     expect(holderClosed.exit).toBe(0);
     let recovered = false;
@@ -165,13 +171,15 @@ describe("TEST D: persistent contention behaves safely and reports progress", ()
     const s = main.createSession({ provider: "codex", displayName: "x", workspace: root });
     main.seedOwnershipForTest(s.id, process.pid);
 
-    const holder = runWorker("lock-holder", { holdMs: "7000" }, 20_000);
+    const releaseFile = join(root, "release.lock");
+    const holder = runWorker("lock-holder", { holdMs: "90000", releaseFile }, 120_000);
     await holder.started;
     await new Promise(r => setTimeout(r, 300));
 
+    // Count-based, not wall-clock-based: a starved scheduler must never let
+    // the loop expire before a single call observed the (still-held) lock.
     const failures: unknown[] = [];
-    const t0 = Date.now();
-    while (Date.now() - t0 < 5_200) {
+    for (let attempt = 0; attempt < 2; attempt++) {
       try { main.heartbeat(s.id); }
       catch (e) { failures.push(e); if (!isSqliteBusy(e)) throw e; }
       await new Promise(r => setTimeout(r, 250));
@@ -180,10 +188,12 @@ describe("TEST D: persistent contention behaves safely and reports progress", ()
     // (the supervisor's heartbeat tick applies exactly this handling). One
     // failing call already consumes the full 5s busy window; ≥1 classified
     // failure with a LIVE caller proves no hang and no unhandled rejection.
-    expect(failures.length).toBeGreaterThanOrEqual(1);
+    expect(failures.length).toBe(2);
     expect((failures[0] as { code?: string }).code).toBe("ERR_SQLITE_ERROR");
     expect(isSqliteBusy(failures[0])).toBe(true);
     // the process is STILL alive to keep probing (the tick survives)
+    writeFileSync(releaseFile, "release");
+    expect((await holder.closed).exit).toBe(0);
     main.close();
   });
 });
