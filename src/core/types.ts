@@ -151,6 +151,9 @@ export interface SessionRecord {
   lastConfidence?: number;
   resetAtMs?: number;
   resetBasis?: ResetBasis;
+  /** Reset instant already satisfied by a delivered resume; persisted so a
+   * replayed provider transcript is still recognised after a supervisor restart. */
+  satisfiedResetAtMs?: number;
   retryCount: number;       // retries within current interruption
   usageWindow: number;      // quota windows consumed in this run
   nextWakeAtMs?: number;

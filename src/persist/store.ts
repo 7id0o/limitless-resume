@@ -142,6 +142,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   last_confidence REAL,
   reset_at_ms INTEGER,
   reset_basis TEXT,
+  satisfied_reset_at_ms INTEGER,
   retry_count INTEGER NOT NULL DEFAULT 0,
   usage_window INTEGER NOT NULL DEFAULT 0,
   next_wake_at_ms INTEGER,
@@ -411,6 +412,7 @@ export class Store {
     add("fp_at_quota", "TEXT");
     add("manual_wake", "INTEGER NOT NULL DEFAULT 0");
     add("adapter_args", "TEXT");
+    add("satisfied_reset_at_ms", "INTEGER");
     this.db.exec(`CREATE TABLE IF NOT EXISTS control_requests (
       id TEXT PRIMARY KEY,
       session_id TEXT NOT NULL,
@@ -550,6 +552,7 @@ export class Store {
         `UPDATE sessions SET
           provider=?, provider_version=?, display_name=?, session_ref=?, workspace=?, task_ref=?,
           state=?, state_reason=?, last_kind=?, last_confidence=?, reset_at_ms=?, reset_basis=?,
+          satisfied_reset_at_ms=?,
           retry_count=?, usage_window=?, next_wake_at_ms=?, wake_reason=?, budget_expires_at_ms=?,
           unattended_started_at_ms=?,
           resume_op_id=?, resume_op_state=?, last_error=?, master_argv=?,
@@ -560,7 +563,7 @@ export class Store {
         m.provider, m.providerVersion ?? null, m.displayName, m.sessionRef ?? null,
         m.workspace, m.taskRef ?? null, m.state, m.stateReason ?? null,
         m.lastKind ?? null, m.lastConfidence ?? null, m.resetAtMs ?? null,
-        m.resetBasis ?? null, m.retryCount, m.usageWindow, m.nextWakeAtMs ?? null,
+        m.resetBasis ?? null, m.satisfiedResetAtMs ?? null, m.retryCount, m.usageWindow, m.nextWakeAtMs ?? null,
         m.wakeReason ?? null, m.budgetExpiresAtMs ?? null, m.unattendedStartedAtMs ?? null,
         m.resumeOpId ?? null, m.resumeOpState ?? null, m.lastError ?? null,
         m.masterArgv ?? null, m.logPath ?? null, m.detachPid ?? null,
@@ -993,6 +996,7 @@ function rowToSession(row: Record<string, unknown>): SessionRecord & SessionReco
     lastConfidence: (row.last_confidence ?? undefined) as number | undefined,
     resetAtMs: (row.reset_at_ms ?? undefined) as number | undefined,
     resetBasis: (row.reset_basis ?? undefined) as SessionRecord["resetBasis"],
+    satisfiedResetAtMs: (row.satisfied_reset_at_ms ?? undefined) as number | undefined,
     retryCount: (row.retry_count as number) ?? 0,
     usageWindow: (row.usage_window as number) ?? 0,
     nextWakeAtMs: (row.next_wake_at_ms ?? undefined) as number | undefined,

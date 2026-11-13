@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { Store } from "../../src/persist/store.ts";
 import { mkdtempSync, rmSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -71,5 +72,37 @@ describe("store", () => {
     const due = store.findWaitingNeedingWake(Date.now());
     expect(due.map(x => x.id)).toContain(s.id);
     expect(due.map(x => x.id)).not.toContain(fresh.id);
+  });
+
+  it("upgrades a database created before satisfied_reset_at_ms existed", () => {
+    const dbPath = join(dir, "legacy.db");
+    const old = new Store(dbPath);
+    const s = old.createSession({ provider: "codex", displayName: "legacy", workspace: "/legacy" });
+    old.updateSession(s.id, {
+      state: "WAITING_FOR_RESET",
+      resetAtMs: 1_700_000_000_000,
+      satisfiedResetAtMs: 1_700_000_060_000,
+    });
+    old.close();
+
+    const raw = new DatabaseSync(dbPath);
+    raw.exec("ALTER TABLE sessions DROP COLUMN satisfied_reset_at_ms");
+    raw.close();
+
+    const upgraded = new Store(dbPath);
+    try {
+      expect(upgraded.getSession(s.id)!.satisfiedResetAtMs).toBeUndefined();
+      upgraded.updateSession(s.id, { satisfiedResetAtMs: 1_700_000_120_000 });
+      expect(upgraded.getSession(s.id)!.satisfiedResetAtMs).toBe(1_700_000_120_000);
+    } finally {
+      upgraded.close();
+    }
+
+    const reopened = new Store(dbPath);
+    try {
+      expect(reopened.getSession(s.id)!.satisfiedResetAtMs).toBe(1_700_000_120_000);
+    } finally {
+      reopened.close();
+    }
   });
 });
