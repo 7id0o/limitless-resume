@@ -162,6 +162,12 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
       store.updateSession(session.id, { adapterArgs: [...spec.adapterArgs] });
     }
     console.error(`Launching ${adapter.displayName}${probe.version ? ` (${probe.version})` : ""} — supervising session ${session.id.slice(0, 8)}`);
+    // Live title/clock from the very first moment (the TUI takes a while to
+    // paint). Starts attached: while a child owns the terminal only the window
+    // title is touched, never the screen.
+    const ticker = startResetTicker(() => {
+      try { return store.getSession(session.id); } catch { return undefined; }
+    });
     const sessionRef = await precreateSessionRef({
       adapter,
       store,
@@ -183,7 +189,19 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
     // The same callback lets an automatic resume RE-OPEN the agent TUI on this
     // terminal instead of spawning a hidden headless child (--reopen-tui).
     const ctx = mgr.ctxFor(provider, true);
-    ctx.reattachInteractive = (s) => attachInteractiveAsync(s, log);
+    ctx.reattachInteractive = async (s) => {
+      // Runs when the previous generation is already gone and no child owns
+      // the terminal: clear the parked countdown, print the hand-off once,
+      // THEN spawn. Nothing may write to stderr after the new TUI is up.
+      ticker.setAttached(true);
+      console.error("(supervisor re-opened the agent TUI to continue the same conversation)");
+      try {
+        return await attachInteractiveAsync(s, log);
+      } catch (e) {
+        ticker.setAttached(false);
+        throw e;
+      }
+    };
     const sup = new SessionSupervisor(ctx, session);
     sup.session = store.getSession(session.id)!;
     sup.session.workspace = workspace;
@@ -195,9 +213,6 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
     // The ticker only touches the console title while the TUI is attached and
     // draws a live countdown line on stderr while parked, so the agent's
     // full-screen interface is never written over.
-    const ticker = startResetTicker(() => {
-      try { return store.getSession(session.id); } catch { return undefined; }
-    });
     let current: AttachResult = attach;
     let attachActive = true;
     let exiting = false;
@@ -222,11 +237,11 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
       ticker.setAttached(false);
       if (exiting) return;
       const next = await sup.waitForInteractiveAttach();
-      ticker.setAttached(true);
       if (!next) break;
+      // The reattach callback (which spawned this TUI) already switched the
+      // ticker back to title-only mode.
       current = next;
       attachActive = true;
-      console.error("\n(supervisor re-opened the agent TUI to continue the same conversation)\n");
       exit = await awaitAttachExit(current);
     }
     console.error(`\nagent exited (code ${exit.code}${exit.signal ? `, signal ${exit.signal}` : ""}); state persisted in ${store.file}`);

@@ -132,12 +132,19 @@ describe("B1 — cross-process takeover of a live owner is refused", () => {
     const statePath = cfg.stateFile;
     writeFileSync(cfgPath, JSON.stringify(cfg));
     // Launch a REAL detached supervisor CLI process that owns + heartbeats;
-    // its pid is captured for verified cleanup.
-    const r = spawnSync(process.execPath, [
+    // its pid is captured for verified cleanup. Under a saturated full-suite
+    // run this detached spawn can transiently fail, so retry once and keep
+    // both outputs for diagnosis.
+    const launchDetached = () => spawnSync(process.execPath, [
       BIN, "--config", cfgPath, "--state-file", statePath,
       "run", "--provider", "codex", "--headless", "--detach", "--workspace", ws, "-p", "cross-process owner",
     ], { cwd: ws, encoding: "utf8", timeout: 60_000 });
-    expect(r.status).toBe(0);
+    let r = launchDetached();
+    if (r.status !== 0) {
+      await new Promise(resolve => setTimeout(resolve, 2_000));
+      r = launchDetached();
+    }
+    expect(r.status, `detach launch failed: stdout=${r.stdout}\nstderr=${r.stderr}`).toBe(0);
     const pidMatch = /Detached: supervisor pid (\d+)/.exec((r.stderr ?? "") + (r.stdout ?? ""));
     expect(pidMatch).not.toBeNull();
     detachedSupPids.push(Number(pidMatch![1]));

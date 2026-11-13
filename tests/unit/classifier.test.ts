@@ -10,6 +10,19 @@ describe("classifier", () => {
     expect(isAutoResumeGrade(ev)).toBe(true);
   });
 
+  // Real Codex 0.163.0 prints a typographic apostrophe ("You’ve"), so ASCII
+  // rule wording used to miss both the provider-specific rule (headless) and
+  // every TUI rule — the quota event was detected late or not at all.
+  it("F-curly: typographic apostrophe still matches the codex-specific quota rule", () => {
+    const line = "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 10:42 PM.";
+    const ev = classify("codex", line)!;
+    expect(ev.kind).toBe("QUOTA_EXHAUSTED");
+    expect(ev.confidence).toBe(0.95);
+    const tui = classifyInteractive("codex", "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro),")!;
+    expect(tui.kind).toBe("QUOTA_EXHAUSTED");
+    expect(tui.confidence).toBe(0.95);
+  });
+
   // Real-world regression (live codex 0.163.0): Windows strips newlines from the
   // pipe stream, the whole turn arrives as one glued blob, and the reset time
   // ("... or try again at 7:27 PM.") sits at the TAIL — past every head-only

@@ -21,10 +21,14 @@ const HOUR = 60 * MINUTE;
 
 function pad(n: number): string { return String(n).padStart(2, "0"); }
 
-function isDSTOverlapCandidate(resolvedMs: number, refEpoch: number): boolean {
-  // A wall time can map to two instants during fall-back DST; if the first
-  // interpretation is in the future, the later one might be the intended one.
-  return resolvedMs < Math.min(refEpoch, resolvedMs + HOUR) && resolvedMs <= refEpoch;
+function isRepeatedWallClock(candidate: Date): boolean {
+  // A wall time maps to two instants only during a fall-back DST overlap:
+  // adding an hour must produce the SAME wall-clock reading. A plain time a
+  // few seconds in the past (minute-precision provider output) is NOT
+  // ambiguous — bumping it by an hour would add an hour to every reset that
+  // was printed for the current minute.
+  const later = new Date(candidate.getTime() + HOUR);
+  return later.getHours() === candidate.getHours() && later.getMinutes() === candidate.getMinutes();
 }
 
 /** Parse ISO 8601 with optional timezone, YYYY-MM-DD[ T]HH:MM(:SS)?(Z|±HH:MM|±HHMM)? */
@@ -178,7 +182,7 @@ export function parseProviderLocalTime(
     const cand2 = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate() + day, hour, minute, 0);
     let ms2 = cand2.getTime();
     if (day === 0 && ms2 < now - 60_000) continue;
-    if (ms2 < now) ms2 += isDSTOverlapCandidate(ms2, now) ? HOUR : 0;
+    if (ms2 < now) ms2 += isRepeatedWallClock(cand2) ? HOUR : 0;
     return {
       atMs: ms2,
       basis: "provider-local-clock",

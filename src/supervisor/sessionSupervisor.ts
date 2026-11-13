@@ -16,7 +16,7 @@ import { parseResetTime, formatLocal, formatDuration } from "../time/resetTime.t
 import type { ProviderId } from "../detect/rules.ts";
 import { drainStreamBuffer, Utf8ChunkDecoder } from "./streamBuffer.ts";
 import { killTreePid } from "./treeKill.ts";
-import { InteractiveEventAccumulator } from "../detect/interactiveAccumulator.ts";
+import { InteractiveEventAccumulator, stableTailKey } from "../detect/interactiveAccumulator.ts";
 import { isPidAlive, type SessionRecordWithMeta } from "../persist/store.ts";
 import { mergeAdapterArgs } from "../providers/argv.ts";
 import { precreateSessionRef } from "./identity.ts";
@@ -68,6 +68,17 @@ const PERSISTENCE_RETRY_MIN_MS = 1_000;
 const PERSISTENCE_RETRY_MAX_MS = 2_000;
 /** Grace period before a terminal session's still-alive child is killed. */
 const TERMINAL_CHILD_GRACE_MS = 30_000;
+/**
+ * Full-screen TUIs can leave a quota notice's reset-time fragment without a
+ * trailing newline indefinitely (static dialog). Poll the live tail so a
+ * pending interruption is completed while the session is still running.
+ * The tail must remain byte-stable (modulo ANSI/whitespace repaints) for
+ * INTERACTIVE_TAIL_STABLE_MS before it is flushed: that keeps actively
+ * streaming text buffered so a reset time appearing later in the same logical
+ * line is still associated instead of being orphaned by an early flush.
+ */
+const INTERACTIVE_TAIL_POLL_MS = 250;
+const INTERACTIVE_TAIL_STABLE_MS = 500;
 
 export class SessionSupervisor {
   private outputBytes = 0;
@@ -96,6 +107,15 @@ export class SessionSupervisor {
    * logical event with the associated reset time. Recreated per child launch.
    */
   private interactiveAccumulator?: InteractiveEventAccumulator;
+  /**
+   * Set when a wake was refused because the original interactive TUI was still
+   * alive (two-agents guard). Once that exact child exits, the durable wake
+   * plan must resume the same conversation automatically — parking forever in
+   * WAITING_FOR_USER after the TUI closes would violate the README contract.
+   * In-memory on purpose: a supervisor restart while parked still requires an
+   * explicit resume (the safety rule for manually-parked sessions).
+   */
+  private resumeAfterLiveChildExit = false;
 
   /** Original task prompt (in-memory only). Set by the manager from RunSpec. */
   taskPrompt?: string;
@@ -231,6 +251,9 @@ export class SessionSupervisor {
     if (attach.pid) store.updateSession(this.session.id, { detachPid: attach.pid });
     this.outputBytes = 0;
     this.stderrBuf = "";
+    this.lineBuf = ""; // never carry a previous child's screen tail into a reattach
+    this.tailKey = undefined;
+    this.tailKeySince = 0;
 
     attach.onRaw(chunk => {
       if (token !== this.childToken) return;
@@ -239,12 +262,49 @@ export class SessionSupervisor {
       // Interactive TUIs redraw heavily; classify per line but only react to strong signals.
       this.feedInteractiveText(s);
     });
+    this.stopInteractiveTailPoll();
+    const tailPoll = setInterval(() => {
+      if (token !== this.childToken) return;
+      const rest = this.lineBuf;
+      const key = stableTailKey(rest);
+      if (!key) {
+        this.tailKey = undefined;
+        this.tailKeySince = 0;
+        return;
+      }
+      const now = Date.now();
+      if (key !== this.tailKey) {
+        // Still changing (streaming/repainting): keep buffering; a reset time
+        // later in the same logical line must not be orphaned by an early flush.
+        this.tailKey = key;
+        this.tailKeySince = now;
+        return;
+      }
+      if (now - this.tailKeySince < INTERACTIVE_TAIL_STABLE_MS) return;
+      if (!this.ensureAccumulator().wantsEarlyFlush(rest)) return;
+      this.flushInteractiveTail();
+    }, INTERACTIVE_TAIL_POLL_MS);
+    tailPoll.unref?.();
+    this.interactiveTailPoll = tailPoll;
     attach.onExit(info => {
       if (token !== this.childToken) return;
+      this.stopInteractiveTailPoll();
+      this.flushInteractiveTail(); // classify a newline-less final screen before flushing (§3)
       this.flushInteractive(); // emit any buffered interruption tail (§3)
       store.audit("agent-exit", `session=${this.session.id} code=${info.code} signal=${info.signal}`);
       void this.onAgentExit(info, "interactive");
     });
+  }
+
+  private interactiveTailPoll?: ReturnType<typeof setInterval>;
+  /** Last observed live-tail identity + when it last changed (flush only when settled). */
+  private tailKey?: string;
+  private tailKeySince = 0;
+
+  private stopInteractiveTailPoll(): void {
+    if (!this.interactiveTailPoll) return;
+    clearInterval(this.interactiveTailPoll);
+    this.interactiveTailPoll = undefined;
   }
 
   /**
@@ -847,6 +907,22 @@ export class SessionSupervisor {
     return this.interactiveAccumulator;
   }
 
+  /**
+   * Classify the trailing interactive text that never received a newline.
+   * Full-screen TUIs (Codex 0.16x) redraw with cursor addressing, so the final
+   * quota notice can sit in `lineBuf` until exit; without this it would be lost
+   * exactly when the user closes the TUI so supervision can schedule the wake.
+   * Raw bytes were already counted in onRaw; this only feeds classification.
+   */
+  private flushInteractiveTail(): void {
+    const rest = this.lineBuf;
+    this.lineBuf = "";
+    this.tailKey = undefined;
+    this.tailKeySince = 0;
+    if (rest.trim().length === 0) return;
+    this.handleLinePty(rest);
+  }
+
   /** Emit any buffered interruption context (child exit path, §3). */
   private flushInteractive(): void {
     if (!this.interactiveAccumulator) return;
@@ -856,6 +932,17 @@ export class SessionSupervisor {
   }
 
   private lastInfoAt = 0;
+
+  /**
+   * Interactive-resume replay guard: the reset instant that was already waited
+   * for when the provider TUI was reopened for the continuation. A reopened TUI
+   * redraws the persisted rollout, including the historical quota banner whose
+   * reset has already passed — that redraw must not be mistaken for a fresh
+   * interruption (live run: wake → reattach → replayed banner → re-park →
+   * refusal loop). Captured from the persisted plan at reattach time, so it
+   * survives supervisor restarts.
+   */
+  private satisfiedQuotaResetAtMs?: number;
 
   private handleLine(line: string): void {
     const { adapter, store, clock } = this.ctx;
@@ -976,13 +1063,35 @@ export class SessionSupervisor {
       return;
     }
     if (ev.kind === "QUOTA_EXHAUSTED") {
+      // Replayed-transcript guard (live run 7): a TUI reopened by
+      // --reopen-tui redraws the persisted conversation, including the quota
+      // banner whose reset was already waited for before the reattach. Treating
+      // that stale banner as a fresh interruption re-parks a healthy RUNNING
+      // session and loops the resume (wake → reattach → re-park → refusal).
+      // The satisfied instant is the persisted plan's reset captured at
+      // reattach, so an identical past-due reset is provably the same replay.
+      if (
+        ev.resetAtMs !== undefined &&
+        ev.resetAtMs <= this.ctx.clock.nowMs() &&
+        this.satisfiedQuotaResetAtMs !== undefined &&
+        Math.abs(ev.resetAtMs - this.satisfiedQuotaResetAtMs) <= 60_000
+      ) {
+        this.ctx.store.appendEvent({
+          sessionId: res.id, kind: "INFO", confidence: 1, source: "inference",
+          summary: `ignored replayed quota message for an already-satisfied reset (${new Date(ev.resetAtMs).toISOString()})`,
+        });
+        this.log.info("ignored replayed quota message for an already-satisfied reset", {
+          sessionId: res.id, resetAtMs: ev.resetAtMs, satisfiedResetAtMs: this.satisfiedQuotaResetAtMs });
+        return;
+      }
       // Duplicate-terminal-event protection (§3/§4): while a quota wait is
       // already planned, a repeated repaint of the same interruption must not
       // create a second recovery schedule or consume another usage window.
       // A LATER event with a DIFFERENT authoritative reset time safely UPDATES
       // the existing plan instead.
       if (res.state === "WAITING_FOR_RESET" && res.nextWakeAtMs) {
-        if (ev.resetAtMs && Math.abs(ev.resetAtMs - (res.resetAtMs ?? 0)) > 60_000) {
+        const now = this.ctx.clock.nowMs();
+        if (ev.resetAtMs && ev.resetAtMs > now && Math.abs(ev.resetAtMs - (res.resetAtMs ?? 0)) > 60_000) {
           // Authoritative upgrade of the same interruption's reset plan.
           this.log.info("updating existing quota plan with a later, more precise reset time", {
             sessionId: res.id, from: res.resetAtMs, to: ev.resetAtMs });
@@ -992,6 +1101,16 @@ export class SessionSupervisor {
           this.apply({ resetAtMs: ev.resetAtMs, resetBasis: ev.resetBasis, nextWakeAtMs: withMargin, wakeReason: "reset time updated from provider output" });
           this.ctx.store.appendEvent({ sessionId: res.id, kind: "INFO", confidence: 1, source: "inference", summary: `quota reset plan updated to ${new Date(withMargin).toISOString()}` });
           this.ctx.scheduler.schedule(res.id, withMargin, "quota-reset", () => { void this.wakeCheck("quota-reset"); });
+        } else if (ev.resetAtMs && ev.resetAtMs <= this.ctx.clock.nowMs()) {
+          // A past-due reset can never move a still-future plan: scheduling
+          // withMargin here would fire the wake immediately and could loop the
+          // resume (stale replay after a conservative retry lost the plan).
+          this.ctx.store.appendEvent({
+            sessionId: res.id, kind: "INFO", confidence: 1, source: "inference",
+            summary: `stale quota reset time ${new Date(ev.resetAtMs).toISOString()} ignored; existing plan kept`,
+          });
+          this.log.debug("stale quota reset time while a recovery plan is already scheduled — ignored", {
+            sessionId: res.id, staleResetAtMs: ev.resetAtMs, plannedWake: res.nextWakeAtMs });
         } else {
           this.log.debug("duplicate quota message while a recovery plan is already scheduled — ignored", {
             sessionId: res.id, plannedWake: res.nextWakeAtMs });
@@ -1183,22 +1302,31 @@ export class SessionSupervisor {
     const { adapter, coordinator, config } = this.ctx;
     const res = this.res;
     const cont = adapter.continuationPrompt();
+    // A fresh delivery attempt supersedes any previous live-child refusal: the
+    // follow-through flag below is only meaningful until the next attempt (or a
+    // new child generation) begins.
+    this.resumeAfterLiveChildExit = false;
 
     // TWO-AGENTS GUARD (§4): never launch a second coding agent on the same
     // conversation while the ORIGINAL process is still alive (interactive TUI
     // that reported quota but stayed open). Spawning a non-interactive resume
     // here would create two live Codex/Claude/Gemini processes on one task.
     // The session parks with an explicit, actionable reason instead; the wake
-    // plan stays durable, and once the original process exits (TUI closed), a
-    // later wake or `limitless resume <id>` delivers the exact-session
-    // continuation normally.
+    // plan stays durable, and once the original process exits (TUI closed),
+    // onAgentExit re-arms it so the exact-session continuation is delivered
+    // automatically (README contract). A `limitless resume <id>` also works.
     const originalChildPid = this.activeChildPid ?? res.detachPid;
     if (originalChildPid && isPidAlive(originalChildPid)) {
       const whereToGo = res.sessionRef && adapter.id === "codex"
         ? ` The provider conversation id (${res.sessionRef}) is persisted; when the current process exits, the recorded wake plan resumes THAT exact conversation non-interactively, or continue it manually with: codex resume ${res.sessionRef}`
         : "";
       const reason = `original agent process (pid ${originalChildPid}) is STILL alive — refusing to start a second agent on the same conversation; close the interactive agent or run: limitless resume ${res.id.slice(0, 8)}.${whereToGo}`;
-      this.apply({ state: "WAITING_FOR_USER", reason, lastError: undefined });
+      if (this.apply({ state: "WAITING_FOR_USER", reason, lastError: undefined })) {
+        // Follow-through (README: interactive quota): once the user closes the
+        // TUI, the recorded plan resumes this exact conversation automatically.
+        // onAgentExit observes this flag and re-arms the durable wake.
+        this.resumeAfterLiveChildExit = true;
+      }
       this.ctx.store.audit("resume-refused-live-child", `session=${res.id} pid=${originalChildPid}; no duplicate agent launched`);
       this.ctx.notifier.notify("resume-refused", reason);
       return;
@@ -1326,6 +1454,12 @@ export class SessionSupervisor {
       return "fallback";
     }
     this.wireAttach(attach);
+    if (res.resetAtMs !== undefined) {
+      // The reopened TUI will replay the rollout (including the past quota
+      // banner). Remember the reset that was just satisfied so the replay is
+      // recognised as history, not a fresh interruption, even after restarts.
+      this.satisfiedQuotaResetAtMs = res.resetAtMs;
+    }
     coordinator.markDelivered(op);
     store.audit("resume-delivered-interactive", `session=${res.id} op=${op.id} pid=${attach.pid ?? "?"}`);
     this.ctx.notifier.notify("resume-successful", `continuation delivered via interactive TUI (${spec.argv[0]})`);
@@ -1427,7 +1561,33 @@ export class SessionSupervisor {
     // process later (release-blocker §3: quota-blocked interactive sessions
     // whose TUI was closed must stay deliverable via the exact sessionRef).
     if (res.detachPid) this.ctx.store.updateSession(res.id, { detachPid: undefined });
-    if (isTerminal(res.state) || res.state === "WAITING_FOR_RESET" || res.state === "PAUSED" || res.state === "WAITING_FOR_USER") return;
+    if (res.state === "WAITING_FOR_USER") {
+      // Live-child refusal follow-through: the agent the two-agents guard was
+      // protecting against has now exited, so the wake that was refused earlier
+      // may run. Re-arm the durable plan and let the normal wake path resume the
+      // exact conversation (README contract: after the TUI closes, supervision
+      // takes over again and reattaches at the reset). The in-memory flag is
+      // only set by a refusal in THIS supervisor, so sessions parked for any
+      // other reason (crash recovery, manual exit) stay untouched.
+      if (this.resumeAfterLiveChildExit) {
+        this.resumeAfterLiveChildExit = false;
+        // A deliberate stop/pause tears the supervisor down and kills the TUI
+        // itself; that exit must NOT resurrect the plan on a dead supervisor.
+        if (this.stopping) return;
+        const planned = res.nextWakeAtMs !== undefined
+          || this.ctx.scheduler.pending(res.id, "quota-reset") !== undefined;
+        if (planned && this.apply({
+          state: "WAITING_FOR_RESET",
+          reason: "original interactive agent exited after a refused wake; resuming the durable plan",
+        })) {
+          this.ctx.store.audit("resume-armed-after-live-child-exit", `session=${res.id}; original agent closed, re-arming the durable wake plan`);
+          this.ctx.scheduler.schedule(res.id, this.ctx.clock.nowMs() + 100, "quota-reset", () => { void this.wakeCheck("original agent closed after a refused wake"); });
+          this.rearmHeartbeat();
+        }
+      }
+      return;
+    }
+    if (isTerminal(res.state) || res.state === "WAITING_FOR_RESET" || res.state === "PAUSED") return;
 
     if (info.code === 0) {
       // Graceful exit: complete unless we were mid-RESUMING with no confirmation.

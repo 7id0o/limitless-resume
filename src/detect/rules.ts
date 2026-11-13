@@ -28,6 +28,18 @@ export interface TextRule {
 export type ProviderId = "codex" | "claude" | "gemini";
 
 /**
+ * Providers (real Codex 0.163.0 among them) print typographic apostrophes
+ * ("You’ve hit your usage limit"), while rules are authored with ASCII. Fold
+ * the look-alikes before matching so wording rules are encoding-insensitive;
+ * the original text is still preserved in event evidence.
+ */
+const APOSTROPHE_LIKE = /[\u2018\u2019\u201B\u02BC\u00B4\u0060]/g;
+
+export function normalizeApostrophes(text: string): string {
+  return text.replace(APOSTROPHE_LIKE, "'");
+}
+
+/**
  * Auth words that come from tooling/infrastructure rather than the provider
  * session: MCP transport logs, rmcp worker "AuthRequired" noise, and
  * PowerShell's NativeCommandError wrapper. Parking a live coding session for

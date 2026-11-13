@@ -42,6 +42,15 @@ describe("reset-time parser", () => {
     expect(r.atMs).toBeGreaterThan(NOW);
   });
 
+  it("wall-clock in the current minute is not bumped by an hour", () => {
+    // Providers print minute precision: "try again at 4:46PM" seen at 16:46:05
+    // means now-ish, not 17:46 (regression: DST-overlap heuristic misfired).
+    const now = new Date(2026, 9, 14, 16, 46, 5).getTime();
+    const r = parseResetTime("visit ... or try again at 4:46PM.", now, { wallClockAssumesLocal: true });
+    expect(r.atMs).toBe(new Date(2026, 9, 14, 16, 46, 0).getTime());
+    expect(r.atMs!).toBeGreaterThanOrEqual(now - 60_000);
+  });
+
   it("parses dated Codex reset 'Oct 27th, 2026 2:15 PM' in local time", () => {
     const r = parseResetTime(
       "You've hit your usage limit. Try again at Oct 27th, 2026 2:15 PM.",

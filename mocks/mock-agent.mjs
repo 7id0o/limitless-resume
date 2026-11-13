@@ -12,10 +12,21 @@
  *   completion | quota-with-reset | quota-persistent | quota-no-reset
  *   auth-fail | approval-pending | crash-after-limit | lossy-continue
  *   sleep-long | version-drift | quota-twice | tui-quiet | stderr-only
- *   | stderr-auth-noise | weak-quota-exit
+ *   | stderr-auth-noise | weak-quota-exit | tui-quota | tui-quota-live
  *
  * tui-quiet is an interactive-TUI fixture: it answers --version, stays quiet
  * (no structured thread.started) and exits cleanly after a short delay.
+ *
+ * tui-quota is an interactive-TUI quota fixture. The first invocation paints a
+ * terminal quota notice whose second line deliberately lacks a trailing
+ * newline, so only the supervisor's exit-tail flush can recover the reset time;
+ * it then exits cleanly. The resumed invocation answers with a short plain-text
+ * banner (below CONFIRM_MIN_OUTPUT_BYTES) and exits cleanly. Every invocation
+ * records <workspace>/.limitless-received-args.json.
+ *
+ * tui-quota-live is the same notice but with BOTH lines newline-terminated and
+ * the process kept alive afterwards (the real TUI stays open too), proving the
+ * supervisor classifies the quota live while the agent is still running.
  *
  * quota-twice lifecycle (release-blocker §4): fresh call → quota window 1 →
  * resume → quota window 2 → resume → completion. The session file counts
@@ -38,7 +49,12 @@ if (argv[0] === "app-server" && argv.includes("--listen")) {
   runAppServer();
   await new Promise(() => {});
 }
-if (scenario === "tui-quiet" && argv.includes("--version")) {
+// Interactive fixtures must answer the provider probe (`--version`) without
+// consuming a mock turn — exactly like the real TUI. Otherwise a CLI-level
+// test's probe would paint the quota notice, increment `turns`, and the real
+// first invocation would already look like a resume.
+if (argv.includes("--version") &&
+    (scenario === "tui-quiet" || scenario === "tui-quota" || scenario === "tui-quota-live")) {
   console.log("codex-cli 0.0.0-mock");
   process.exit(0);
 }
@@ -304,6 +320,44 @@ switch (scenario) {
     // Interactive TUI fixture: no structured thread.started, clean short exit.
     console.log("mock codex TUI ready");
     await sleep(Number(process.env.LIMITLESS_MOCK_SLEEP_MS ?? 1500));
+    process.exitCode = 0; break;
+  }
+  case "tui-quota": {
+    // Interactive TUI quota fixture. First invocation: a terminal repaint where
+    // the line carrying the reset time has NO trailing newline, so the reset
+    // time survives only in the supervisor's line buffer and must be recovered
+    // by the exit-tail flush. Resumed invocation: 24-byte plain-text banner
+    // (below CONFIRM_MIN_OUTPUT_BYTES) then a clean exit.
+    const s = saveSession(); REF = s.ref;
+    writeFileSync(join(workspace, ".limitless-received-args.json"),
+      JSON.stringify({ argv, provider, resuming, turns: s.turns }, null, 2));
+    if (s.turns <= 1) {
+      process.stdout.write("\x1b[31mYou've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro),\r\n");
+      await sleep(Number(process.env.LIMITLESS_MOCK_QUOTA_HOLD_MS ?? 200));
+      process.stdout.write(`visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at ${hhmmFromSeconds(resetSeconds)}.\x1b[0m`);
+      await sleep(Number(process.env.LIMITLESS_MOCK_SLEEP_MS ?? 900));
+      process.exitCode = 0; break;
+    }
+    process.stdout.write("mock codex TUI resumed\r\n");
+    await sleep(Number(process.env.LIMITLESS_MOCK_RESUME_SLEEP_MS ?? 600));
+    process.exitCode = 0; break;
+  }
+  case "tui-quota-live": {
+    // Interactive TUI quota fixture with BOTH notice lines newline-terminated:
+    // the supervisor must classify the quota and schedule the reset LIVE while
+    // the TUI is still open. The process then stays alive (like the real TUI)
+    // before exiting cleanly. Resumed invocation: small banner + clean exit.
+    const s = saveSession(); REF = s.ref;
+    writeFileSync(join(workspace, ".limitless-received-args.json"),
+      JSON.stringify({ argv, provider, resuming, turns: s.turns }, null, 2));
+    if (s.turns <= 1) {
+      process.stdout.write("\x1b[31mYou've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro),\r\n");
+      process.stdout.write(`visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at ${hhmmFromSeconds(resetSeconds)}.\x1b[0m\r\n`);
+      await sleep(Number(process.env.LIMITLESS_MOCK_QUOTA_HOLD_MS ?? 2500));
+      process.exitCode = 0; break;
+    }
+    process.stdout.write("mock codex TUI resumed\r\n");
+    await sleep(Number(process.env.LIMITLESS_MOCK_RESUME_SLEEP_MS ?? 600));
     process.exitCode = 0; break;
   }
   case "version-drift": {

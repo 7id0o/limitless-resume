@@ -44,6 +44,16 @@ function normalizeKey(s: string): string {
   return stripAnsi(s).replace(/[^A-Za-z0-9]+/g, " ").trim().toLowerCase();
 }
 
+/**
+ * Identity for a live newline-less tail: ignores ANSI/OSC formatting, CR
+ * rewrites and whitespace-only repaint differences. Lets the supervisor tell
+ * an unchanged screen (safe to flush) apart from text that is still streaming
+ * (must stay buffered so a reset time later in the same line is not orphaned).
+ */
+export function stableTailKey(partial: string): string {
+  return stripAnsi(partial).replace(/\r/g, "").replace(/\s+/g, " ").trim();
+}
+
 interface PendingInterruption {
   provider: ProviderId;
   kind: ClassifiedEvent["kind"];
@@ -98,6 +108,21 @@ export class InteractiveEventAccumulator {
     if (!p) return null;
     this.pending = undefined;
     return this.buildEvent(p);
+  }
+
+  /**
+   * Live-tail hint for the supervisor: a newline-less screen fragment must be
+   * fed early when a logical interruption is already open (full-screen TUIs can
+   * leave its reset-time line unterminated until exit), or when the fragment
+   * itself carries a strong interruption signal (a redraw that never produced
+   * a single newline).
+   */
+  wantsEarlyFlush(partial: string): boolean {
+    const cleaned = stripAnsi(partial).replace(/\r/g, "");
+    if (cleaned.trim().length === 0) return false;
+    if (this.pending) return true;
+    const strong = classifyInteractive(this.providerId(), cleaned);
+    return !!strong && strong.kind !== "INFO";
   }
 
   /* ---------- internals ---------- */
