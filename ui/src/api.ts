@@ -1,7 +1,18 @@
 /** Control-plane client: same-origin JSON + SSE. Cookie auth is set by /auth. */
 
+export interface SessionStatus {
+  /** A verified agent child process exists right now. */
+  agentRunning: boolean;
+  childPid?: number;
+  /** Automatic continuation is genuinely possible with current policy. */
+  recoveryArmed: boolean;
+  recoveryNote: string;
+  needsUser: boolean;
+}
+
 export interface SessionRecord {
   id: string;
+  status?: SessionStatus;
   provider: string;
   displayName: string;
   workspace: string;
@@ -28,6 +39,8 @@ export interface SessionRecord {
 export interface Health {
   ok: boolean;
   daemonPid: number;
+  db: { ok: boolean; detail: string };
+  supervision: { autoResume: boolean; manualOnly: boolean; dryRun: boolean };
   counts: { active: number; waiting: number; completed: number; failed: number };
 }
 

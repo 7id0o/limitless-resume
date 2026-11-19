@@ -155,11 +155,22 @@ limitless ui --web   # force the browser UI
 limitless ui --minimized   # launch the desktop shell minimized to the system tray
 ```
 
-The UI is a small Preact bundle (~32 KB, `ui/`) served ONLY on 127.0.0.1 by the control plane inside the owning daemon process. Features: live session table with pause/cancel controls, a session detail view (events, audit trail, log tail with offset paging and secret redaction), the launcher (provider × workspace × prompt), live-editable settings (validated by the same zod schema, requires-restart fields surfaced), and provider diagnostics. Live updates arrive over an SSE change feed (`/api/stream`) — the UI never polls.
+The UI is a small Preact bundle (~34 KB, `ui/`) served ONLY on 127.0.0.1 by the control plane inside the owning daemon process. Features: live session table with pause/cancel controls, a session detail view (events, audit trail, log tail with offset paging and secret redaction), the launcher (provider × workspace × prompt), live-editable settings (validated by the same zod schema, requires-restart fields surfaced), and provider diagnostics. Live updates arrive over an SSE change feed (`/api/stream`) — the UI never polls.
 
 Authentication: `limitless ui` performs the one-time handoff (60-second nonce) against the loopback control plane; the webview exchange is `/auth?t=<nonce> → HttpOnly cookie`. The long-lived token is never placed on a command line, link or URL, and cross-origin/DNS-rebinding requests are refused.
 
-The native shell lives in `desktop/tauri` (Tauri 2): single instance, tray icon with Show/Quit, close-to-tray, and passing `--ctl-port/--handoff-nonce/--minimized`. Build it with `cargo build --release` in `desktop/tauri/src-tauri` — `limitless ui` discovers the binary automatically and otherwise falls back to the browser (`ui.controlPlane.webFallback`). Closing the shell NEVER stops supervision; supervision lives in the daemon.
+The native shell lives in `desktop/tauri` (Tauri 2): single instance, tray icon with Show/Quit, close-to-tray, and passing `--ctl-port/--handoff-nonce/--minimized`. `limitless ui` discovers the cargo output (`desktop/tauri/src-tauri/target/release/limitless-resume-ui.exe`), an installed copy, or `LIMITLESS_UI_EXE`; otherwise it falls back to the browser (`ui.controlPlane.webFallback`). Closing the shell NEVER stops supervision; supervision lives in the daemon.
+
+```bash
+# Build the Windows installer (product + exe version 0.1.1, per-user NSIS):
+cd desktop/tauri && npx --yes @tauri-apps/cli@2 build
+# → src-tauri/target/release/limitless-resume-ui.exe
+# → src-tauri/target/release/bundle/nsis/Limitless Resume UI_0.1.1_x64-setup.exe
+```
+
+The installer is unsigned: Windows SmartScreen/endpoint protection may warn, and some AV engines quarantine a freshly built binary. Release builds should be signed; never disable AV to work around it (see `docs/KNOWN_LIMITATIONS.md`).
+
+The UI distinguishes three different facts that are easy to confuse: **process running** (a verified agent child exists), **automatic recovery armed** (a wake is scheduled AND policy + conversation id make the continuation possible), and **needs you** (manual action required). A waiting session missing its conversation id, with auto-resume off, manual-only, or dry-run is shown as **not armed with the reason** — it never pretends recovery is ready. The sidebar/Overview also report state-database health; a degraded database raises an explicit warning.
 
 ```bash
 limitless pause <id>               # pause supervision (wake timer cancelled)
@@ -171,10 +182,13 @@ limitless doctor                   # environment + provider diagnostics
 limitless test --mock              # run the mock e2e suite (no quota used; dev checkout only)
 
 # Background supervisor lifecycle (survives terminal close; restores persisted sessions):
-limitless daemon start             # start + restore orphaned sessions
-limitless daemon status            # running? which pid
+limitless daemon start             # start + restore orphaned sessions (idempotent, race-safe)
+limitless daemon status            # running? pid + how identity was verified, or why not
 limitless daemon stop              # stop (all wake times stay persisted)
 limitless daemon restart
+# The pid file is identity-fenced (pid + process start time + instance id + heartbeat).
+# A recycled PID is never reported as the daemon and is NEVER killed; concurrent
+# `daemon start` calls elect exactly one daemon.
 ```
 
 ### Exact examples per provider
@@ -241,7 +255,7 @@ See `docs/SECURITY.md` for the full model.
 ## Testing
 
 ```bash
-npm test                # 294 active tests pass; 6 real-CLI checks honestly SKIPPED
+npm test                # 392 active tests pass; 6 real-CLI checks honestly SKIPPED
 limitless test --mock   # same via the CLI
 LIMITLESS_ALLOW_REAL=1  # opt-in for billed real-provider checks; not required for the mock suite
 ```

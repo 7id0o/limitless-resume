@@ -1,0 +1,65 @@
+import { describe, it, expect } from "vitest";
+import { deriveSessionStatus, type SupervisionPolicy, type SessionStatusInput } from "../../src/ui/sessionStatus.ts";
+
+const ON: SupervisionPolicy = { autoResume: true, manualOnly: false, dryRun: false };
+const base: SessionStatusInput = {
+  state: "WAITING_FOR_RESET", provider: "codex", sessionRef: "01a1-thread",
+  nextWakeAtMs: Date.now() + 60_000, detachPid: undefined,
+};
+
+describe("honest session status (Phase 7)", () => {
+  it("marks a waiting session ARMED only when policy + conversation id + wake all allow it", () => {
+    const s = deriveSessionStatus(base, ON, false);
+    expect(s.recoveryArmed).toBe(true);
+    expect(s.agentRunning).toBe(false);
+    expect(s.needsUser).toBe(false);
+  });
+
+  it("is NOT armed without a captured conversation id (would target an unknown chat)", () => {
+    const s = deriveSessionStatus({ ...base, sessionRef: undefined }, ON, false);
+    expect(s.recoveryArmed).toBe(false);
+    expect(s.recoveryNote).toMatch(/conversation id/i);
+  });
+
+  it("is NOT armed when auto-resume is off, manual-only, or dry-run", () => {
+    expect(deriveSessionStatus(base, { ...ON, autoResume: false }, false).recoveryArmed).toBe(false);
+    expect(deriveSessionStatus(base, { ...ON, manualOnly: true }, false).recoveryNote).toMatch(/manual-only/i);
+    expect(deriveSessionStatus(base, { ...ON, dryRun: true }, false).recoveryNote).toMatch(/dry-run/i);
+  });
+
+  it("is NOT armed without a scheduled wake", () => {
+    const s = deriveSessionStatus({ ...base, nextWakeAtMs: undefined }, ON, false);
+    expect(s.recoveryArmed).toBe(false);
+    expect(s.recoveryNote).toMatch(/no wake time/i);
+  });
+
+  it("distinguishes a still-running interactive TUI from armed recovery", () => {
+    const s = deriveSessionStatus({
+      state: "WAITING_FOR_USER", provider: "codex", sessionRef: "01a1-thread",
+      detachPid: 999, stateReason: "original agent process (pid 999) is STILL alive — refusing to start a second agent",
+    }, ON, true);
+    expect(s.recoveryArmed).toBe(false);
+    expect(s.needsUser).toBe(true);
+    expect(s.agentRunning).toBe(true);
+    expect(s.childPid).toBe(999);
+    expect(s.recoveryNote).toMatch(/close it/i);
+  });
+
+  it("reports a running process without pretending recovery is armed", () => {
+    const s = deriveSessionStatus({ state: "RUNNING", provider: "codex", detachPid: 1234, sessionRef: "x" }, ON, true);
+    expect(s.agentRunning).toBe(true);
+    expect(s.recoveryArmed).toBe(false);
+  });
+
+  it("does not claim a running process for a terminal session", () => {
+    const s = deriveSessionStatus({ state: "COMPLETED", provider: "codex", detachPid: 1234 }, ON, true);
+    expect(s.agentRunning).toBe(false);
+    expect(s.recoveryArmed).toBe(false);
+  });
+
+  it("adds the Gemini exact-listing caveat to an armed session", () => {
+    const s = deriveSessionStatus({ ...base, provider: "gemini" }, ON, false);
+    expect(s.recoveryArmed).toBe(true);
+    expect(s.recoveryNote).toMatch(/listable/i);
+  });
+});

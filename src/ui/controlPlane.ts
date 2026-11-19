@@ -2,8 +2,9 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { normalize, resolve, extname, join } from "node:path";
-import type { Store } from "../persist/store.ts";
+import { isPidAlive, type Store } from "../persist/store.ts";
 import type { SessionRecord } from "../core/types.ts";
+import { deriveSessionStatus } from "./sessionStatus.ts";
 import { ConfigSchema, type AppConfig } from "../config/config.ts";
 import { redactSecretShapes } from "../logging/logger.ts";
 
@@ -173,12 +174,35 @@ export function startControlPlane(
     if (!given || !tokenMatches(given)) throw new HttpError(401, "unauthorized: Bearer token or control-plane cookie required");
   }
 
+  /** Server-computed, honest status: UI never has to guess whether recovery is armed. */
+  function decorateSession(rec: SessionRecord): SessionRecord & { status: ReturnType<typeof deriveSessionStatus> } {
+    const cfg = deps.getConfig();
+    const childAlive = rec.detachPid ? isPidAlive(rec.detachPid) : false;
+    return {
+      ...rec,
+      status: deriveSessionStatus(rec, { autoResume: cfg.autoResume, manualOnly: cfg.manualOnly, dryRun: cfg.dryRun }, childAlive),
+    };
+  }
+
   async function api(req: IncomingMessage, res: ServerResponse, path: string, u: URL): Promise<void> {
     if (req.method === "GET" && path === "/api/health") {
-      const sessions = deps.store.findSessions();
+      // Persistence health is a REAL probe: a degraded/closed database must be
+      // visible in the UI instead of looking identical to a healthy daemon.
+      let sessions: SessionRecord[] = [];
+      let db: { ok: boolean; detail: string };
+      const t0 = Date.now();
+      try {
+        sessions = deps.store.findSessions();
+        db = { ok: true, detail: `sqlite responsive (${Date.now() - t0} ms)` };
+      } catch (e) {
+        db = { ok: false, detail: e instanceof Error ? e.message : String(e) };
+      }
+      const cfg = deps.getConfig();
       return json(res, 200, {
         ok: true,
         daemonPid: deps.daemonPid() ?? process.pid,
+        db,
+        supervision: { autoResume: cfg.autoResume, manualOnly: cfg.manualOnly, dryRun: cfg.dryRun },
         counts: {
           active: sessions.filter(s => !isTerminalState(s.state)).length,
           waiting: sessions.filter(s => s.state === "WAITING_FOR_RESET").length,
@@ -189,7 +213,7 @@ export function startControlPlane(
     }
 
     if (req.method === "GET" && path === "/api/sessions") {
-      return json(res, 200, { sessions: deps.store.findSessions(), nowMs: Date.now() });
+      return json(res, 200, { sessions: deps.store.findSessions().map(decorateSession), nowMs: Date.now() });
     }
 
     if (req.method === "POST" && path === "/api/sessions") {
@@ -251,7 +275,7 @@ export function startControlPlane(
         if (sub === "audit") return json(res, 200, { audit: deps.store.tailAudit(100).filter(a => (a.detail ?? "").includes(id)) });
         const rec = deps.store.getSession(id);
         if (!rec) return json(res, 404, { error: `session not found: ${id}` });
-        return json(res, 200, { session: rec, nowMs: Date.now() });
+        return json(res, 200, { session: decorateSession(rec), nowMs: Date.now() });
       }
       if (req.method === "POST") {
         if (!sub) throw badRequest("POST needs an action: pause|resume|cancel");

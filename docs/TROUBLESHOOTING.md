@@ -12,6 +12,24 @@ It verifies each provider's binary, version, state database health, and shows ti
 
 ## Common symptoms
 
+**`daemon: NOT RUNNING — unverified live pid N`**
+The pid file is from a different process (or cannot be proven to be this daemon). Nothing was killed. Inspect it (`Get-Process -Id N` / `ps -p N`), then either stop it yourself and delete `daemon.pid`, or remove the stale file if it is unrelated. `limitless daemon start` intentionally refuses to race it so two supervisors cannot be created.
+
+**`daemon: ... pid N was recycled` / stale pid file warnings**
+The OS reused a PID from a previous daemon. The stale record is removed automatically; the unrelated process is left untouched. Start the daemon normally.
+
+**`daemon start` says “did NOT become ready”**
+The process was spawned but did not claim its identity/readiness in time. Read the tail it prints (or `<logDir>/daemon.log`). Common causes: the state DB is locked by a crashed writer, or the configured Node binary cannot start. The daemon is not reported as running until the record is verified.
+
+**UI shows `State database degraded`**
+A real probe failed (typically another process holds the SQLite write lock past the busy window). Supervision keeps its persisted plan and does not launch continuations while state cannot be written; it recovers automatically. If it persists, run `limitless doctor` and check for a stuck process holding the DB file.
+
+**Windows installer / SmartScreen warning**
+The desktop installer is unsigned. SmartScreen or endpoint protection may warn or quarantine it. Build/sign release artifacts in CI; do not disable Defender or other endpoint protection.
+
+**`limitless ui` fails with `ENOENT ... .limitless-ui-boot`**
+A first-run directory-creation bug; fixed in this build (the control/log directory is created before the boot marker). If you see it on an older build, run `limitless daemon start` once first.
+
 **`codex/claude/gemini: NOT FOUND`**
 The CLI is not on PATH. Install it, or set the binary path in config:
 

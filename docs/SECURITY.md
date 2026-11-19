@@ -21,6 +21,10 @@ LIMITLESS RESUME exists to **resume legitimately after quota returns**. It there
 |---|---|
 | Duplicate resume after crash | Resume-op ledger is written **before** spawn; `sent-unconfirmed` requires reconciliation |
 | Two supervisors resuming one session | Ownership row (host/pid/liveness/heartbeat) is claimed transactionally |
+| Stale/recycled daemon PID | Pid file records pid + process-start token + instance id + heartbeat; OS start-time must match before the process is treated as the daemon, and an unverified live process is never killed |
+| Concurrent `daemon start` | Cross-process lock serializes starts; readiness is verified from the child's own identity record |
+| Control plane cross-origin / DNS rebinding | Loopback-only bind, Host/Origin validation, bearer token or HttpOnly cookie from a one-time 60s nonce; token file is mode 0600 |
+| Transient DB failure during output handling | Fingerprint/event writes are best-effort after the plan is durable; provider output has a retry boundary so SQLITE_BUSY cannot terminate the supervisor |
 | External edits during the wait | Workspace fingerprint diff at wake time; change parks recovery |
 | Prompt-injection via agent output | Output is data, never control input; classifier maps it only onto fixed event kinds |
 | Stale reset times | Reset basis recorded; wake re-validates state; stale/past times fall back to conservative policy |

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { loadConfig, resolveHome, type AppConfig } from "../config/config.ts";
 import { daemonStatus, startDaemon } from "../daemon/daemon.ts";
@@ -67,12 +67,20 @@ async function handoffNonce(port: string, token: string): Promise<{ nonce?: stri
   }
 }
 
-function findDesktopShell(): string | undefined {
+export function findDesktopShell(): string | undefined {
+  const local = process.env.LOCALAPPDATA ?? process.env.USERPROFILE ?? ".";
   const candidates = [
     process.env.LIMITLESS_UI_EXE,
+    // Cargo's actual output (the workspace lives in src-tauri).
+    resolve(import.meta.dirname, "../../desktop/tauri/src-tauri/target/release/limitless-resume-ui.exe"),
+    resolve(import.meta.dirname, "../../desktop/tauri/src-tauri/target/debug/limitless-resume-ui.exe"),
+    // Legacy/alternate target layouts.
     resolve(import.meta.dirname, "../../desktop/tauri/target/release/limitless-resume-ui.exe"),
     resolve(import.meta.dirname, "../../desktop/tauri/target/debug/limitless-resume-ui.exe"),
-    join(process.env.LOCALAPPDATA ?? process.env.USERPROFILE ?? ".", "LimitlessResume", "limitless-resume-ui.exe"),
+    // NSIS installer output (per-user install: %LOCALAPPDATA%\{productName}).
+    join(local, "Limitless Resume UI", "limitless-resume-ui.exe"),
+    join(local, "Programs", "Limitless Resume UI", "limitless-resume-ui.exe"),
+    join(local, "LimitlessResume", "limitless-resume-ui.exe"),
   ].filter((p): p is string => Boolean(p));
   for (const p of candidates) {
     try { if (existsSync(p) && statSync(p).isFile()) return p; } catch { /* probe next */ }
@@ -89,6 +97,10 @@ function openInBrowser(url: string): void {
 export async function runUi(opts: UiLaunchOptions = {}): Promise<{ ok: boolean; message: string; url?: string }> {
   const { config } = loadConfig(opts.configPath);
   const dir = controlDirFor(config);
+  // Fresh install: the control/log directory does not exist until the daemon
+  // starts, but the boot marker is written first. Create it here (found by the
+  // desktop release smoke test: first-run `limitless ui` crashed with ENOENT).
+  mkdirSync(dir, { recursive: true });
   if (!config.ui.controlPlane.enabled) {
     return { ok: false, message: "the control plane is disabled in config (ui.controlPlane.enabled=false); enable it or use `limitless dashboard` / `limitless sessions` instead" };
   }
@@ -104,7 +116,13 @@ export async function runUi(opts: UiLaunchOptions = {}): Promise<{ ok: boolean; 
     try { if (existsSync(join(dir, "control-port.txt"))) mtimeBefore = statSync(join(dir, "control-port.txt")).mtimeMs; } catch { mtimeBefore = 0; }
     writeFileSync(join(dir, ".limitless-ui-boot"), String(Date.now()));
     const r = startDaemon(config, { configPath: opts.configPath });
-    if ("pid" in r || "logFile" in r) console.log(`starting supervisor daemon (pid ${(r as { pid: number }).pid})…`);
+    if ("alreadyRunning" in r) {
+      // Nothing to do: the verified daemon is already supervising.
+    } else if (!r.ready) {
+      return { ok: false, message: `the supervisor daemon did not become ready: ${r.detail ?? "unknown cause"}` };
+    } else {
+      console.log(`supervisor daemon started and ready (pid ${r.pid})…`);
+    }
     void portBefore; void portWasFreshAt; void mtimeBefore; // diagnostics retained for log prose
   }
 

@@ -98,6 +98,35 @@ LIMITLESS RESUME — supervision dashboard
 
 Keys: `1..9` select session · `p` pause · `r` resume · `c` cancel · `l` logs · `d` diagnostics · `q` quit.
 
+## Desktop app (optional)
+
+```bash
+limitless ui              # opens the tray shell when built/installed, else the browser
+limitless ui --minimized  # start in the system tray
+limitless ui --web        # always use the browser
+```
+
+Build/install the Windows app:
+
+```bash
+cd desktop/tauri && npx --yes @tauri-apps/cli@2 build
+# installer: src-tauri/target/release/bundle/nsis/Limitless Resume UI_0.1.1_x64-setup.exe
+```
+
+The installer is per-user and unsigned (SmartScreen may warn). Closing the window hides it to the tray; quitting the shell never stops the daemon or its agents. A second launch focuses the existing window — it cannot create a second supervisor.
+
+## Reading session status
+
+The UI reports three separate facts, never conflated:
+
+| Indicator | Meaning |
+|---|---|
+| **process running (pid N)** | A verified agent child process exists right now. |
+| **auto-resume armed** | A wake is scheduled AND auto-resume is enabled (not manual-only/dry-run) AND the provider conversation id is captured. |
+| **needs you** | Manual action required: paused, approval/login prompt, ambiguous delivery, exhausted retry budget, or an interactive TUI that is still open. |
+
+A `WAITING_FOR_RESET` session that lacks a conversation id, or where policy disables automation, shows **NOT armed** with the exact reason. The sidebar also reports state-database health (a degraded DB is explicit, because no continuation launches while state cannot be persisted).
+
 ## Safety opt-ins summary
 
 | Control | Effect |
