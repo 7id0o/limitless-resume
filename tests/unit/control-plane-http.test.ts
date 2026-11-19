@@ -34,6 +34,11 @@ beforeAll(async () => {
     saveConfigInto: (next: AppConfig) => { cfg = next; saveConfig(next, cfgPath()); },
     launchSession: async spec => ({ sessionId: randomUUID(), detail: `launched: ${spec.provider}/${spec.workspace}` }),
     controlSession: async (id, action) => ({ ok: true, detail: `${action} ok for ${id}` }),
+    setSessionResetTime: async (id, atMs, timezone) => ({ ok: true, detail: `reset ${id} at ${atMs} (${timezone ?? "no tz"})` }),
+    archiveSession: (id) => {
+      try { store.archiveSession(id); return { ok: true, detail: "archived" }; }
+      catch (e) { return { ok: false, detail: e instanceof Error ? e.message : String(e) }; }
+    },
     providerDiagnostics: async () => [{ provider: "codex", probe: "test" }],
     daemonPid: () => 4242,
   };
@@ -132,10 +137,41 @@ describe("api surface", () => {
       db: { ok: boolean; detail: string }; supervision: Record<string, boolean>;
     };
     expect(j.daemonPid).toBe(4242);
-    expect(j.counts.active).toBeGreaterThanOrEqual(2);
+    // No verified children exist for these freshly-created rows, so none may be
+    // reported as running. The old `active` counter collapsed parked sessions.
+    expect(j.counts.running).toBe(0);
+    expect(j.counts.needsUser).toBe(0);
+    expect(j.counts).toHaveProperty("scheduled");
+    expect(j.counts).toHaveProperty("history");
     expect(j.db.ok).toBe(true); // the probe actually ran
     expect(j.db.detail).toMatch(/sqlite/i);
     expect(typeof j.supervision.autoResume).toBe("boolean");
+  });
+
+  it("archive hides a parked session from live lists but preserves history and never deletes it", async () => {
+    const id = sess();
+    store.updateSession(id, { state: "WAITING_FOR_USER", stateReason: "limit-related message without a resolvable reset time" });
+    const a = await fetch(base(`/api/session/${id}/archive`), { method: "POST", headers: B() });
+    expect(a.status).toBe(200);
+    const live = await (await fetch(base("/api/sessions"), { headers: B() })).json() as { sessions: Array<{ id: string }> };
+    expect(live.sessions.some(s => s.id === id)).toBe(false);
+    const history = await (await fetch(base("/api/sessions?includeArchived=1"), { headers: B() })).json() as { sessions: Array<{ id: string; archivedAtMs?: number }> };
+    const archived = history.sessions.find(s => s.id === id);
+    expect(archived?.archivedAtMs).toBeDefined();
+    expect(store.getSession(id)!.state).toBe("WAITING_FOR_USER"); // state/history preserved
+  });
+
+  it("set-reset-time forwards an explicit timestamp and timezone, never a provider claim", async () => {
+    const id = sess();
+    store.updateSession(id, { state: "WAITING_FOR_USER" });
+    const r = await fetch(base(`/api/session/${id}/reset-time`), {
+      method: "POST", headers: { ...B(), "content-type": "application/json" },
+      body: JSON.stringify({ atMs: Date.now() + 3600_000, timezone: "Asia/Tokyo" }),
+    });
+    expect(r.status).toBe(200);
+    const j = await r.json() as { ok: boolean; detail: string };
+    expect(j.ok).toBe(true);
+    expect(j.detail).toContain("Asia/Tokyo");
   });
 
   it("sessions list and detail round-trip", async () => {

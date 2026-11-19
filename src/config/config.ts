@@ -44,7 +44,15 @@ export const ConfigSchema = z.object({
     /** Bounded exponential backoff factor for transient/no-time retries. */
     backoffMultiplier: z.number().min(1).max(10).default(2),
     maxBackoffMs: z.number().int().default(8 * 60 * 60_000),
-  }).default({ maxRetriesPerInterruption: 3, maxUsageWindows: 5, noResetTimeDelayMs: 30 * 60_000, backoffMultiplier: 2, maxBackoffMs: 8 * 60 * 60_000 }),
+    /**
+     * Authorized conservative recovery for a VERIFIED quota interruption whose
+     * provider omitted a reset timestamp. Never invents a provider reset: the
+     * next check is persisted as an ESTIMATE (`conservative-policy`) and is
+     * bounded by noResetTimeDelayMs/backoff/retry limits/maxUnattendedMs.
+     * Requires autoResume, an exact conversation id, and no human-action block.
+     */
+    autoResumeWithoutReset: z.boolean().default(true),
+  }).default({ maxRetriesPerInterruption: 3, maxUsageWindows: 5, noResetTimeDelayMs: 30 * 60_000, backoffMultiplier: 2, maxBackoffMs: 8 * 60 * 60_000, autoResumeWithoutReset: true }),
 
   /** Hard cap on unattended operation per session. */
   maxUnattendedMs: z.number().int().min(0).default(24 * 60 * 60_000),

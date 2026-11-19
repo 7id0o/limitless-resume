@@ -100,14 +100,14 @@ describe("TEST E: the exact real-world multiline Codex quota message", () => {
     expect(redraw2).toBeNull();
   });
 
-  it("interruption continuation lines without reset info flush at the horizon (no unbounded buffering)", () => {
+  it("interruption flushes at the bounded semantic horizon, and a later reset ENRICHES that same plan", () => {
     const acc = newAcc();
     expect(acc.push(REAL_FIRST)).toBeNull();
-    // MAX_PENDING_LINES = 4: the pending interruption flushes on the FOURTH
-    // continuation line (no unbounded buffering), emitting the event WITHOUT
-    // a reset time so the supervisor applies its documented conservative policy.
-    let ev: { kind: string; resetAtMs?: number } | null = null;
-    for (let i = 1; i <= 4 && !ev; i++) {
+    // The old 4-line horizon dropped real reset tails. The assembler now keeps
+    // a bounded 24-line/25s/4KB semantic window; it must still flush instead of
+    // buffering forever, WITH NO invented reset time.
+    let ev: { kind: string; resetAtMs?: number; raw?: string } | null = null;
+    for (let i = 1; i <= 30 && !ev; i++) {
       const e = acc.push(`unrelated tail line ${i}`);
       if (e) ev = e as { kind: string; resetAtMs?: number };
     }
@@ -115,8 +115,13 @@ describe("TEST E: the exact real-world multiline Codex quota message", () => {
     expect(ev!.kind).toBe("QUOTA_EXHAUSTED");
     expect(ev!.resetAtMs).toBeUndefined();
     expect(acc.flush()).toBeNull(); // nothing left pending after auto-flush
-    // After the flush, a later reset line is a NEW decision — no stale association.
-    expect(acc.push(REAL_SECOND)).toBeNull();
+    // A reset that appears after the early flush amends the SAME interruption;
+    // it does not start a second usage window or schedule duplicate work.
+    const enriched = acc.push(REAL_SECOND) as { kind: string; resetAtMs?: number; summary?: string } | null;
+    expect(enriched).not.toBeNull();
+    expect(enriched!.kind).toBe("QUOTA_EXHAUSTED");
+    expect(enriched!.resetAtMs).toBeDefined();
+    expect(enriched!.summary).toMatch(/after the interruption/i);
   });
 
   it("unrelated conversation text is never treated as a quota event", () => {

@@ -13,21 +13,35 @@ Update 2026-11-04 (crash-recovery delivery gates: budget/retry/fingerprint/manua
 Update 2026-11-05 (Gemini live daemon proof: real post-reset wake → exact-session resume → `COMPLETED` with one confirmed resume op; docs/verification refresh).
 Update 2026-11-19 (final release hardening: daemon process-identity fencing, SQLite-contention crash fix, multi-window recovery under crash+lock, desktop installer built/installed/uninstalled, UI status accuracy, exact-arg forwarding through restart; full suite 392 passed).
 Update 2026-11-19 (multi-provider round: per-capability matrix, real OpenCode adapter with exact session-id listing/resume argv, Cursor/Copilot documented adapters marked NOT VERIFIED, provider-specific bypass flags, capability UI, OpenCode supervisor lifecycle fix; full suite 413 passed / 18 skipped).
+Update 2026-11-19 (real-world automation repair and Windows deployment: bounded semantic quota accumulator, late reset enrichment without duplicate windows, authorized conservative no-reset policy, durable wait-for-original-process plan, accurate dashboard counts/filters/archive, read-only reconciliation, same-wall-clock replay guard; full suite 434 passed / 18 skipped).
 
-## Summary (current - 2026-11-19, multi-provider round)
+## Summary (current - 2026-11-19, real-world automation repair)
 
 | Suite | Files | Tests | Result |
 |---|---|---|---|
-| Full repository suite (unit + mock e2e + real-process e2e + real-CLI integration + desktop smoke) | 54 | 413 active + 18 skipped | ✅ 413 passed, 18 skipped, 0 failed |
-| Unit only | 30 | 268 | ✅ 268 passed |
+| Full repository suite (unit + mock e2e + real-process e2e + real-CLI integration + desktop smoke) | 57 | 434 active + 18 skipped | ✅ 434 passed, 18 skipped, 0 failed |
+| Unit only | 32 | 286 | ✅ 286 passed |
 | Integration only (installed-CLI, read-only) | 1 | 14 active + 18 skipped | ✅ 14 passed, 18 skipped |
-| E2E only (mock + real-process + desktop smoke) | 23 | 131 | ✅ 131 passed |
+| E2E only (mock + real-process + desktop smoke) | 24 | 134 | ✅ 134 passed |
 | Clean install (`npm ci`, fresh node_modules) | — | — | ✅ 45 packages, 0 vulnerabilities |
 | Clean-install copy (historical, before test-only additions) | 32 | 262 active + 6 skipped | ✅ 262 passed, 6 skipped, 0 failed |
 
-2026-11-19 final multi-provider gate: **54 files, 413 passed, 18 skipped (431 total), 0 failed, 140.93s**; typecheck/build/ui:build clean; `npm audit` 0 vulnerabilities; `ui/app.js` 33.9 kB. The earlier hardening gate on the same day was 52/392/6 (189.56s); the delta is the new provider tests and the Cursor/Copilot installed-CLI skips. The first multi-provider full run (412 passed) exposed one load-related detached-owner flake; the observation window was raised to the real 45s spawn time without weakening the assertion, and the final run passed. The 18 skips are: the intentionally gated billed real-CLI checks (`LIMITLESS_ALLOW_REAL=1`), the Cursor/Copilot installed-CLI tests (their binaries are absent here), and the desktop smoke when the built shell exe is absent/quarantined. None is reported as a pass. New tests in the hardening round: 13 daemon-identity unit + 6 daemon-identity cross-process + 1 multi-window crash/lock e2e + 8 session-status unit + 1 desktop-shell smoke. Multi-provider round adds 11 adapter/matrix unit tests and 6 real installed-CLI contract tests.
+2026-11-19 real-world repair/deployment gate: **57 files, 434 passed, 18 skipped (452 total), 0 failed, 167.30s**; typecheck/build/ui:build clean. This includes the real installed Codex 0.163.0 TUI quota-park → wake → exact-thread reopen test against a local fake endpoint, the multi-window crash+DB-lock recovery test, 20-parked/3-scheduled dashboard-accuracy tests, and read-only reconciliation tests. The final full run also caught and fixed a real reopened-TUI replay bug: after a successful resume, the old wall-clock quota line rolled to the next day and re-parked the healthy session; a same-local-wall-clock guard plus regression now prevents that. A natural provider quota reset was not available, so that one live-reset verification remains pending (the fake-endpoint path is not reported as a natural-reset pass). New regression coverage: 7 real-world interactive fragment/redraw tests, 7 interactive tail/idle/restart-plan tests, 5 dashboard-accuracy tests, 2 read-only reconciliation tests, 5 quota replay/stale-plan tests (including next-day clock roll), plus the existing multiline and mock no-reset cases.
+
+Previous 2026-11-19 multi-provider gate: **54 files, 413 passed, 18 skipped (431 total), 0 failed, 140.93s**; typecheck/build/ui:build clean; `npm audit` 0 vulnerabilities; `ui/app.js` 33.9 kB. The earlier hardening gate on the same day was 52/392/6 (189.56s); the delta is the new provider tests and the Cursor/Copilot installed-CLI skips. The first multi-provider full run (412 passed) exposed one load-related detached-owner flake; the observation window was raised to the real 45s spawn time without weakening the assertion, and the final run passed. The 18 skips are: the intentionally gated billed real-CLI checks (`LIMITLESS_ALLOW_REAL=1`), the Cursor/Copilot installed-CLI tests (their binaries are absent here), and the desktop smoke when the built shell exe is absent/quarantined. None is reported as a pass. New tests in the hardening round: 13 daemon-identity unit + 6 daemon-identity cross-process + 1 multi-window crash/lock e2e + 8 session-status unit + 1 desktop-shell smoke. Multi-provider round adds 11 adapter/matrix unit tests and 6 real installed-CLI contract tests.
 
 Typecheck (`tsc --noEmit`), build (`tsc -p`), and `ui:build` (esbuild 0.28.2, `ui/app.js` 34.1kb) clean; `npm audit` reports 0 vulnerabilities. The 6 skips are the intentionally gated billed-call integration tests (`LIMITLESS_ALLOW_REAL=1`). The Windows run prints benign `AttachConsole failed` lines from node-pty's console-list helper after short-lived PTYs exit; no test failed and no supervisor crashed. Final full-suite run on vitest 5.0.5 (2026-11-05, after the docs refresh): **35 files, 294 passed, 6 skipped (300 total), 0 failed, 205.08s**.
+
+## Real-world automation repair evidence (2026-11-19)
+
+| Check | Evidence |
+|---|---|
+| Dashboard is not a 23-Active blob | Isolated daemon at 1440×1050 with 2 verified live pids, 3 scheduled, 20 historical parked, 2 completed, 10 failed/cancelled: `docs/screenshots/dashboard-overview.png`. |
+| Estimated vs confirmed | Waiting filter shows provider-confirmed continuations and one `conservative-policy` estimated check with the exact disclaimer: `docs/screenshots/dashboard-waiting-estimated.png`. |
+| New session modes | Unattended (recommended) and Interactive are explicitly different; advanced settings are collapsed: `docs/screenshots/new-session-modes.png`. |
+| Live installation reconciliation | `limitless reconcile` read 35 live sessions without writing: 12 historical, 3 scheduled, 10 exact re-armable, 7 missing identity, 3 need-human; no live agent was owned by the daemon. Rearming remains authorization-only. |
+| Installed desktop UI | The installed Tauri 0.1.1 shell is connected to the migrated daemon pid 27128 and the live database: `docs/screenshots/desktop-live-overview.png`, `desktop-live-waiting.png`, `desktop-live-session-detail.png`, `desktop-live-new-session.png`. |
+| Protected live process | The reconciliation report left pid 25348 and the live Codex session untouched; no live database write occurred. |
 
 ## Multi-provider round (2026-11-19)
 

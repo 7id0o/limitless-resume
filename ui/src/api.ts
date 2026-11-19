@@ -8,6 +8,10 @@ export interface SessionStatus {
   recoveryArmed: boolean;
   recoveryNote: string;
   needsUser: boolean;
+  needsKind?: "quota-time" | "live-child" | "identity" | "auth" | "approval" | "billing" | "workspace" | "budget" | "other";
+  estimatedNextCheck?: boolean;
+  nextWakeConfirmed?: boolean;
+  archived?: boolean;
 }
 
 export interface SessionRecord {
@@ -34,6 +38,8 @@ export interface SessionRecord {
   taskRef?: string;
   taskPrompt?: string;
   providerVersion?: string;
+  resetBasis?: string;
+  archivedAtMs?: number;
 }
 
 export interface Health {
@@ -41,7 +47,7 @@ export interface Health {
   daemonPid: number;
   db: { ok: boolean; detail: string };
   supervision: { autoResume: boolean; manualOnly: boolean; dryRun: boolean };
-  counts: { active: number; waiting: number; completed: number; failed: number };
+  counts: { running: number; scheduled: number; needsUser: number; completed: number; failed: number; history: number };
 }
 
 export interface ProviderInfo {
@@ -78,10 +84,16 @@ async function req<T>(path: string, init?: RequestInit & { method?: string; body
 
 export const api = {
   health: () => req<Health>("/api/health"),
-  sessions: () => req<{ sessions: SessionRecord[]; nowMs: number }>("/api/sessions"),
+  sessions: () => req<{ sessions: SessionRecord[]; nowMs: number }>("/api/sessions?includeArchived=1"),
   session: (id: string) => req<{ session: SessionRecord }>("/api/session/" + id),
   sessionEvents: (id: string) => req<{ events: Array<{ id: number; atMs: number; kind: string; confidence: number; source: string; summary: string }> }>("/api/session/" + id + "/events"),
   act: (id: string, action: "pause" | "resume" | "cancel") => req<{ ok: boolean; detail: string }>("/api/session/" + id + "/" + action, { method: "POST" }),
+  setResetTime: (id: string, atMs: number) => req<{ ok: boolean; detail: string }>("/api/session/" + id + "/reset-time", {
+    method: "POST",
+    body: { atMs, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone },
+  }),
+  archive: (id: string) => req<{ ok: boolean; detail: string }>("/api/session/" + id + "/archive", { method: "POST" }),
+  archiveMany: (ids: string[]) => req<{ archived: string[]; rejected: Array<{ id: string; detail: string }> }>("/api/sessions/archive", { method: "POST", body: { ids } }),
   launch: (spec: { provider: string; workspace: string; prompt?: string; adapterArgs?: string[]; budgetMs?: number }) =>
     req<{ sessionId: string; detail?: string }>("/api/sessions", { method: "POST", body: spec }),
   settings: () => req<{ config: Record<string, unknown>; path: string }>("/api/settings"),

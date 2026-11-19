@@ -114,6 +114,25 @@ describe("mock e2e recovery matrix", () => {
     expect(rec.nextWakeAtMs).toBeGreaterThan(clock.nowMs());
   });
 
+  it("Test 3b — concrete quota without a timestamp schedules a bounded ESTIMATED check", async () => {
+    const ws = mkdtempSync(join(root, "ws-"));
+    const s = await startScenario(ws, "codex", "quota-strong-no-reset");
+    const planned = await waitForState(s.id, "WAITING_FOR_RESET");
+    expect(planned.sessionRef).toBeDefined();             // exact conversation id preserved
+    expect(planned.resetBasis).toBe("conservative-policy");
+    expect(planned.resetAtMs).toBeUndefined();             // never invent a provider timestamp
+    expect(planned.nextWakeAtMs).toBeGreaterThan(clock.nowMs());
+    // The test config deliberately shortens the initial delay; the production
+    // default is 30 minutes. Assert a positive bounded delay, not a fake date.
+    expect(planned.nextWakeAtMs! - clock.nowMs()).toBeGreaterThan(0);
+    expect(store.countResumeOps(s.id)).toBe(0);            // no quota spent while waiting
+
+    await clock.advance(planned.nextWakeAtMs! - clock.nowMs() + 5);
+    const done = await waitForState(s.id, "COMPLETED");
+    expect(done.sessionRef).toBe(planned.sessionRef);      // same conversation, one continuation
+    expect(store.countResumeOps(s.id)).toBe(1);
+  });
+
   it("Test 4 — persistent quota after resume: wake pushed out, no rapid loops", async () => {
     const ws = mkdtempSync(join(root, "ws-"));
     const s = await startScenario(ws, "codex", "quota-persistent");

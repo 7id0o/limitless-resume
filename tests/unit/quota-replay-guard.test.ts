@@ -180,4 +180,26 @@ describe("G4 — the satisfied-reset guard survives a supervisor restart", () =>
     expect(rec.wakeReason).toBeUndefined();
     expect(store.eventsFor(session.id).some(e => e.summary.includes("already-satisfied reset"))).toBe(true);
   });
+
+  it("ignores the same wall-clock banner rolled to the next day by the clock parser", async () => {
+    const ctx = buildCtx("codex");
+    ctx.config.resume = { ...ctx.config.resume, reopenTui: true };
+    ctx.reattachInteractive = async () => fakeAttach();
+    const resetAtMs = Math.floor((Date.now() - 5_000) / 60_000) * 60_000;
+    const session = parkedSession({ resetAtMs, nextWakeAtMs: Date.now() - 1_000 });
+    const sup = new SessionSupervisor(ctx, store.getSession(session.id)!);
+
+    await (sup as unknown as PrivateSup).wakeCheck("quota-reset");
+    expect(store.getSession(session.id)!.state).toBe("RUNNING");
+
+    // Reopened TUI replays "try again at 7:56 PM" after that local time has
+    // passed; the provider wall-clock text now resolves to tomorrow at 7:56 PM.
+    (sup as unknown as PrivateSup).handleLine(quotaLine(resetAtMs + 24 * 60 * 60_000));
+
+    const rec = store.getSession(session.id)!;
+    expect(rec.state).toBe("RUNNING");
+    expect(rec.nextWakeAtMs).toBeUndefined();
+    expect(rec.wakeReason).toBeUndefined();
+    expect(store.eventsFor(session.id).some(e => e.summary.includes("already-satisfied reset"))).toBe(true);
+  });
 });

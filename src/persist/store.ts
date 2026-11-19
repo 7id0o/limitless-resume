@@ -157,7 +157,9 @@ CREATE TABLE IF NOT EXISTS sessions (
   updated_at_ms INTEGER NOT NULL,
   log_path TEXT,
   detach_pid INTEGER,
-  host TEXT
+  host TEXT,
+  resume_after_child_exit INTEGER NOT NULL DEFAULT 0,
+  archived_at_ms INTEGER
 );
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -238,6 +240,7 @@ export class Store {
   /** Result of the most recent claimSession() call (diagnostics/tests). */
   lastClaimResult: { allowed: boolean; verdict: OwnershipVerdict; detail: string } | undefined;
   private readOnly = false;
+  private archivedColumn: boolean | undefined;
   private db: DatabaseSync;
   readonly host: string = os.hostname();
 
@@ -413,6 +416,8 @@ export class Store {
     add("manual_wake", "INTEGER NOT NULL DEFAULT 0");
     add("adapter_args", "TEXT");
     add("satisfied_reset_at_ms", "INTEGER");
+    add("resume_after_child_exit", "INTEGER NOT NULL DEFAULT 0");
+    add("archived_at_ms", "INTEGER");
     this.db.exec(`CREATE TABLE IF NOT EXISTS control_requests (
       id TEXT PRIMARY KEY,
       session_id TEXT NOT NULL,
@@ -469,6 +474,14 @@ export class Store {
 
   /* ---------- sessions ---------- */
 
+  /** Cached column probe for safe reads against pre-migration databases. */
+  private hasSessionColumn(name: string): boolean {
+    if (name === "archived_at_ms" && this.archivedColumn !== undefined) return this.archivedColumn;
+    const columns = (this.db.prepare("PRAGMA table_info(sessions)").all() as unknown as Array<{ name: string }>).map(c => c.name);
+    if (name === "archived_at_ms") this.archivedColumn = columns.includes(name);
+    return columns.includes(name);
+  }
+
   createSession(input: CreateSessionInput): SessionRecord {
     const id = randomUUID();
     const now = Date.now();
@@ -491,10 +504,15 @@ export class Store {
     return rowToSession(row);
   }
 
-  findSessions(filter: { provider?: string; state?: SessionState } = {}): SessionRecord[] {
+  findSessions(filter: { provider?: string; state?: SessionState; includeArchived?: boolean } = {}): SessionRecord[] {
     const clauses: string[] = []; const args: unknown[] = [];
     if (filter.provider) { clauses.push("provider = ?"); args.push(filter.provider); }
     if (filter.state) { clauses.push("state = ?"); args.push(filter.state); }
+    // Read-only commands may inspect a pre-migration database. Never reference
+    // a column that has not been added yet; writable stores migrate on open.
+    if (filter.includeArchived !== true && this.hasSessionColumn("archived_at_ms")) {
+      clauses.push("archived_at_ms IS NULL");
+    }
     const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
     if (!this.ensureOpen()) { void args; return []; }
     const rows = this.db.prepare(`SELECT * FROM sessions ${where} ORDER BY created_at_ms DESC`).all(...(args as string[])) as Record<string, unknown>[];
@@ -524,7 +542,9 @@ export class Store {
     if (!this.ensureOpen()) return [];
     const rows = this.db.prepare(
       `SELECT * FROM sessions
-       WHERE state IN ('WAITING_FOR_RESET','INITIALIZING','RUNNING','RESUMING','CHECKING_AVAILABILITY','RATE_LIMITED')
+       WHERE (state IN ('WAITING_FOR_RESET','INITIALIZING','RUNNING','RESUMING','CHECKING_AVAILABILITY','RATE_LIMITED')
+              OR (state = 'WAITING_FOR_USER' AND resume_after_child_exit = 1))
+              AND archived_at_ms IS NULL
        ORDER BY created_at_ms ASC`
     ).all() as Record<string, unknown>[];
     const now = Date.now();
@@ -557,7 +577,7 @@ export class Store {
           unattended_started_at_ms=?,
           resume_op_id=?, resume_op_state=?, last_error=?, master_argv=?,
           log_path=?, detach_pid=?, task_prompt=?, resume_count=?, updated_at_ms=?,
-          manual_wake=?, adapter_args=?
+          manual_wake=?, adapter_args=?, resume_after_child_exit=?, archived_at_ms=?
          WHERE id=?`
       ).run(
         m.provider, m.providerVersion ?? null, m.displayName, m.sessionRef ?? null,
@@ -570,12 +590,36 @@ export class Store {
         m.taskPrompt ?? null, m.resumeCount, m.updatedAtMs,
         m.manualWake === true ? 1 : 0,
         m.adapterArgs === undefined ? null : JSON.stringify(m.adapterArgs),
+        m.resumeAfterChildExit === true ? 1 : 0,
+        m.archivedAtMs ?? null,
         id
       );
       return m;
     }, "updateSession");
     this.notifyChange();
     return merged;
+  }
+
+  /**
+   * Safe archive: hide a parked/terminal session from live counts WITHOUT
+   * killing a child, deleting events, or touching the provider conversation.
+   * Active or recoverable work is refused explicitly.
+   */
+  archiveSession(id: string): SessionRecord {
+    const rec = this.getSession(id);
+    if (!rec) throw new Error(`session not found: ${id}`);
+    if (rec.detachPid && isPidAlive(rec.detachPid)) {
+      throw new Error(`refusing to archive ${id}: agent pid ${rec.detachPid} is still alive; close it or pause first`);
+    }
+    if (["INITIALIZING", "RUNNING", "RESUMING", "CHECKING_AVAILABILITY", "RATE_LIMITED", "WAITING_FOR_RESET"].includes(rec.state)) {
+      throw new Error(`refusing to archive ${id}: state ${rec.state} is still live or scheduled; pause/cancel it first`);
+    }
+    if (rec.resumeAfterChildExit || (rec.nextWakeAtMs !== undefined && rec.nextWakeAtMs > Date.now())) {
+      throw new Error(`refusing to archive ${id}: an active recovery plan is persisted; resolve or cancel it first`);
+    }
+    const updated = this.updateSession(id, { archivedAtMs: Date.now() });
+    this.audit("archive", `session=${id} state=${rec.state}; history only, provider conversation untouched`);
+    return updated;
   }
 
   /* ---------- events ---------- */
@@ -1013,6 +1057,8 @@ function rowToSession(row: Record<string, unknown>): SessionRecord & SessionReco
     detachPid: (row.detach_pid ?? undefined) as number | undefined,
     fpAtQuota: (row.fp_at_quota ?? undefined) as string | undefined,
     manualWake: row.manual_wake === 1 || row.manual_wake === true,
+    resumeAfterChildExit: row.resume_after_child_exit === 1 || row.resume_after_child_exit === true,
+    archivedAtMs: (row.archived_at_ms ?? undefined) as number | undefined,
     adapterArgs: parseJsonStringArray(row.adapter_args as string | null | undefined),
   };
 }

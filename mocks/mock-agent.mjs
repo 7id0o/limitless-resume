@@ -10,6 +10,7 @@
  *
  * Behavior is driven by an env var LIMITLESS_MOCK_SCENARIO:
  *   completion | quota-with-reset | quota-persistent | quota-no-reset
+ *   quota-strong-no-reset
  *   auth-fail | approval-pending | crash-after-limit | lossy-continue
  *   sleep-long | version-drift | quota-twice | tui-quiet | stderr-only
  *   | stderr-auth-noise | weak-quota-exit | tui-quota | tui-quota-live
@@ -220,6 +221,25 @@ switch (scenario) {
       provider === "claude" ? [claudeInit(s.ref), claudeResult(false, claudeQuotaText())] :
       ["429 RESOURCE_EXHAUSTED: quota exceeded."];
     out(line);
+    process.exitCode = 1; break;
+  }
+  case "quota-strong-no-reset": {
+    // A CONCRETE provider quota banner with no date at all. Unlike the vague
+    // rate-limit fixture, this must enter the authorized conservative policy
+    // (estimated check), never park merely because the timestamp is missing.
+    const s = saveSession(); REF = s.ref;
+    writeFileSync(join(workspace, ".limitless-received-args.json"), JSON.stringify({ argv, provider, resumes: resuming, turns: s.turns }, null, 2));
+    if (resuming) {
+      out(provider === "codex" ? [codexStarted(s.ref), codexActivity("resumed after conservative check"), codexCompleted()]
+        : provider === "claude" ? [claudeInit(s.ref), claudeResult(true, "resumed and completed all tasks")]
+        : ["Resumed and task completed successfully."]);
+      process.exitCode = 0; break;
+    }
+    out(provider === "codex" ? [codexStarted(s.ref), JSON.stringify({
+      type: "error",
+      message: "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/codex/settings/usage to purchase more credits.",
+    })] : provider === "claude" ? [claudeInit(s.ref), claudeResult(false, "Claude usage limit reached. Upgrade your plan to continue.")]
+      : ["You've hit your usage limit. Upgrade to Pro to continue."]);
     process.exitCode = 1; break;
   }
   case "quota-no-reset": {

@@ -63,6 +63,15 @@ export async function startDaemonControlPlane(
       log.info("session launched from the control plane", { sessionId: r.id, provider: spec.provider });
       return { sessionId: r.id, detail: `supervised by the daemon (pid ${process.pid})` };
     },
+    setSessionResetTime: async (id: string, atMs: number, timezone?: string) => manager.setUserResetTime(id, atMs, timezone),
+    archiveSession: (id: string) => {
+      try {
+        store.archiveSession(id);
+        return { ok: true, detail: "archived as history; provider conversation untouched" };
+      } catch (e) {
+        return { ok: false, detail: e instanceof Error ? e.message : String(e) };
+      }
+    },
     controlSession: async (id: string, action: "pause" | "resume" | "cancel") => {
       // Preferred path: THIS process owns the session → authoritative teardown.
       try {

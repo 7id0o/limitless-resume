@@ -5,6 +5,7 @@ import { normalize, resolve, extname, join } from "node:path";
 import { isPidAlive, type Store } from "../persist/store.ts";
 import type { SessionRecord } from "../core/types.ts";
 import { deriveSessionStatus } from "./sessionStatus.ts";
+import { summarizeSessions } from "./sessionCounts.ts";
 import { ConfigSchema, type AppConfig } from "../config/config.ts";
 import { redactSecretShapes } from "../logging/logger.ts";
 
@@ -47,6 +48,10 @@ export interface ControlPlaneDeps {
   launchSession(spec: RunSpecInput): Promise<{ sessionId: string; detail?: string }>;
   /** Control action routed by the owning manager; ownership conflicts are errors. */
   controlSession(id: string, action: "pause" | "resume" | "cancel"): Promise<{ ok: boolean; detail: string }>;
+  /** Explicit user-provided reset deadline (never provider-confirmed). */
+  setSessionResetTime(id: string, atMs: number, timezone?: string): Promise<{ ok: boolean; detail: string }>;
+  /** Safe archive of parked/terminal sessions; never kills or deletes. */
+  archiveSession(id: string): { ok: boolean; detail: string };
   /** Provider diagnostics (probed live; never fabricated). */
   providerDiagnostics(): Promise<Array<Record<string, unknown>>>;
   daemonPid(): number | undefined;
@@ -180,7 +185,12 @@ export function startControlPlane(
     const childAlive = rec.detachPid ? isPidAlive(rec.detachPid) : false;
     return {
       ...rec,
-      status: deriveSessionStatus(rec, { autoResume: cfg.autoResume, manualOnly: cfg.manualOnly, dryRun: cfg.dryRun }, childAlive),
+      status: deriveSessionStatus(rec, {
+        autoResume: cfg.autoResume,
+        manualOnly: cfg.manualOnly,
+        dryRun: cfg.dryRun,
+        noResetAutomatic: cfg.retry.autoResumeWithoutReset,
+      }, childAlive),
     };
   }
 
@@ -203,17 +213,14 @@ export function startControlPlane(
         daemonPid: deps.daemonPid() ?? process.pid,
         db,
         supervision: { autoResume: cfg.autoResume, manualOnly: cfg.manualOnly, dryRun: cfg.dryRun },
-        counts: {
-          active: sessions.filter(s => !isTerminalState(s.state)).length,
-          waiting: sessions.filter(s => s.state === "WAITING_FOR_RESET").length,
-          completed: sessions.filter(s => s.state === "COMPLETED").length,
-          failed: sessions.filter(s => s.state === "FAILED" || s.state === "CANCELLED").length,
-        },
+        counts: summarizeSessions(sessions.map(decorateSession)),
       });
     }
 
     if (req.method === "GET" && path === "/api/sessions") {
-      return json(res, 200, { sessions: deps.store.findSessions().map(decorateSession), nowMs: Date.now() });
+      const includeArchived = u.searchParams.get("includeArchived") === "1";
+      const sessions = deps.store.findSessions({ includeArchived });
+      return json(res, 200, { sessions: sessions.map(decorateSession), nowMs: Date.now() });
     }
 
     if (req.method === "POST" && path === "/api/sessions") {
@@ -266,7 +273,26 @@ export function startControlPlane(
       return json(res, 200, { path: p, lines: items.map(redactSecretShapes), nextOffset: from + items.length, total });
     }
 
-    const sessMatch = /^\/api\/session\/([0-9a-f-]{10,})(?:\/(events|audit|pause|resume|cancel))?$/.exec(path);
+    if (req.method === "GET" && path === "/api/sessions/history") {
+      const all = deps.store.findSessions({ includeArchived: true }).map(decorateSession);
+      return json(res, 200, { sessions: all, nowMs: Date.now() });
+    }
+
+    if (req.method === "POST" && path === "/api/sessions/archive") {
+      const bodyIn = await body(req);
+      const ids = Array.isArray(bodyIn.ids) ? bodyIn.ids.filter((x): x is string => typeof x === "string") : [];
+      if (!ids.length) throw badRequest("ids must contain at least one session id");
+      const archived: string[] = [];
+      const rejected: Array<{ id: string; detail: string }> = [];
+      for (const id of ids) {
+        const r = deps.archiveSession(id);
+        if (r.ok) archived.push(id); else rejected.push({ id, detail: r.detail });
+      }
+      ssePush("sessions-changed", {});
+      return json(res, 200, { archived, rejected });
+    }
+
+    const sessMatch = /^\/api\/session\/([0-9a-f-]{10,})(?:\/(events|audit|pause|resume|cancel|archive|reset-time))?$/.exec(path);
     if (sessMatch) {
       const id = sessMatch[1]!;
       const sub = sessMatch[2];
@@ -278,7 +304,21 @@ export function startControlPlane(
         return json(res, 200, { session: decorateSession(rec), nowMs: Date.now() });
       }
       if (req.method === "POST") {
-        if (!sub) throw badRequest("POST needs an action: pause|resume|cancel");
+        if (sub === "archive") {
+          const r = deps.archiveSession(id);
+          ssePush("sessions-changed", {});
+          return json(res, r.ok ? 200 : 409, r);
+        }
+        if (sub === "reset-time") {
+          const bodyIn = await body(req);
+          const atMs = Number(bodyIn.atMs);
+          if (!Number.isFinite(atMs)) throw badRequest("atMs must be an explicit epoch-ms reset time");
+          const tz = typeof bodyIn.timezone === "string" ? bodyIn.timezone.slice(0, 80) : undefined;
+          const r = await deps.setSessionResetTime(id, atMs, tz);
+          ssePush("sessions-changed", {});
+          return json(res, r.ok ? 200 : 409, r);
+        }
+        if (!sub) throw badRequest("POST needs an action: pause|resume|cancel|archive|reset-time");
         const r = await deps.controlSession(id, sub as "pause" | "resume" | "cancel");
         ssePush("sessions-changed", {});
         return json(res, r.ok ? 200 : 409, r);

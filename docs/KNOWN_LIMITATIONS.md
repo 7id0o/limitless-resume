@@ -1,5 +1,13 @@
 # Known Limitations
 
+**Real-world automation repair (2026-11-19) — quota policy and interactive limits:**
+
+- **A no-reset quota recovery is an ESTIMATE, never a provider-confirmed reset.** A verified, high-confidence quota interruption without a timestamp enters the conservative policy only when `retry.autoResumeWithoutReset=true`, `autoResume=true`, manual-only/dry-run are off, an exact `sessionRef` exists, and retry/window/runtime budgets remain. The next check is persisted with `resetBasis=conservative-policy`, starts at `noResetTimeDelayMs` (default 30 min), uses bounded exponential backoff, and is cancelled by a later authoritative provider reset. It does not invent a provider timestamp and stops on auth/billing/approval blocks.
+- **An already-open interactive TUI cannot be safely converted into an in-process unattended continuation.** The supervisor will not inject keystrokes, kill a possibly-working agent, or start a duplicate on the same conversation. The GUI/CLI now state this plainly; the durable wait-for-child plan resumes the exact conversation after the TUI exits. Fully unattended operation is the headless workflow, and the New Session screen selects Unattended Automation by default.
+- **Natural provider-reset verification remains pending in this round.** The real installed Codex 0.163.0 path was exercised against a local fake endpoint (quota park → wake → reopen exact thread → continuation); no live natural quota reset was available, so that specific verification is explicitly not claimed as passed.
+- **Archive is history-only and refuses live plans.** It never kills a process or deletes a provider conversation, and it refuses RUNNING/scheduled sessions or a session with an active persisted recovery plan.
+- **Legacy rows without an exact provider conversation id are not guessed.** Reconciliation reports `needs-identity`; it never picks whichever provider thread is newest.
+
 **Multi-provider round (2026-11-19) — capability matrix, OpenCode, Cursor/Copilot:**
 
 - **Provider support is per-capability, not a blanket badge.** `limitless providers` and the UI read `src/providers/capabilities.ts`; `SUPPORTED` means implemented **and** verified here. Codex is fully verified; Claude/OpenCode/Gemini carry explicit `LIMITED` or `NOT VERIFIED` rows, and Cursor/Copilot are `NOT VERIFIED` because their CLIs are not installed in this environment.
