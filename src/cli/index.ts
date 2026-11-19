@@ -21,6 +21,7 @@ import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import type { ProviderId } from "../detect/rules.ts";
 import { startResetTicker, statusBlock, watchRow } from "./resetDisplay.ts";
+import { runLaunchWizard, type WizardProvider } from "./wizard.ts";
 
 const PROVIDER_IDS = ["codex", "claude", "gemini"] as const;
 
@@ -48,6 +49,10 @@ interface RunOpts extends Record<string, unknown> {
   detach?: boolean;
   budgetMs?: number;
   detachedInternal?: boolean;
+  /** Explicit per-invocation choice from the wizard; overrides the saved config either way. */
+  autoResume?: boolean;
+  /** Explicit per-invocation choice from the wizard; overrides the saved config either way. */
+  reopenTui?: boolean;
 }
 
 /**
@@ -55,7 +60,7 @@ interface RunOpts extends Record<string, unknown> {
  * user-supplied tokens — Limitless never inserts them automatically — but the
  * launch must say what the effective permission mode is (release Part 5.4).
  */
-const BYPASS_FLAGS = new Set(["--yolo", "--dangerously-bypass-approvals-and-sandbox"]);
+const BYPASS_FLAGS = new Set(["--yolo", "--dangerously-bypass-approvals-and-sandbox", "--dangerously-skip-permissions"]);
 function warnOnBypassFlags(adapterArgs: string[]): void {
   if (adapterArgs.some(a => BYPASS_FLAGS.has(a.replace(/=.*$/, "")))) {
     console.error(
@@ -75,14 +80,19 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
   // power to auto-resume. Only the user's saved setting (persisted in the
   // config file the detached child re-loads) or an explicit `--auto-resume`
   // override decides.
-  config.autoResume = effectiveAutoResume(
-    load.config.autoResume,
-    program.opts().autoResume === true,
-    cmdOpts.detachedInternal === true,
-  );
+  config.autoResume = cmdOpts.autoResume === false
+    ? false
+    : effectiveAutoResume(
+        load.config.autoResume,
+        cmdOpts.autoResume === true || program.opts().autoResume === true,
+        cmdOpts.detachedInternal === true,
+      );
   // Opt-in (per invocation): re-open the provider's interactive TUI when an
   // automatic resume fires. Never implied by the internal detached re-exec.
-  if (program.opts().reopenTui === true) {
+  // An explicit wizard answer overrides the saved setting in both directions.
+  if (typeof cmdOpts.reopenTui === "boolean") {
+    config.resume = { ...config.resume, reopenTui: cmdOpts.reopenTui };
+  } else if (program.opts().reopenTui === true) {
     config.resume = { ...config.resume, reopenTui: true };
   }
   const workspace = String(cmdOpts.workspace ?? process.cwd());
@@ -294,6 +304,56 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
   process.on("SIGBREAK", onSignal);
 }
 
+/**
+ * One-command launcher: bare `limitless` (or `limitless start`) asks a few
+ * questions and then rides the exact same verified run path as `limitless run`.
+ * Non-interactive invocations never hang on prompts — they get guidance.
+ */
+async function wizardAction(program: Command): Promise<void> {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    console.error("The guided launcher needs an interactive terminal.");
+    console.error("Use `limitless run --provider <codex|claude|gemini> -w <dir> [-p '<task>']` instead.");
+    console.error("Headless: add --headless. All commands: limitless --help");
+    return;
+  }
+  const { config } = loadConfig(program.opts().config);
+  const providers: WizardProvider[] = [];
+  for (const adapter of listAdapters()) {
+    const probe = await adapter.probe(config.providers[adapter.id]?.bin);
+    providers.push({
+      id: adapter.id,
+      displayName: adapter.displayName,
+      available: probe.available,
+      version: probe.version,
+    });
+  }
+  console.log("\nLIMITLESS RESUME — guided launch");
+  const answers = await runLaunchWizard(providers, {
+    provider: "codex",
+    workspace: process.cwd(),
+    autoResume: program.opts().autoResume === true ? true : undefined,
+    reopenTui: program.opts().reopenTui === true ? true : undefined,
+  });
+  if (!answers) {
+    console.error("cancelled — nothing launched.");
+    return;
+  }
+  console.error(
+    `Launching ${answers.provider} in ${answers.workspace} (auto-resume ${answers.autoResume ? "on" : "off"})…\n`,
+  );
+  await runAction(
+    answers.provider,
+    {
+      workspace: answers.workspace,
+      prompt: answers.prompt,
+      autoResume: answers.autoResume,
+      reopenTui: answers.reopenTui,
+    },
+    answers.agentArgs,
+    program,
+  );
+}
+
 export function buildProgram(): Command {
   const program = new Command();
   program
@@ -304,6 +364,15 @@ export function buildProgram(): Command {
     .option("--config <path>", "config file to load")
     .option("--auto-resume", "enable automatic resumption for this invocation (explicit opt-in)")
     .option("--reopen-tui", "re-open the agent's interactive TUI when an automatic resume fires (opt-in)");
+
+  /* ---------------- guided launch (bare `limitless`) ---------------- */
+  program
+    .action(async () => { await wizardAction(program); });
+
+  program
+    .command("start")
+    .description("guided launch: pick a provider, workspace and resume options")
+    .action(async () => { await wizardAction(program); });
 
   /* ---------------- run ---------------- */
   program
