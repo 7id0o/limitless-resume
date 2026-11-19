@@ -371,6 +371,21 @@ function Launcher(props: { nav: Nav; setBanner: BannerSetter }) {
 
 /* ------------------------------------------------------------ providers */
 
+const CAP_LABELS: Record<string, string> = {
+  interactiveLaunch: "Interactive launch",
+  headlessLaunch: "Headless launch",
+  exactSessionId: "Exact session id",
+  exactSessionResume: "Exact-session resume",
+  quotaDetection: "Quota detection",
+  resetTimeDetection: "Reset time",
+  autoResumeAfterExit: "Auto-resume after exit",
+  autoResumeWhileTuiOpen: "Resume while TUI open",
+  multiWindowRecovery: "Multi-window recovery",
+  backgroundExecution: "Background",
+  argumentPreservation: "Argument preservation",
+  completionDetection: "Completion detection",
+};
+
 function Providers() {
   const [list, setList] = useState<ProviderInfo[]>([]);
   const [err, setErr] = useState<string | null>(null);
@@ -378,26 +393,36 @@ function Providers() {
 
   return (
     <div class="page">
-      <h1>Provider diagnostics</h1>
-      <p class="sub">Probed live from the installed CLIs. Nothing here is fabricated: when a capability is not verified, it says so.</p>
+      <h1>Providers</h1>
+      <p class="sub">Probed live from the installed CLIs. Capabilities are reported separately — an installed executable is never presented as verified recovery.</p>
       {err && <div class="err-banner">{err}</div>}
-      <div class="card"><table class="grid">
-        <thead><tr><th>Provider</th><th>Status</th><th>Version</th><th>Executable</th><th>Notes</th></tr></thead>
-        <tbody>
-          {list.map(p => (
-            <tr key={p.provider}>
-              <td><b>{p.displayName}</b></td>
-              <td>{p.enabled === false ? <span class="badge">disabled in config</span>
-                : p.installed ? <span class="badge COMPLETED">installed</span> : <span class="badge FAILED">not found</span>}</td>
-              <td class="mono">{p.version ?? "—"}</td>
-              <td class="mono" style="font-size:11.5px">{p.binPath ?? "—"}</td>
-              <td style="font-size:12.5px">{p.error ? <span style="color:var(--danger)">{p.error}</span> : p.note}
-                {p.capabilities && <div style="color:var(--text-faint)">{Object.entries(p.capabilities).filter(([, v]) => v === true || typeof v === "string").map(([k, v]) => k + (v === true ? " ✓" : `: ${String(v)}`)).join(" · ")}</div>}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table></div>
+      <div class="provider-grid">
+        {list.map(p => (
+          <div class="card provider-card" key={p.provider}>
+            <div class="provider-head">
+              <div><b>{p.displayName}</b> <span class="mono provider-id">{p.provider}</span></div>
+              {p.enabled === false ? <span class="badge">disabled</span>
+                : p.installed ? <span class="badge COMPLETED">installed</span> : <span class="badge FAILED">not found</span>}
+            </div>
+            <div class="provider-meta mono">{p.version ? `v${p.version}` : "version unknown"}{p.binPath ? ` · ${p.binPath}` : ""}</div>
+            {p.error && <div class="err-inline">{p.error}</div>}
+            {p.matrix && (
+              <div class="cap-grid">
+                {Object.entries(p.matrix).map(([k, v]) => (
+                  <div class="cap-row" key={k}>
+                    <span>{CAP_LABELS[k] ?? k}</span>
+                    <span class={`cap ${v.replace(/\s+/g, "-")}`}>{v}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {p.limitations && p.limitations.length > 0 && (
+              <ul class="provider-limits">{p.limitations.map((l, i) => <li key={i}>{l}</li>)}</ul>
+            )}
+            {p.docsUrl && <a class="provider-doc" href={p.docsUrl} target="_blank" rel="noreferrer">Official CLI docs ↗</a>}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

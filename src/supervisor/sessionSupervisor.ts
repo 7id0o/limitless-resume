@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import type { Clock, Logger, SessionRecord } from "../core/types.ts";
 import type { Store } from "../persist/store.ts";
 import type { LaunchSpec, ProviderAdapter, ResumeOptions } from "../providers/types.ts";
@@ -723,7 +722,11 @@ export class SessionSupervisor {
     const mode = (kind === "resume" ? "non-interactive" : this.ctx.interactive ? "interactive" : "non-interactive") as "interactive" | "non-interactive";
     const adapterArgs = this.adapterArgsForLaunch();
     const binOverride = config.providers[this.res.provider]?.bin;
-    let sessionRef = this.res.sessionRef || (adapter.id === "gemini" ? randomUUID() : undefined);
+    // Providers with deterministic server-side ids receive one at launch, for
+    // headless runs too (Gemini, Copilot). Providers that announce the id in
+    // their stream leave this undefined; identity is captured from structured
+    // output instead of being guessed.
+    let sessionRef = this.res.sessionRef || (kind === "fresh" ? adapter.newSessionId?.() : undefined);
 
     if (!sessionRef && kind === "fresh" && mode === "interactive") {
       sessionRef = await precreateSessionRef({
@@ -755,6 +758,15 @@ export class SessionSupervisor {
       sessionRef,
     };
     if (opts.sessionRef && !this.res.sessionRef) store.updateSession(this.session.id, { sessionRef: opts.sessionRef });
+    // A resumed run starts a NEW turn: the previous interruption's lastKind is
+    // historical. Keep it, and a provider that only signals completion by a
+    // clean exit (OpenCode JSON, Copilot text) would be misread as "exited
+    // after a quota report" even though the continuation worked. A genuine
+    // quota during this turn re-sets lastKind when its event arrives.
+    if (kind === "resume") {
+      store.updateSession(this.session.id, { lastKind: undefined, lastError: undefined });
+      this.res.lastKind = undefined;
+    }
     const spec = adapter.launch(opts);
     if (!this.apply({ state: "RUNNING", reason: "agent launched" })) {
       store.audit("launch-abandoned", `session=${this.session.id} state=${this.res.state}; launch not started (transition rejected)`);
@@ -1016,7 +1028,12 @@ export class SessionSupervisor {
           }
         }
         // Confirmation: any agent activity after delivery confirms the op.
-        if (this.res.resumeOpState === "sent-unconfirmed" && ext.candidates.some(c => c.kind !== "INFO")) {
+        // OpenCode's JSON stream is activity-only (step_start/text/tool_use are
+        // INFO until exit); the first envelope from the resumed process carries
+        // the exact sessionID and is itself proof the continuation was accepted.
+        const confirms = ext.candidates.some(c => c.kind !== "INFO")
+          || (this.ctx.adapter.id === "opencode" && ext.sessionRefs.length > 0);
+        if (this.res.resumeOpState === "sent-unconfirmed" && confirms) {
           const rid = this.res.resumeOpId;
           if (rid) {
             const op = this.ctx.store.resumeOp(rid);

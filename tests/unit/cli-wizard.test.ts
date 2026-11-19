@@ -62,6 +62,9 @@ describe("providerBypassFlag", () => {
     expect(providerBypassFlag("codex")).toBe("--yolo");
     expect(providerBypassFlag("gemini")).toBe("--yolo");
     expect(providerBypassFlag("claude")).toBe("--dangerously-skip-permissions");
+    expect(providerBypassFlag("opencode")).toBe("--auto");
+    expect(providerBypassFlag("cursor")).toBe("--force");
+    expect(providerBypassFlag("copilot")).toBe("--allow-all");
   });
 });
 

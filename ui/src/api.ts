@@ -53,6 +53,12 @@ export interface ProviderInfo {
   binPath?: string;
   detail?: string;
   capabilities?: Record<string, unknown>;
+  /** Per-capability verified status from the server matrix. */
+  matrix?: Record<string, string>;
+  limitations?: string[];
+  evidence?: string[];
+  verifiedAt?: string;
+  docsUrl?: string;
   note?: string;
   error?: string;
 }

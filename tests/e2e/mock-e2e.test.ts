@@ -4,7 +4,7 @@
  * All waits are virtual: multi-hour quota waits pass in milliseconds.
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../../src/persist/store.ts";
@@ -84,6 +84,25 @@ describe("mock e2e recovery matrix", () => {
     expect(store.countResumeOps(s.id)).toBe(1);           // exactly one continuation
     expect(rec.retryCount).toBeGreaterThanOrEqual(1);
     expect(rec.usageWindow).toBeGreaterThanOrEqual(1);
+  });
+
+  it("Test 2b — OpenCode: exact sessionID from JSONL, exact --session resume, confirmed completion", async () => {
+    const ws = mkdtempSync(join(root, "ws-"));
+    const s = await startScenario(ws, "opencode", "quota-persistent");
+    const waiting = await waitForState(s.id, "WAITING_FOR_RESET");
+    expect(waiting.sessionRef).toMatch(/^sess_/);       // captured from the provider envelope
+    expect(store.countResumeOps(s.id)).toBe(0);
+
+    await clock.advance(waiting.nextWakeAtMs! - clock.nowMs() + 5);
+    const done = await waitForState(s.id, "COMPLETED");
+    expect(store.countResumeOps(s.id)).toBe(1);
+    expect(done.resumeCount).toBe(1);
+
+    const received = JSON.parse(readFileSync(join(ws, ".limitless-received-args.json"), "utf8")) as { argv: string[]; resumes: boolean };
+    expect(received.resumes).toBe(true);
+    expect(received.argv).toContain("--session");
+    expect(received.argv[received.argv.indexOf("--session") + 1]).toBe(waiting.sessionRef);
+    expect(received.argv.join(" ")).not.toMatch(/--continue|latest/);
   });
 
   it("Test 3 — unknown reset time: conservative policy, no invented provider time", async () => {

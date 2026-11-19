@@ -12,18 +12,35 @@ Update 2026-11-03 (structured-envelope false-positive fix, glued JSONL hardening
 Update 2026-11-04 (crash-recovery delivery gates: budget/retry/fingerprint/manual-only/autoResume/dryRun/manualWake enforced on the reconcile path; spaced-JSON guard and stop() unverified-retry metadata fix; full suite 294 passed).
 Update 2026-11-05 (Gemini live daemon proof: real post-reset wake → exact-session resume → `COMPLETED` with one confirmed resume op; docs/verification refresh).
 Update 2026-11-19 (final release hardening: daemon process-identity fencing, SQLite-contention crash fix, multi-window recovery under crash+lock, desktop installer built/installed/uninstalled, UI status accuracy, exact-arg forwarding through restart; full suite 392 passed).
+Update 2026-11-19 (multi-provider round: per-capability matrix, real OpenCode adapter with exact session-id listing/resume argv, Cursor/Copilot documented adapters marked NOT VERIFIED, provider-specific bypass flags, capability UI, OpenCode supervisor lifecycle fix; full suite 413 passed / 18 skipped).
 
-## Summary (current - 2026-11-19)
+## Summary (current - 2026-11-19, multi-provider round)
 
 | Suite | Files | Tests | Result |
 |---|---|---|---|
-| Full repository suite (unit + mock e2e + real-process e2e + real-CLI integration + desktop smoke) | 52 | 392 active + 6 skipped | ✅ 392 passed, 6 skipped, 0 failed |
+| Full repository suite (unit + mock e2e + real-process e2e + real-CLI integration + desktop smoke) | 54 | 413 active + 18 skipped | ✅ 413 passed, 18 skipped, 0 failed |
+| Unit only | 30 | 268 | ✅ 268 passed |
+| Integration only (installed-CLI, read-only) | 1 | 14 active + 18 skipped | ✅ 14 passed, 18 skipped |
+| E2E only (mock + real-process + desktop smoke) | 23 | 131 | ✅ 131 passed |
 | Clean install (`npm ci`, fresh node_modules) | — | — | ✅ 45 packages, 0 vulnerabilities |
 | Clean-install copy (historical, before test-only additions) | 32 | 262 active + 6 skipped | ✅ 262 passed, 6 skipped, 0 failed |
 
-2026-11-19 release gate (`npm ci` → `typecheck` → `build` → `ui:build` → `npm test` → `npm audit` → `npm pack --dry-run`): **52 files, 392 passed, 6 skipped (398 total), 0 failed, 189.56s**; `npm audit` 0 vulnerabilities; tarball 245.3 kB / 101 files including `ui/app.js` (34.1 kB) and `dist/ui/sessionStatus.js`. The 6 skips remain the intentionally gated billed real-CLI checks (`LIMITLESS_ALLOW_REAL=1`); one additional desktop smoke test skips honestly when the built shell exe is absent/quarantined. New tests this round: 13 daemon-identity unit + 6 daemon-identity cross-process + 1 multi-window crash/lock e2e + 8 session-status unit + 1 desktop-shell smoke.
+2026-11-19 final multi-provider gate: **54 files, 413 passed, 18 skipped (431 total), 0 failed, 140.93s**; typecheck/build/ui:build clean; `npm audit` 0 vulnerabilities; `ui/app.js` 33.9 kB. The earlier hardening gate on the same day was 52/392/6 (189.56s); the delta is the new provider tests and the Cursor/Copilot installed-CLI skips. The first multi-provider full run (412 passed) exposed one load-related detached-owner flake; the observation window was raised to the real 45s spawn time without weakening the assertion, and the final run passed. The 18 skips are: the intentionally gated billed real-CLI checks (`LIMITLESS_ALLOW_REAL=1`), the Cursor/Copilot installed-CLI tests (their binaries are absent here), and the desktop smoke when the built shell exe is absent/quarantined. None is reported as a pass. New tests in the hardening round: 13 daemon-identity unit + 6 daemon-identity cross-process + 1 multi-window crash/lock e2e + 8 session-status unit + 1 desktop-shell smoke. Multi-provider round adds 11 adapter/matrix unit tests and 6 real installed-CLI contract tests.
 
 Typecheck (`tsc --noEmit`), build (`tsc -p`), and `ui:build` (esbuild 0.28.2, `ui/app.js` 34.1kb) clean; `npm audit` reports 0 vulnerabilities. The 6 skips are the intentionally gated billed-call integration tests (`LIMITLESS_ALLOW_REAL=1`). The Windows run prints benign `AttachConsole failed` lines from node-pty's console-list helper after short-lived PTYs exit; no test failed and no supervisor crashed. Final full-suite run on vitest 5.0.5 (2026-11-05, after the docs refresh): **35 files, 294 passed, 6 skipped (300 total), 0 failed, 205.08s**.
+
+## Multi-provider round (2026-11-19)
+
+| Area | Evidence |
+|---|---|
+| Capability matrix | `src/providers/capabilities.ts` defines 12 separately-tracked capabilities with `SUPPORTED / LIMITED / EXPERIMENTAL / UNAVAILABLE / NOT VERIFIED`. Rendered by `limitless providers` and the UI; no blanket badge. Unit tests assert the distinctions (Codex full, Gemini index-limited, Cursor/Copilot not verified). |
+| OpenCode | Installed 1.19.6. Real read-only contract: `opencode session list --format json` returns exact `ses_…` ids; `opencode run --format json` event envelopes carry `sessionID`; resume argv is `opencode run --session <id>` (no `--continue`/latest). Adapter also resolves a shadowing Windows npm shim to a working binary. |
+| Cursor CLI | Adapter built from current official `-p`, `--output-format stream-json`, `--resume <chat-id>` docs; `session_id` parsed from init/result. CLI absent → every runtime row `NOT VERIFIED`; not claimed live. |
+| Copilot CLI | Adapter supplies a UUID through `--session-id` and resumes with `--resume=<id>`; plain-text output. CLI absent → `NOT VERIFIED`. |
+| Safety | Provider-specific bypass flags are never injected; explicit `--auto`/`--force`/`--allow-all`/`--yolo` are warned. Exact-id paths never fall back to `--continue`/latest. |
+| UI | Real rendered proof via CDP at 1440×1050: provider cards show version, installed state, each capability status and the exact limitations. Overview remains unchanged/lightweight. |
+| Supervisor lifecycle | New mock e2e (`Test 2b`) drives the REAL supervisor with an OpenCode-shaped JSONL child: exact `sessionID` capture, exact `--session` resume, confirmed continuation, `COMPLETED`, one resume op. It exposed a real exit-classification bug: after a resumed run the historical `lastKind=QUOTA_EXHAUSTED` made a clean exit look like "exited after quota" for providers without a completion event. The supervisor now clears `lastKind` when a resume run starts, and treats the first OpenCode envelope as delivery confirmation. |
+| Cost | No provider prompt/quota was spent; only version probes and session listing. |
 
 ## Final release hardening — defects found and fixed (2026-11-19)
 

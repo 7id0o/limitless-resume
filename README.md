@@ -8,6 +8,9 @@ A local-first background supervisor that **automatically resumes AI coding agent
 limitless run --provider codex     # supervise an interactive Codex session
 limitless run --provider claude    # supervise Claude Code
 limitless run --provider gemini    # supervise Gemini CLI
+limitless run --provider opencode  # supervise OpenCode (exact session id)
+limitless run --provider cursor    # Cursor Agent CLI (docs-only here: not installed)
+limitless run --provider copilot   # GitHub Copilot CLI (docs-only here)
 ```
 
 When the agent reports a usage-limit interruption, LIMITLESS RESUME:
@@ -28,8 +31,12 @@ When the agent reports a usage-limit interruption, LIMITLESS RESUME:
   - OpenAI Codex CLI (verified against `0.161.0` and `0.163.0`)
   - Anthropic Claude Code (verified against `2.1.263`)
   - Google Gemini CLI (verified against `0.53.1`)
+  - OpenCode (`1.19.6`: real session-id listing + exact `--session` argv verified; live post-quota turn not run)
+  - Cursor CLI / GitHub Copilot CLI (adapters implemented from current docs; **NOT VERIFIED** because the CLIs are not installed here)
 
-Live verification status (2026-11-05): Codex and Gemini post-reset daemon `COMPLETED` are live-proven. Gemini: the daemon woke a seeded session, resolved exact session `66d0bbb6-f409-4834-a392-8327b7604eb1`, delivered one `exec-resume` continuation (`resumeOpState=confirmed`), and completed on agent exit 0 (`--model gemini-2.5-flash`). Claude argv/`stream-json` handling is proven at zero cost, but a live resume requires an authenticated Claude login.
+Capabilities are tracked separately per provider — see [docs/PROVIDERS.md](docs/PROVIDERS.md) or run `limitless providers`. An installed binary is never presented as verified recovery.
+
+Live verification status (2026-11-05): Codex and Gemini post-reset daemon `COMPLETED` are live-proven. Gemini: the daemon woke a seeded session, resolved exact session `66d0bbb6-f409-4834-a392-8327b7604eb1`, delivered one `exec-resume` continuation (`resumeOpState=confirmed`), and completed on agent exit 0 (`--model gemini-2.5-flash`). Claude argv/`stream-json` handling is proven at zero cost, but a live resume requires an authenticated Claude login. OpenCode 1.19.6 exact session identity and `--session` resume argv are verified against the real CLI and a supervisor mock lifecycle; Cursor/Copilot adapters are implemented from current docs but are **NOT VERIFIED** because their CLIs are not installed here. No provider quota was spent in this round.
 
 ## Installation
 
@@ -141,6 +148,9 @@ limitless                          # guided launch (same as `limitless start`)
 limitless codex                    # launch + supervise Codex (same as run --provider codex)
 limitless claude                   # launch + supervise Claude Code
 limitless gemini                   # launch + supervise Gemini CLI
+limitless opencode                 # launch + supervise OpenCode
+limitless cursor                   # launch + supervise Cursor CLI (if installed)
+limitless copilot                  # launch + supervise GitHub Copilot CLI (if installed)
 limitless sessions                 # list all sessions
 limitless status [id]              # full status (reset time, next wake, retries)
 limitless status --watch [id]      # live 1s reset countdown in a second terminal (Ctrl+C to stop)
@@ -255,7 +265,7 @@ See `docs/SECURITY.md` for the full model.
 ## Testing
 
 ```bash
-npm test                # 392 active tests pass; 6 real-CLI checks honestly SKIPPED
+npm test                # 413 active tests pass; 18 optional/real-CLI checks honestly SKIPPED
 limitless test --mock   # same via the CLI
 LIMITLESS_ALLOW_REAL=1  # opt-in for billed real-provider checks; not required for the mock suite
 ```
@@ -268,7 +278,8 @@ Mock suite covers the full recovery matrix (normal completion, exact reset times
 src/
   core/         types, FSM, injectable clock
   detect/       versioned rules + classifier
-  providers/    codex / claude / gemini adapters, tier-2 declarations
+  providers/    codex / claude / gemini / opencode / cursor / copilot adapters,
+                capability matrix, tier-2 declarations
   supervisor/   session FSM engine, process/pty handling, multi-session manager
   resume/       at-most-once resume coordinator
   scheduler/    single-wake scheduler

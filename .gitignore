@@ -11,6 +11,7 @@ desktop/tauri/src-tauri/target/
 
 # Local tool state
 .freebuff/
+.agents/
 .env
 .env.*
 

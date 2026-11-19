@@ -1,7 +1,7 @@
 {
   "name": "limitless-resume",
   "version": "0.1.1",
-  "description": "Local-first background supervisor that automatically resumes AI coding agents (Codex, Claude Code, Gemini CLI) after their usage/rate limits reset — legitimately, without bypassing provider restrictions.",
+  "description": "Local-first background supervisor that automatically resumes AI coding agents (Codex, Claude Code, Gemini CLI, OpenCode, Cursor CLI, Copilot CLI) after their usage/rate limits reset — legitimately, without bypassing provider restrictions.",
   "private": false,
   "license": "MIT",
   "type": "module",
@@ -18,6 +18,9 @@
     "codex",
     "claude",
     "gemini",
+    "opencode",
+    "cursor",
+    "copilot",
     "cli",
     "rate-limit",
     "quota",

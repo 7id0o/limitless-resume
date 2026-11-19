@@ -63,10 +63,13 @@ const args = parse(argv);
 // ---- CLI surface parsing (mirrors the real providers) ----
 function parse(list) {
   const a = { mode: "fresh", json: false, prompt: "", resumeRef: null, provider: providerShim(list[0] ?? provider) };
-  let rest = list[0] === "exec" ? list.slice(1) : /[\\/](claude|gemini|codex)/.test(list[0] ?? "") ? list.slice(1) : list;
+  let rest = list[0] === "exec" || (a.provider === "opencode" && list[0] === "run") ? list.slice(1) : /[\\/](claude|gemini|codex)/.test(list[0] ?? "") ? list.slice(1) : list;
   const out = [];
   for (let i = 0; i < rest.length; i++) {
     const t = rest[i];
+    if (a.provider === "opencode" && t === "--session") { a.resumeRef = rest[i + 1] ?? "LAST"; i++; continue; }
+    if (a.provider === "opencode" && t === "--format") { a.json = rest[i + 1] === "json"; i++; continue; }
+    if (a.provider === "opencode" && t === "run") { continue; }
     if (t === "resume" && a.provider === "codex") { a.resumeRef = "LAST"; continue; }
     if (t === "resume") { a.resumeRef = a.resumeRef === "LAST" ? (rest[i + 1] ?? "LAST") : "LAST"; continue; }
     if (t === "--resume") { a.resumeRef = rest[i + 1] ?? "LAST"; i++; continue; }
@@ -151,6 +154,13 @@ function claudeQuotaText() { return `Claude usage limit reached. Your limit will
 
 function geminiHeader() { return "Gemini CLI — mocked"; }
 
+function opencodeEvent(ref, type, part = {}) {
+  return JSON.stringify({ type, timestamp: Date.now(), sessionID: ref, part });
+}
+function opencodeQuota(ref) {
+  return JSON.stringify({ type: "error", timestamp: Date.now(), sessionID: ref, error: { name: "ApiError", data: { message: "usage limit reached for this account" } } });
+}
+
 let REF;
 function sessRef() { if (!REF) { const s = storedRef(); REF = s?.ref; } return REF; }
 
@@ -169,6 +179,7 @@ switch (scenario) {
   case "completion": {
     const s = saveSession();
     REF = s.ref;
+    if (provider === "opencode") { out([opencodeEvent(s.ref, "step_start"), opencodeEvent(s.ref, "text", { text: "working" }) ]); process.exitCode = 0; break; }
     out(provider === "codex" ? [codexStarted(s.ref), codexActivity("working"), codexCompleted()] :
         provider === "claude" ? [claudeInit(s.ref), claudeResult(true, "all tasks finished")] :
         [geminiHeader(), "Task completed successfully."]);
@@ -194,6 +205,17 @@ switch (scenario) {
     // Always emits a limit that pushes the next reset further out.
     const s = saveSession();
     REF = s.ref;
+    if (provider === "opencode") {
+      writeFileSync(join(workspace, ".limitless-received-args.json"), JSON.stringify({ argv, provider, resumes: resuming }, null, 2));
+      if (resuming) {
+        out([opencodeEvent(s.ref, "step_start"), opencodeEvent(s.ref, "text", { text: "resumed and finished" })]);
+        process.exitCode = 0;
+      } else {
+        out([opencodeEvent(s.ref, "step_start"), opencodeQuota(s.ref)]);
+        process.exitCode = 1;
+      }
+      break;
+    }
     const line = provider === "codex" ? [codexStarted(s.ref), codexQuota()] :
       provider === "claude" ? [claudeInit(s.ref), claudeResult(false, claudeQuotaText())] :
       ["429 RESOURCE_EXHAUSTED: quota exceeded."];

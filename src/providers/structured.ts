@@ -84,6 +84,28 @@ function fromObj(obj: Record<string, unknown>): { kind: EventKind; c?: Structure
   const subtype = String((obj as { subtype?: unknown }).subtype ?? "");
   const msg = typeof obj.message === "string" ? obj.message : typeof (obj.error as { message?: unknown } | undefined)?.message === "string" ? (obj.error as { message: string }).message : "";
 
+  // OpenCode `run --format json` (opencode 1.19.6): each envelope carries the
+  // exact sessionID; step/tool/text events are activity, NOT whole-run
+  // completion (a run can emit several step_finish events, and a clean process
+  // exit remains the authoritative completion signal). Error payloads are
+  // provider errors and are classified with the same evidence rules.
+  if (t === "step_start" || t === "step_finish" || t === "text" || t === "reasoning" || t === "tool_use") {
+    const ref = typeof obj.sessionID === "string" ? obj.sessionID : undefined;
+    return { kind: "INFO", c: { kind: "INFO", summary: t === "step_finish" ? "opencode step finished" : "opencode activity" }, ref };
+  }
+  if (t === "error") {
+    const err = obj.error as Record<string, unknown> | string | undefined;
+    const data = (typeof err === "object" && err ? (err.data as Record<string, unknown> | undefined) : undefined) ?? undefined;
+    const em = typeof err === "string"
+      ? err
+      : String((data?.message as string | undefined) ?? (err as Record<string, unknown> | undefined)?.message ?? (err as Record<string, unknown> | undefined)?.name ?? msg ?? "");
+    const ref = typeof obj.sessionID === "string" ? obj.sessionID : undefined;
+    const known = errorTextCandidate(em, "opencode error");
+    return known
+      ? { kind: known.kind, c: known, ref }
+      : { kind: "UNKNOWN_ERROR", c: { kind: "UNKNOWN_ERROR", summary: em.slice(0, 100) || "opencode error", raw: em }, ref };
+  }
+
   // Claude Code stream-json
   if (t === "system" && subtype === "init") {
     const ref = typeof obj.session_id === "string" ? obj.session_id : undefined;
@@ -237,5 +259,12 @@ export function extractStructured(provider: ProviderId, line: string): Structure
   const out: StructuredExtraction = { candidates: [], sessionRefs: [] };
   if (r.c) out.candidates.push(r.c);
   if (r.ref) out.sessionRefs.push(r.ref);
+  // Cursor/OpenCode repeat the exact session id on every stream event, not
+  // only on the initialization envelope. Extracting it from any event means
+  // identity is persisted as soon as the provider announces it.
+  if (provider === "opencode" || provider === "cursor" || provider === "copilot") {
+    const ref = obj.sessionID ?? obj.session_id ?? obj.chat_id ?? obj.chatId;
+    if (typeof ref === "string" && ref.length > 0 && !out.sessionRefs.includes(ref)) out.sessionRefs.push(ref);
+  }
   return out;
 }

@@ -38,6 +38,13 @@ export interface ProviderAdapter {
   prepareSessionRef?(opts: PrepareSessionRefOptions): Promise<string | undefined>;
   launch(opts: LaunchOptions): LaunchSpec;
   resumeExec(opts: ResumeOptions): LaunchSpec;
+  /**
+   * Providers with server-side deterministic ids (Gemini, Copilot) can be
+   * given the exact conversation id at launch. Providers that only reveal the
+   * id in their output (Codex, Claude, OpenCode) leave this undefined and the
+   * supervisor captures the announced id instead.
+   */
+  newSessionId?(): string;
   /** Preferred non-injective delivery when supported (e.g. codex queue). */
   queue?(opts: { sessionRef: string; message: string; binOverride?: string }): { argv: string[] };
   /** Parse a single line of the provider stream (structured events). */

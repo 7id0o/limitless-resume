@@ -25,7 +25,7 @@ export interface TextRule {
   description?: string;
 }
 
-export type ProviderId = "codex" | "claude" | "gemini";
+export type ProviderId = "codex" | "claude" | "gemini" | "opencode" | "cursor" | "copilot";
 
 /**
  * Providers (real Codex 0.163.0 among them) print typographic apostrophes
@@ -109,12 +109,26 @@ export function rulesFor(provider: ProviderId): TextRule[] {
       { kind: "QUOTA_EXHAUSTED", pattern: /to continue,? shall/i, confidence: 0.5 },
       { kind: "APPROVAL_REQUIRED", pattern: /do you want to (?:proceed|allow|make this edit|create|run)|need your (?:permission|approval)|allow\? \[[yn]\]/i, confidence: 0.95 },
       { kind: "APPROVAL_REQUIRED", pattern: /\[y\/n\]/i, confidence: 0.9 },
-    ] : [
-      // gemini
+    ] : provider === "gemini" ? [
       { kind: "QUOTA_EXHAUSTED", pattern: /429\s+RESOURCE_EXHAUSTED/i, confidence: 0.9, wallClockLocal: true },
       { kind: "QUOTA_EXHAUSTED", pattern: /retr(?:y|ying) after (\d+)s|request failed. retry/i, confidence: 0.7, wallClockLocal: true },
       { kind: "QUOTA_EXHAUSTED", pattern: /quota exceeded for quota metric/i, confidence: 0.95, wallClockLocal: true },
       { kind: "APPROVAL_REQUIRED", pattern: /do you (?:want|approve|allow)|approve (?:the|this) (?:action|command)\?/i, confidence: 0.9 },
-    ];
+    ] : provider === "opencode" ? [
+      // Shared rules already cover 429/usage-limit wording; these are the
+      // provider-specific API error envelopes seen in OpenCode streams.
+      { kind: "QUOTA_EXHAUSTED", pattern: /AI_APICallError|APIError[^\n]{0,80}(?:quota|usage limit)/i, confidence: 0.8, wallClockLocal: true },
+      { kind: "RATE_LIMIT_TRANSIENT", pattern: /rate limit|too many requests/i, confidence: 0.8 },
+      { kind: "AUTH_EXPIRED", pattern: /ProviderAuthError|authentication (?:failed|required)/i, confidence: 0.9 },
+      { kind: "APPROVAL_REQUIRED", pattern: /permission (?:asked|required)|approve (?:the|this) (?:tool|command)|waiting for approval/i, confidence: 0.9 },
+    ] : provider === "cursor" ? [
+      { kind: "QUOTA_EXHAUSTED", pattern: /usage limit (?:reached|exceeded)|you(?:'ve| have) (?:hit|reached) your (?:usage|plan) limit/i, confidence: 0.9, wallClockLocal: true },
+      { kind: "RATE_LIMIT_TRANSIENT", pattern: /rate limit|too many requests/i, confidence: 0.8 },
+      { kind: "APPROVAL_REQUIRED", pattern: /requires approval|approve (?:this|the) (?:command|action)|command approval/i, confidence: 0.9 },
+    ] : provider === "copilot" ? [
+      { kind: "QUOTA_EXHAUSTED", pattern: /usage limit (?:reached|exceeded)|you(?:'ve| have) (?:hit|reached) your (?:usage|plan) limit|premium request/i, confidence: 0.9, wallClockLocal: true },
+      { kind: "RATE_LIMIT_TRANSIENT", pattern: /rate limit|too many requests/i, confidence: 0.8 },
+      { kind: "AUTH_EXPIRED", pattern: /not (?:logged|signed) in|please (?:log ?in|sign ?in)|authentication (?:required|failed|expired)/i, confidence: 0.9 },
+    ] : [];
   return [...providerSpecific, ...COMPLETION_RULES, ...SHARED_LIMIT_RULES];
 }
