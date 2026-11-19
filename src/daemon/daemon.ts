@@ -1,6 +1,7 @@
 import { spawn as nodeSpawn } from "node:child_process";
-import { existsSync, mkdirSync, openSync, closeSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
+import { dirname, resolve } from "node:path";
 import { isPidAlive } from "../persist/store.ts";
 import { loadOrCreateStore } from "../cli/bootstrap.ts";
 import { SessionManager } from "../supervisor/manager.ts";
@@ -8,6 +9,18 @@ import { RealClock } from "../core/clock.ts";
 import { StructuredLogger } from "../logging/logger.ts";
 import type { AppConfig } from "../config/config.ts";
 import { resolveHome } from "../config/config.ts";
+import {
+  DAEMON_HEARTBEAT_MS,
+  classifyDaemonRecord,
+  looksLikeLimitlessDaemon,
+  makeDaemonRecord,
+  pidFilePath,
+  queryProcessCommandLine,
+  queryProcessStartMs,
+  readPidFile,
+  removePidFileIfOwned,
+  writeDaemonRecord,
+} from "./processIdentity.ts";
 
 /**
  * Background supervisor lifecycle (spec Phase 3):
@@ -16,76 +29,266 @@ import { resolveHome } from "../config/config.ts";
  * The daemon is a separate OS process that (a) restores every persisted
  * session whose owner is provably gone (restart recovery), and (b) keeps them
  * supervised until their wake timers fire. Exactly one owner per session is
- * enforced by store claimSession() regardless of how many processes exist —
- * the pid file is an operator convenience, not the concurrency control.
+ * enforced by store claimSession() regardless of how many processes exist.
+ *
+ * Process identity (release hardening Phase 2): the pid file is a fenced
+ * record (pid + start time + instance id + heartbeat), verified before it is
+ * trusted. A recycled PID is detected and ignored, and a live process that
+ * cannot be proven to be the daemon is never terminated.
  */
 
 export function daemonPidFile(config: AppConfig): string {
-  return resolveHome(config.background.logDir.replace(/\/$/, "")) + "/daemon.pid";
+  return pidFilePath(resolveHome(config.background.logDir.replace(/\/$/, "")));
 }
 
 export type DaemonStatus =
-  | { running: true; pid: number }
-  | { running: false };
+  | { running: true; pid: number; verifiedBy: "start-time" | "heartbeat"; ready: boolean }
+  | { running: false; detail?: string; blockedPid?: number };
 
+/** Verify the pid file. Anything unproven is NOT reported as running. */
 export function daemonStatus(config: AppConfig): DaemonStatus {
-  const f = daemonPidFile(config);
-  if (!existsSync(f)) return { running: false };
-  try {
-    const pid = Number(readFileSync(f, "utf8").trim());
-    if (!Number.isInteger(pid)) return { running: false };
-    if (isPidAlive(pid)) return { running: true, pid };
-    // Stale pid file — clean it so `start` doesn't refuse later.
-    try { rmSync(f); } catch { /* ignore */ }
-    return { running: false };
-  } catch {
-    return { running: false };
+  const file = daemonPidFile(config);
+  const read = readPidFile(file);
+  const now = Date.now();
+
+  if (read.kind === "missing") return { running: false };
+  if (read.kind === "corrupt") {
+    // A truncated/foreign file cannot belong to a healthy daemon; a daemon
+    // rewrites its record atomically (tmp+rename), so this is never our own
+    // live write. Remove it rather than block every future start.
+    try { rmSync(file); } catch { /* ignore */ }
+    return { running: false, detail: `ignored corrupt pid file (${read.detail})` };
+  }
+  if (read.kind === "legacy") {
+    if (!isPidAlive(read.pid)) {
+      try { rmSync(file); } catch { /* ignore */ }
+      return { running: false, detail: `removed stale legacy pid file (pid ${read.pid} is gone)` };
+    }
+    // One-time adoption from <= 0.1.1: only if the live process is provably a
+    // LIMITLESS daemon. A recycled unrelated PID is removed, never adopted.
+    const cmd = queryProcessCommandLine(read.pid);
+    if (looksLikeLimitlessDaemon(cmd)) {
+      const startMs = queryProcessStartMs(read.pid) ?? 0;
+      const adopted = makeDaemonRecord({ pid: read.pid, startMs, instanceId: `legacy-${read.pid}`, phase: "running" });
+      try { writeDaemonRecord(file, adopted); } catch { /* status can still answer */ }
+      return startMs > 0
+        ? { running: true, pid: read.pid, verifiedBy: "start-time", ready: true }
+        : { running: true, pid: read.pid, verifiedBy: "heartbeat", ready: true };
+    }
+    try { rmSync(file); } catch { /* ignore */ }
+    return { running: false, detail: `removed stale legacy pid file: pid ${read.pid} is an unrelated live process` };
+  }
+
+  const rec = read.record;
+  const verdict = classifyDaemonRecord(rec, {
+    now,
+    host: hostname(),
+    alive: isPidAlive(rec.pid),
+    startMs: queryProcessStartMs(rec.pid),
+  });
+
+  if (verdict.verdict === "running") {
+    return { running: true, pid: rec.pid, verifiedBy: verdict.verifiedBy, ready: verdict.ready };
+  }
+  if (verdict.verdict === "stale") {
+    removePidFileIfOwned(file, { pid: rec.pid, startMs: rec.startMs, instanceId: rec.instanceId });
+    return { running: false, detail: verdict.detail };
+  }
+  // "unverified"/"other-host": never claim it is running, never kill it, and
+  // never start a competitor that could duplicate live agents.
+  return { running: false, blockedPid: rec.pid, detail: verdict.detail };
+}
+
+/* ---------------------------------------------------------------- starting */
+
+const START_LOCK_WAIT_MS = 5_000;
+const START_READY_TIMEOUT_MS = 12_000;
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+interface StartLock { release: () => void }
+
+/** Serialize concurrent `daemon start` calls across processes. */
+function acquireStartLock(file: string): StartLock | undefined {
+  const lockPath = `${file}.lock`;
+  const deadline = Date.now() + START_LOCK_WAIT_MS;
+  mkdirSync(dirname(lockPath), { recursive: true });
+  while (true) {
+    try {
+      const fd = openSync(lockPath, "wx");
+      writeFileSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }));
+      closeSync(fd);
+      return {
+        release: () => { try { rmSync(lockPath); } catch { /* already gone */ } },
+      };
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      let holderPid = 0;
+      let ageMs = 0;
+      try {
+        const raw = JSON.parse(readFileSync(lockPath, "utf8")) as { pid?: number; at?: number };
+        holderPid = Number(raw.pid ?? 0);
+        ageMs = Date.now() - Number(raw.at ?? 0);
+      } catch {
+        ageMs = Number.POSITIVE_INFINITY; // unreadable lock = dead writer
+      }
+      if ((!holderPid || !isPidAlive(holderPid)) || ageMs > 30_000) {
+        try { rmSync(lockPath); } catch { /* raced */ }
+        continue;
+      }
+      if (Date.now() > deadline) return undefined; // another start is genuinely in progress
+      sleepSync(100);
+    }
   }
 }
 
-/** Start the daemon if not already running. Returns pid when started here. */
-export function startDaemon(config: AppConfig, opts: { configPath?: string; stateFile?: string } = {}): { pid: number; logFile: string } | { alreadyRunning: true; pid: number } {
-  const st = daemonStatus(config);
-  if (st.running) return { alreadyRunning: true, pid: st.pid };
-  const logDir = resolveHome(config.background.logDir.replace(/\/$/, ""));
-  mkdirSync(logDir, { recursive: true }); // fresh configs have no log dir yet
-  const logFile = `${logDir}/daemon.log`;
-  const bin = process.argv[1] ?? resolve("bin/limitless.mjs");
-  const args: string[] = ["daemon", "run-internal"];
-  if (opts.configPath) args.push("--config", opts.configPath);
-  if (opts.stateFile) args.push("--state-file", opts.stateFile);
-  const out = openSync(logFile, "a");
-  const child = nodeSpawn(process.execPath, [bin, ...args], {
-    detached: true,
-    stdio: ["ignore", out, out],
-    env: process.env,
-    shell: false,
-  });
-  child.unref();
-  closeSync(out);
-  writeFileSync(daemonPidFile(config), String(child.pid ?? 0), "utf8");
-  return { pid: child.pid!, logFile };
+export type StartResult =
+  | { pid: number; logFile: string; ready: boolean; detail?: string }
+  | { alreadyRunning: true; pid: number; detail?: string };
+
+/**
+ * Start the daemon if not already running. Idempotent and race-safe: a lock
+ * serializes concurrent starts, and readiness is verified from the child's own
+ * identity record before success is reported.
+ */
+export function startDaemon(
+  config: AppConfig,
+  opts: { configPath?: string; stateFile?: string; bin?: string; readyTimeoutMs?: number } = {}
+): StartResult {
+  const pidFile = daemonPidFile(config);
+  const before = daemonStatus(config);
+  if (before.running) return { alreadyRunning: true, pid: before.pid, detail: `daemon already running (pid ${before.pid})` };
+  if (before.blockedPid) {
+    return {
+      alreadyRunning: true,
+      pid: before.blockedPid,
+      detail: `refusing to start a second daemon: ${before.detail}. Verify the process, then stop it manually.`,
+    };
+  }
+
+  const lock = acquireStartLock(pidFile);
+  if (!lock) {
+    const st = daemonStatus(config);
+    if (st.running) return { alreadyRunning: true, pid: st.pid };
+    throw new Error("another `limitless daemon start` is still in progress; retry in a moment");
+  }
+
+  try {
+    // Re-check under the lock: the previous holder may have started it.
+    const again = daemonStatus(config);
+    if (again.running) return { alreadyRunning: true, pid: again.pid };
+    if (again.blockedPid) {
+      return { alreadyRunning: true, pid: again.blockedPid, detail: `refusing to start a second daemon: ${again.detail}` };
+    }
+
+    const logDir = resolveHome(config.background.logDir.replace(/\/$/, ""));
+    mkdirSync(logDir, { recursive: true }); // fresh configs have no log dir yet
+    const logFile = `${logDir}/daemon.log`;
+    const bin = opts.bin ?? process.argv[1] ?? resolve("bin/limitless.mjs");
+    const args: string[] = ["daemon", "run-internal"];
+    if (opts.configPath) args.push("--config", opts.configPath);
+    if (opts.stateFile) args.push("--state-file", opts.stateFile);
+    const out = openSync(logFile, "a");
+    const child = nodeSpawn(process.execPath, [bin, ...args], {
+      detached: true,
+      stdio: ["ignore", out, out],
+      env: process.env,
+      shell: false,
+      windowsHide: true,
+    });
+    child.unref();
+    closeSync(out);
+    if (!child.pid) return { pid: 0, logFile, ready: false, detail: "failed to spawn the daemon process" };
+
+    const timeoutMs = opts.readyTimeoutMs ?? START_READY_TIMEOUT_MS;
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const cur = readPidFile(pidFile);
+      if (cur.kind === "record" && cur.record.pid === child.pid) {
+        const verdict = classifyDaemonRecord(cur.record, {
+          now: Date.now(), host: hostname(), alive: isPidAlive(child.pid), startMs: queryProcessStartMs(child.pid),
+        });
+        if (verdict.verdict === "running" && verdict.ready) return { pid: child.pid, logFile, ready: true };
+      }
+      if (!isPidAlive(child.pid)) {
+        return {
+          pid: child.pid,
+          logFile,
+          ready: false,
+          detail: `daemon exited during startup; see ${logFile}${tailLog(logFile)}`,
+        };
+      }
+      sleepSync(100);
+    }
+    // Alive but not ready: report honestly instead of claiming success.
+    return {
+      pid: child.pid,
+      logFile,
+      ready: false,
+      detail: `daemon process ${child.pid} is alive but did not report ready within ${timeoutMs}ms; check ${logFile}`,
+    };
+  } finally {
+    lock.release();
+  }
 }
 
-/** Stop the daemon if running. Returns true when it was running. */
-export async function stopDaemon(config: AppConfig): Promise<{ stopped: boolean; pid?: number }> {
+function tailLog(file: string, chars = 600): string {
+  try {
+    const text = readFileSync(file, "utf8");
+    return text ? `\n--- last daemon output ---\n${text.slice(-chars)}` : "";
+  } catch { return ""; }
+}
+
+/* ----------------------------------------------------------------- stopping */
+
+/**
+ * Stop the daemon, but ONLY after its identity is verified. A stale pid file
+ * pointing at an unrelated process must never cost that process its life.
+ */
+export async function stopDaemon(config: AppConfig): Promise<{ stopped: boolean; pid?: number; detail?: string }> {
+  const file = daemonPidFile(config);
   const st = daemonStatus(config);
-  if (!st.running) return { stopped: false };
+  if (!st.running) return { stopped: false, detail: st.detail ?? "daemon is not running" };
+  // Capture the verified identity NOW: the file may be rewritten while we wait.
+  const before = readPidFile(file);
+  const verified = before.kind === "record" ? before.record : undefined;
+
   try {
     process.kill(st.pid, "SIGTERM");
   } catch { /* already gone */ }
-  // Give it a moment to exit; force-kill if necessary.
-  const deadline = Date.now() + 5000;
-  await new Promise<void>(res => {
-    const iv = setInterval(() => {
-      if (!isPidAlive(st.pid) || Date.now() > deadline) { clearInterval(iv); res(); }
-    }, 100);
-  });
+
+  const deadline = Date.now() + 8_000;
+  while (Date.now() < deadline) {
+    if (!isPidAlive(st.pid)) break;
+    await new Promise(r => setTimeout(r, 100));
+  }
+
   if (isPidAlive(st.pid)) {
+    // Re-verify immediately before a forceful kill: if identity changed during
+    // the wait (impossible for a live process, but cheap to prove), don't kill.
+    const cur = readPidFile(file);
+    const stillOurs = cur.kind === "record" && cur.record.pid === st.pid &&
+      classifyDaemonRecord(cur.record, {
+        now: Date.now(), host: hostname(), alive: true, startMs: queryProcessStartMs(st.pid),
+      }).verdict === "running";
+    if (!stillOurs) {
+      return { stopped: false, pid: st.pid, detail: "daemon identity changed during shutdown; refusing to kill an unverified process" };
+    }
     try { process.kill(st.pid, "SIGKILL"); } catch { /* gone */ }
   }
-  try { rmSync(daemonPidFile(config)); } catch { /* ignore */ }
-  return { stopped: true, pid: st.pid };
+
+  const removed = removePidFileIfOwned(file, {
+    pid: st.pid,
+    startMs: verified?.pid === st.pid ? verified.startMs : undefined,
+    instanceId: verified?.pid === st.pid ? verified.instanceId : undefined,
+  });
+  return {
+    stopped: true,
+    pid: st.pid,
+    detail: removed ? undefined : "daemon stopped; pid file was already replaced or removed",
+  };
 }
 
 /**
@@ -93,9 +296,17 @@ export async function stopDaemon(config: AppConfig): Promise<{ stopped: boolean;
  * keep periodic orphan re-scans so nothing waits without an owner.
  */
 export async function runDaemonInternal(config: AppConfig, log: StructuredLogger, stateFile: string, opts: { configPath?: string } = {}): Promise<void> {
-  console.error(`[daemon] pid ${process.pid} starting; state db: ${stateFile}`);
+  const pidFile = daemonPidFile(config);
+  const identity = makeDaemonRecord({ phase: "starting" });
+  writeDaemonRecord(pidFile, identity);
+  console.error(`[daemon] pid ${process.pid} starting; state db: ${stateFile}; identity ${identity.instanceId}`);
+
   const store = loadOrCreateStore(stateFile);
   const manager = new SessionManager(config, store, new RealClock(), log);
+  // Readiness means: identity claimed + store open. Recovery continues below;
+  // `daemon start` waits only for this record, not for every session restore.
+  writeDaemonRecord(pidFile, { ...identity, phase: "running" });
+
   const recovered = await (manager as unknown as { recoverAndSupervise(): Promise<string[]> }).recoverAndSupervise();
   console.error(`[daemon] restored ${recovered.length} orphaned session(s)${recovered.length ? `: ${recovered.map(r => r.slice(0, 8)).join(", ")}` : ""}`);
   // Control plane: hosted HERE so the UI is a viewer over the ONE authoritative
@@ -110,6 +321,20 @@ export async function runDaemonInternal(config: AppConfig, log: StructuredLogger
   } catch (e) {
     console.error(`[daemon] control plane unavailable (supervision continues): ${e instanceof Error ? e.message : String(e)}`);
   }
+
+  // Heartbeat: refresh OUR record only. If another process replaced the file,
+  // stop writing instead of clobbering the new owner.
+  const beat = setInterval(() => {
+    const cur = readPidFile(pidFile);
+    if (cur.kind !== "record" || cur.record.instanceId !== identity.instanceId || cur.record.pid !== process.pid) {
+      clearInterval(beat);
+      console.error("[daemon] pid file replaced by another process; heartbeat stopped (supervision continues)");
+      return;
+    }
+    try { writeDaemonRecord(pidFile, cur.record); } catch { /* transient */ }
+  }, DAEMON_HEARTBEAT_MS);
+  beat.unref();
+
   // NOTE: intentionally NOT unref'd — this timer keeps the daemon process
   // alive between scans (unref'd, the empty event loop would self-exit).
   const iv = setInterval(() => {
@@ -117,16 +342,22 @@ export async function runDaemonInternal(config: AppConfig, log: StructuredLogger
       if (ids.length > 0) console.error(`[daemon] adopted ${ids.length} newly orphaned session(s)`);
     }).catch(() => { /* scan errors are logged by the manager */ });
   }, 30_000);
+
+  let shuttingDown = false;
   const shutdown = (sig: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.error(`[daemon] ${sig}: stopping supervision (all wake times remain persisted)`);
     clearInterval(iv);
+    clearInterval(beat);
     try { manager.dispose(); } catch { /* noop */ }
     try { store.close(); } catch { /* noop */ }
-    try { rmSync(daemonPidFile(config)); } catch { /* ignore */ }
+    removePidFileIfOwned(pidFile, { pid: process.pid, startMs: identity.startMs, instanceId: identity.instanceId });
     process.exit(0);
   };
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
+
   // Heartbeat note in the log file; unref'd — lifecycle is owned by the iv above.
   const report = setInterval(() => {
     try {

@@ -60,6 +60,7 @@ function App() {
         <div class={"conn-state" + (live ? " live" : "")}>
           <span class="dot" />{live ? "daemon connected" : "reconnecting…"}
           {health && <span> · pid {health.daemonPid}</span>}
+          {health && <span style={health.db.ok ? "" : "color:var(--danger)"}> · db {health.db.ok ? "ok" : "DEGRADED"}</span>}
         </div>
       </nav>
       <main>
@@ -108,13 +109,19 @@ function Overview(props: { sessions: SessionRecord[]; health?: Health; now: numb
     failed: sessions.filter(s => s.state === "FAILED" || s.state === "CANCELLED").length,
   }), [sessions]);
 
+  const waitingArmed = sessions.filter(s => s.status?.recoveryArmed).length;
+  const needsUser = sessions.filter(s => s.status?.needsUser).length;
   return (
     <div class="page">
       <h1>Overview</h1>
       <p class="sub">Supervised coding-agent sessions. Quota resets and continuations are scheduled by the background daemon.</p>
+      {props.health && !props.health.db.ok && (
+        <div class="err-banner">State database degraded: {props.health.db.detail}. Supervision keeps its plan but continuations do not launch until it recovers.</div>
+      )}
       <div class="counters">
         <div class="card counter"><div class="num">{counts.active}</div><div class="lbl">Active</div></div>
-        <div class="card counter"><div class="num">{counts.waiting}</div><div class="lbl">Waiting for quota</div></div>
+        <div class="card counter"><div class="num">{waitingArmed}</div><div class="lbl">Recovery armed</div></div>
+        <div class="card counter"><div class="num">{needsUser}</div><div class="lbl">Needs you</div></div>
         <div class="card counter"><div class="num">{counts.completed}</div><div class="lbl">Completed</div></div>
         <div class="card counter"><div class="num">{counts.failed}</div><div class="lbl">Failed/Cancelled</div></div>
       </div>
@@ -141,6 +148,7 @@ function SessionCard(props: { s: SessionRecord; now: number; open: () => void; s
     busy.current = false;
   };
 
+  const st = s.status;
   return (
     <div class="card clickable" onClick={open}>
       <table class="grid"><tbody>
@@ -148,8 +156,13 @@ function SessionCard(props: { s: SessionRecord; now: number; open: () => void; s
           <td style={{ width: "27%" }}>
             <b>{s.displayName}</b>{" "}
             <span class="mono" style="color:var(--text-faint)">{s.workspace.split(/[\\/]/).pop() || s.workspace}</span>
+            {st?.agentRunning && <div class="mono" style="font-size:11.5px;color:var(--text-faint)">process running{st.childPid ? ` (pid ${st.childPid})` : ""}</div>}
           </td>
-          <td style={{ width: "12%" }}><span class={"badge " + s.state}>{STATE_LABEL[s.state] ?? s.state}</span></td>
+          <td style={{ width: "12%" }}>
+            <span class={"badge " + s.state}>{STATE_LABEL[s.state] ?? s.state}</span>
+            {st?.recoveryArmed && <div><span class="badge COMPLETED" style="font-size:10.5px">auto-resume armed</span></div>}
+            {st?.needsUser && <div><span class="badge WAITING_FOR_USER" style="font-size:10.5px">needs you</span></div>}
+          </td>
           <td style={{ width: "34%" }}>{nextAction(s, now)}</td>
           <td style={{ width: "11%" }} class="mono">{s.resumeCount} resumes · {s.retryCount} retries</td>
           <td style={{ width: "16%", textAlign: "right" }}>
@@ -168,6 +181,7 @@ function SessionCard(props: { s: SessionRecord; now: number; open: () => void; s
 function nextAction(s: SessionRecord, now: number): JSX.Element | string {
   if (s.state === "WAITING_FOR_RESET" && s.nextWakeAtMs) {
     const left = s.nextWakeAtMs - now;
+    if (s.status && !s.status.recoveryArmed) return s.status.recoveryNote;
     return left > 0 ? <span>Continuation in <b class="mono">{fmtDuration(left)}</b> ({fmtTime(s.nextWakeAtMs)})</span> : "Continuation becoming eligible…";
   }
   if (s.state === "RUNNING" || s.state === "RESUMING" || s.state === "CHECKING_AVAILABILITY") return "Monitoring agent…";
@@ -206,7 +220,9 @@ function SessionDetail(props: { id: string; now: number; nav: Nav; setBanner: Ba
           <dt>Project (workspace)</dt><dd>{s.workspace}</dd>
           <dt>Provider</dt><dd>{s.provider}{s.providerVersion ? ` (v${s.providerVersion})` : ""}</dd>
           <dt>Session id</dt><dd><span class="copyable" title="click to copy" onClick={() => navigator.clipboard.writeText(s.id)}>{s.id}</span></dd>
-          <dt>Provider conversation id</dt><dd>{s.sessionRef ?? <span style="color:var(--text-faint)">not captured (the provider did not emit a stable session id yet)</span>}</dd>
+          <dt>Provider conversation id</dt><dd>{s.sessionRef ?? <span style="color:var(--text-faint)">not captured — automatic continuation is NOT armed without it</span>}</dd>
+          <dt>Agent process</dt><dd>{s.status?.agentRunning ? <span style="color:var(--accent)">running{s.status.childPid ? ` (pid ${s.status.childPid})` : ""}</span> : <span style="color:var(--text-faint)">not running</span>}</dd>
+          <dt>Automatic recovery</dt><dd style={s.status?.recoveryArmed ? "color:var(--accent)" : "color:var(--text-faint)"}>{s.status?.recoveryArmed ? "ARMED — " : "NOT armed — "}{s.status?.recoveryNote ?? "status unavailable"}</dd>
           <dt>Started</dt><dd>{fmtDateTime(s.createdAtMs)}</dd>
           <dt>Last activity</dt><dd>{fmtDateTime(s.updatedAtMs)}</dd>
           <dt>Total task assignment</dt><dd>{s.taskRef ?? "—"}</dd>

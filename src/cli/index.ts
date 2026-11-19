@@ -599,8 +599,13 @@ export function buildProgram(): Command {
       const st = daemonStatus(config);
       if (st.running) { console.log(`daemon already running (pid ${st.pid})`); return; }
       const r = startDaemon(config, { configPath: program.opts().config, stateFile: program.opts().stateFile });
-      if ("alreadyRunning" in r) { console.log(`daemon already running (pid ${r.pid})`); return; }
-      console.log(`daemon started (pid ${r.pid}); logs: ${r.logFile}`);
+      if ("alreadyRunning" in r) { console.log(r.detail ?? `daemon already running (pid ${r.pid})`); return; }
+      if (!r.ready) {
+        console.error(`daemon did NOT become ready (pid ${r.pid}): ${r.detail}`);
+        process.exitCode = 1;
+        return;
+      }
+      console.log(`daemon started and ready (pid ${r.pid}); logs: ${r.logFile}`);
       console.log("Restoring persisted sessions… use `limitless daemon status` or `limitless sessions` to inspect.");
     });
   daemonCmd.command("stop")
@@ -608,22 +613,39 @@ export function buildProgram(): Command {
     .action(async () => {
       const { config } = loadConfig(program.opts().config);
       const r = await stopDaemon(config);
-      console.log(r.stopped ? `daemon stopped (was pid ${r.pid})` : "daemon is not running");
+      console.log(r.stopped ? `daemon stopped (was pid ${r.pid})` : `daemon is not running${r.detail ? ` — ${r.detail}` : ""}`);
     });
   daemonCmd.command("restart")
     .description("restart the background supervisor")
     .action(async () => {
       const { config } = loadConfig(program.opts().config);
-      await stopDaemon(config);
+      const stopped = await stopDaemon(config);
+      if (!stopped.stopped && stopped.detail && !/not running/i.test(stopped.detail)) {
+        console.error(`restart aborted: ${stopped.detail}`);
+        process.exitCode = 1;
+        return;
+      }
       const r = startDaemon(config, { configPath: program.opts().config, stateFile: program.opts().stateFile });
-      console.log(`daemon restarted (pid ${(r as { pid: number }).pid})`);
+      if ("alreadyRunning" in r) { console.log(r.detail ?? `daemon already running (pid ${r.pid})`); return; }
+      if (!r.ready) {
+        console.error(`daemon restart did NOT become ready (pid ${r.pid}): ${r.detail}`);
+        process.exitCode = 1;
+        return;
+      }
+      console.log(`daemon restarted and ready (pid ${r.pid})`);
     });
   daemonCmd.command("status")
     .description("show whether the background supervisor is running")
     .action(() => {
       const { config } = loadConfig(program.opts().config);
       const st = daemonStatus(config);
-      console.log(st.running ? `daemon: RUNNING (pid ${st.pid})` : "daemon: not running (start with: limitless daemon start)");
+      if (st.running) {
+        console.log(`daemon: RUNNING (pid ${st.pid}, identity verified by ${st.verifiedBy}${st.ready ? "" : ", still starting"})`);
+      } else if (st.blockedPid) {
+        console.log(`daemon: NOT RUNNING — unverified live pid ${st.blockedPid}: ${st.detail}`);
+      } else {
+        console.log(`daemon: not running (start with: limitless daemon start)${st.detail ? ` — ${st.detail}` : ""}`);
+      }
     });
   daemonCmd.command("install")
     .description("install login autostart so the daemon starts at login (explicit opt-in)")

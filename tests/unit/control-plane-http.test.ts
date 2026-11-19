@@ -124,12 +124,18 @@ describe("handoff nonce exchange", () => {
 });
 
 describe("api surface", () => {
-  it("health returns daemon pid + counts", async () => {
+  it("health returns daemon pid + counts + REAL db/supervision state", async () => {
     sess(); sess();
     const r = await fetch(base("/api/health"), { headers: B() });
-    const j = (await r.json()) as { daemonPid: number; counts: Record<string, number> };
+    const j = (await r.json()) as {
+      daemonPid: number; counts: Record<string, number>;
+      db: { ok: boolean; detail: string }; supervision: Record<string, boolean>;
+    };
     expect(j.daemonPid).toBe(4242);
     expect(j.counts.active).toBeGreaterThanOrEqual(2);
+    expect(j.db.ok).toBe(true); // the probe actually ran
+    expect(j.db.detail).toMatch(/sqlite/i);
+    expect(typeof j.supervision.autoResume).toBe("boolean");
   });
 
   it("sessions list and detail round-trip", async () => {

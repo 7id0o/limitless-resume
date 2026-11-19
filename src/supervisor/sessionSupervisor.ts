@@ -820,7 +820,7 @@ export class SessionSupervisor {
     this.lineBuf = rest;
     for (const line of lines) {
       if (line.trim().length > 0) this.outputBytes += line.length;
-      this.handleLine(line);
+      this.handleLineSafe(line);
     }
   }
 
@@ -830,7 +830,49 @@ export class SessionSupervisor {
     this.lineBuf = "";
     if (rest.trim().length === 0) return;
     this.outputBytes += rest.length;
-    this.handleLine(rest);
+    this.handleLineSafe(rest);
+  }
+
+  /**
+   * Exception boundary for provider output (release-hardening Phase 4).
+   * `handleLine` runs synchronously inside a child-stream data callback: a
+   * throw there is an UNCAUGHT EXCEPTION that terminates the whole supervisor
+   * (observed: a SQLITE_BUSY fingerprint write inside prepareWait during a held
+   * write lock killed the daemon and stranded a legitimate wake). A transient
+   * persistence failure must instead retry the line shortly; the quota plan
+   * and dedupe guards make re-processing the same line safe.
+   */
+  private handleLineSafe(line: string): void {
+    try {
+      this.handleLine(line);
+    } catch (e) {
+      this.log.error("provider output handling failed; line queued for retry (supervisor stays alive)", {
+        sessionId: this.session.id, error: (e as Error).message, line: line.slice(0, 200),
+      });
+      if (this.pendingOutputRetry.length < 100) this.pendingOutputRetry.push(line);
+      this.scheduleOutputRetry(1_000);
+    }
+  }
+
+  private pendingOutputRetry: string[] = [];
+  private outputRetryScheduled = false;
+
+  private scheduleOutputRetry(delayMs: number): void {
+    if (this.outputRetryScheduled || this.stopping) return;
+    this.outputRetryScheduled = true;
+    this.ctx.scheduler.schedule(this.session.id, this.ctx.clock.nowMs() + delayMs, "output-retry", () => {
+      this.outputRetryScheduled = false;
+      const lines = this.pendingOutputRetry.splice(0);
+      for (const line of lines) {
+        try {
+          this.handleLine(line);
+        } catch (e) {
+          this.log.warn("provider output retry still failing", { sessionId: this.session.id, error: (e as Error).message });
+          if (this.pendingOutputRetry.length < 100) this.pendingOutputRetry.push(line);
+        }
+      }
+      if (this.pendingOutputRetry.length > 0) this.scheduleOutputRetry(2_000);
+    });
   }
 
   /**
@@ -865,7 +907,17 @@ export class SessionSupervisor {
     pending = split.pop()!;
     this.lineBuf = pending;
     for (const line of split) {
-      this.handleLinePty(line);
+      try {
+        this.handleLinePty(line);
+      } catch (e) {
+        // Same uncaught-exception hazard as the pipe path: a transient write
+        // failure here must not terminate the supervisor. TUI repaints re-emit
+        // most lines, so no line is queued (retrying a redraw could double-count
+        // accumulator state); the failure is logged and supervision continues.
+        this.log.error("interactive output handling failed; supervisor stays alive", {
+          sessionId: this.session.id, error: (e as Error).message,
+        });
+      }
     }
   }
 
@@ -1213,9 +1265,27 @@ export class SessionSupervisor {
     }
     // Capture only after the wait is durably planned, so a rejected transition
     // cannot leave a continuity fingerprint for a wake that will never fire.
+    // NEITHER of these is allowed to abort the recovery plan: the wait and its
+    // wake time are already persisted above. Under SQLite contention a busy
+    // fingerprint/event write used to throw out of the provider-output stream
+    // callback and KILL the daemon (release-hardening Phase 4 finding) — the
+    // plan survived, but nothing was left alive to honor it.
     this.fpAtQuota = fingerprint(res.workspace);
-    this.ctx.store.setSessionFingerprint(res.id, JSON.stringify(this.fpAtQuota));
-    this.ctx.store.appendEvent({ sessionId: res.id, kind: "INFO", confidence: 1, source: "inference", summary: `waiting until ${new Date(withMargin).toISOString()} (${why})` });
+    try {
+      this.ctx.store.setSessionFingerprint(res.id, JSON.stringify(this.fpAtQuota));
+    } catch (e) {
+      // Continuity is then simply unverifiable for this wake (fail-safe: the
+      // resume still requires the exact conversation id); never lose the plan.
+      this.fpAtQuota = undefined;
+      this.log.warn("continuity fingerprint could not be persisted; plan kept", {
+        sessionId: res.id, error: (e as Error).message,
+      });
+    }
+    try {
+      this.ctx.store.appendEvent({ sessionId: res.id, kind: "INFO", confidence: 1, source: "inference", summary: `waiting until ${new Date(withMargin).toISOString()} (${why})` });
+    } catch (e) {
+      this.log.warn("wait event could not be persisted; plan kept", { sessionId: res.id, error: (e as Error).message });
+    }
     this.ctx.notifier.notify(basis === "conservative-policy" ? "resume-scheduled" : "quota-exhausted",
       `next attempt at ${formatLocal(withMargin)} (in ${formatDuration(withMargin - now)})`);
     this.ctx.scheduler.schedule(res.id, withMargin, "quota-reset", () => { void this.wakeCheck("quota-reset"); });

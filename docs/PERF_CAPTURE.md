@@ -7,8 +7,11 @@
 | store write throughput | 8493 | ops/s |
 | GET /api/health median | 3.8 | ms |
 | GET /api/health p95 | 6.5 | ms |
-| UI bundle (minified, served as-is) | 32 | KB |
+| UI bundle (minified, served as-is) | 34.1 | KB |
 | desktop shell binary (release) | 8.2 | MB |
+| desktop installer (NSIS, per-user) | 1.81 | MB |
+| daemon idle working set (10s after start, no sessions) | 58.5 | MB |
+| daemon idle CPU (10s window, no sessions) | ~0.9 | % of one core |
 
 Notes:
 - The desktop-shell release exe builds in ~1m40s (`cargo build --release`), but this test lab's local antivirus quarantines the fresh unsigned binary minutes after build; `limitless ui` falls back to the browser UI when the exe is absent, and release/CI builds produce the exe in a fresh sandbox.

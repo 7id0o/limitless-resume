@@ -11,15 +11,34 @@ Update 2026-11-01 (production-readiness round: daemon OS-process crash/restart e
 Update 2026-11-03 (structured-envelope false-positive fix, glued JSONL hardening, live post-reset COMPLETED; full suite 285 passed).
 Update 2026-11-04 (crash-recovery delivery gates: budget/retry/fingerprint/manual-only/autoResume/dryRun/manualWake enforced on the reconcile path; spaced-JSON guard and stop() unverified-retry metadata fix; full suite 294 passed).
 Update 2026-11-05 (Gemini live daemon proof: real post-reset wake → exact-session resume → `COMPLETED` with one confirmed resume op; docs/verification refresh).
+Update 2026-11-19 (final release hardening: daemon process-identity fencing, SQLite-contention crash fix, multi-window recovery under crash+lock, desktop installer built/installed/uninstalled, UI status accuracy, exact-arg forwarding through restart; full suite 392 passed).
 
-## Summary (current - 2026-11-05)
+## Summary (current - 2026-11-19)
 
 | Suite | Files | Tests | Result |
 |---|---|---|---|
-| Full repository suite (unit + mock e2e + real-process e2e + real-CLI integration) | 35 | 294 active + 6 skipped | ✅ 294 passed, 6 skipped, 0 failed |
+| Full repository suite (unit + mock e2e + real-process e2e + real-CLI integration + desktop smoke) | 52 | 392 active + 6 skipped | ✅ 392 passed, 6 skipped, 0 failed |
+| Clean install (`npm ci`, fresh node_modules) | — | — | ✅ 45 packages, 0 vulnerabilities |
 | Clean-install copy (historical, before test-only additions) | 32 | 262 active + 6 skipped | ✅ 262 passed, 6 skipped, 0 failed |
 
-Typecheck (`tsc --noEmit`), build (`tsc -p`), and `ui:build` (esbuild 0.28.2, `ui/app.js` 31.9kb) clean; `npm audit` reports 0 vulnerabilities. The 6 skips are the intentionally gated billed-call integration tests (`LIMITLESS_ALLOW_REAL=1`). The Windows run prints benign `AttachConsole failed` lines from node-pty's console-list helper after short-lived PTYs exit; no test failed and no supervisor crashed. Final full-suite run on vitest 5.0.5 (2026-11-05, after the docs refresh): **35 files, 294 passed, 6 skipped (300 total), 0 failed, 205.08s**.
+2026-11-19 release gate (`npm ci` → `typecheck` → `build` → `ui:build` → `npm test` → `npm audit` → `npm pack --dry-run`): **52 files, 392 passed, 6 skipped (398 total), 0 failed, 189.56s**; `npm audit` 0 vulnerabilities; tarball 245.3 kB / 101 files including `ui/app.js` (34.1 kB) and `dist/ui/sessionStatus.js`. The 6 skips remain the intentionally gated billed real-CLI checks (`LIMITLESS_ALLOW_REAL=1`); one additional desktop smoke test skips honestly when the built shell exe is absent/quarantined. New tests this round: 13 daemon-identity unit + 6 daemon-identity cross-process + 1 multi-window crash/lock e2e + 8 session-status unit + 1 desktop-shell smoke.
+
+Typecheck (`tsc --noEmit`), build (`tsc -p`), and `ui:build` (esbuild 0.28.2, `ui/app.js` 34.1kb) clean; `npm audit` reports 0 vulnerabilities. The 6 skips are the intentionally gated billed-call integration tests (`LIMITLESS_ALLOW_REAL=1`). The Windows run prints benign `AttachConsole failed` lines from node-pty's console-list helper after short-lived PTYs exit; no test failed and no supervisor crashed. Final full-suite run on vitest 5.0.5 (2026-11-05, after the docs refresh): **35 files, 294 passed, 6 skipped (300 total), 0 failed, 205.08s**.
+
+## Final release hardening — defects found and fixed (2026-11-19)
+
+| # | Defect (evidence) | Fix / proof |
+|---|---|---|
+| 1 | Daemon pid file was a bare PID; a recycled PID could be reported as the daemon, block starts, or be killed by `daemon stop`. | `src/daemon/processIdentity.ts`: pid + process-start token + instance id + host + phase + heartbeat; OS start-time verified (Windows PowerShell `[DateTimeOffset]`, Linux `/proc`, macOS `ps`); legacy integer files adopted only when the command line proves a LIMITLESS daemon. 13 unit + 6 cross-process e2e (`daemon-identity.test.ts`). |
+| 2 | Concurrent `daemon start` was check-then-spawn (two daemons possible); success was reported before the child was ready. | Cross-process lock serializes starts; readiness waits for the child's own verified record; `daemon status` reports `identity verified by start-time`; unverified live processes are never killed. Concurrent-start e2e elects exactly one pid. |
+| 3 | **Daemon-killing crash**: a SQLITE_BUSY from `setSessionFingerprint` inside `prepareWait` threw out of the child-stream callback and terminated the whole daemon during a held write lock (wake stranded). | Post-plan fingerprint/INFO writes are best-effort (state + wake were already durable); provider output has a retry boundary (`handleLineSafe` / `output-retry`) and interactive handling is guarded. New e2e SIGKILLs the daemon mid-wait, restarts it, holds the DB write lock across the second wake, and still reaches `COMPLETED` with exactly 2 confirmed ops and one conversation id. |
+| 4 | `limitless ui` searched `desktop/tauri/target/...`, but cargo outputs to `desktop/tauri/src-tauri/target/...`; the built shell was never found. | Discovery now checks the real cargo paths, installed per-user locations, and `LIMITLESS_UI_EXE`. Desktop smoke launches the REAL exe. |
+| 5 | First-run `limitless ui` crashed with `ENOENT ... .limitless-ui-boot` when the control/log directory did not exist yet. | Directory creation moved before the boot marker; regression covered by the desktop smoke on a fresh temp config. |
+| 6 | Desktop versions disagreed (Tauri 0.1.0 vs npm 0.1.1) and `bundle.active` was false. | Synchronized 0.1.1 in `tauri.conf.json` + `Cargo.toml`; NSIS per-user bundle enabled; installer built (1.81 MiB), silently installed to a temp dir, version-verified (ProductVersion 0.1.1), and uninstalled with no registry residue. The INSTALLED exe (not just the cargo build) was launched through `limitless ui` via `LIMITLESS_UI_EXE` and passed the same handoff/single-instance/GUI-kill smoke test. |
+| 7 | UI did not distinguish “process running” from “automatic recovery armed”; a waiting session without a conversation id looked resumable. | Server-derived `status` per session (`src/ui/sessionStatus.ts`) + health DB probe; UI shows process/armed/needs-you badges and the exact NOT-armed reason, plus a degraded-DB warning. 8 unit tests. |
+| 8 | Provider args were not explicitly proven to survive a daemon restart before the second window. | The multi-window e2e now seeds `--yolo --model kept-model`, crashes/restarts the daemon, and asserts the final resumed argv still carries both flags. |
+
+Baseline note: the first full-suite run before these changes was 362 passed / 1 failed / 6 skipped; the single failure (`stop from an INDEPENDENT CLI process`) passed in isolation and in the final full run, and is treated as load-related. No assertions were weakened.
 
 ## Gemini live daemon proof (2026-11-05)
 
