@@ -1,4 +1,4 @@
-import { chmodSync, writeFileSync, rmSync, existsSync, openSync, closeSync, statSync } from "node:fs";
+import { chmodSync, writeFileSync, rmSync, existsSync, openSync, closeSync, statSync, readdirSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,11 +11,38 @@ export const MOCK_AGENT = fileURLToPath(new URL("../../mocks/mock-agent.mjs", im
 const PROJECT_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const DIST_CLI = join(PROJECT_ROOT, "dist", "cli", "index.js");
 const BUILD_LOCK = join(PROJECT_ROOT, ".dist-build.lock");
+const BUILD_STAMP = join(PROJECT_ROOT, ".dist-build.stamp");
 let distBuild: Promise<void> | undefined;
 
 export function ensureDistBuilt(): Promise<void> {
   distBuild ??= buildDistOnce();
   return distBuild;
+}
+
+function newestSourceMtimeMs(): number {
+  let newest = 0;
+  const visit = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, entry.name);
+      if (entry.isDirectory()) visit(p);
+      else if (entry.isFile()) newest = Math.max(newest, statSync(p).mtimeMs);
+    }
+  };
+  for (const rel of ["src", "mocks", "bin"]) visit(join(PROJECT_ROOT, rel));
+  for (const rel of ["package.json", "tsconfig.json"]) {
+    newest = Math.max(newest, statSync(join(PROJECT_ROOT, rel)).mtimeMs);
+  }
+  return newest;
+}
+
+function distIsFresh(): boolean {
+  try {
+    if (!existsSync(DIST_CLI) || !existsSync(BUILD_STAMP)) return false;
+    const built = statSync(BUILD_STAMP).mtimeMs;
+    return built >= statSync(DIST_CLI).mtimeMs && built > newestSourceMtimeMs();
+  } catch {
+    return false;
+  }
 }
 
 async function buildDistOnce(): Promise<void> {
@@ -38,6 +65,7 @@ async function buildDistOnce(): Promise<void> {
       continue;
     }
     try {
+      if (distIsFresh()) return;
       const build = spawnSync(process.execPath, [tsc, "-p", "tsconfig.json"], {
         cwd: PROJECT_ROOT,
         encoding: "utf8",
@@ -46,6 +74,7 @@ async function buildDistOnce(): Promise<void> {
         throw new Error("build failed: " + (build.stderr ?? build.stdout ?? ""));
       }
       if (!existsSync(DIST_CLI)) throw new Error("build produced no dist/cli/index.js");
+      writeFileSync(BUILD_STAMP, new Date().toISOString(), "utf8");
     } finally {
       closeSync(fd);
       rmSync(BUILD_LOCK, { force: true });

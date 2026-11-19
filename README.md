@@ -72,6 +72,15 @@ Automatic resumption requires **explicit opt-in**: either `autoResume: true` in 
 
 ## Usage
 
+### Just run `limitless`
+
+```bash
+limitless          # guided launch: provider, workspace, optional task, resume options
+limitless start    # same wizard, explicit command form
+```
+
+The wizard lists the providers it finds (with versions), validates the workspace, and asks only the decisions that matter: the initial task (blank to type it in the TUI), whether to resume automatically after a limit reset, whether to reopen the TUI at reset, and whether to bypass approvals/sandboxing. It then launches through the exact same verified `limitless run` path. With no interactive terminal it prints the equivalent `run` command instead of hanging.
+
 ### Supervise a fresh session (interactive)
 
 ```bash
@@ -96,7 +105,7 @@ Windows PowerShell 5.1 consumes a bare `--` before it reaches the npm shim; quot
 limitless codex --auto-resume '--' --yolo
 ```
 
-You get the normal Codex TUI. When the usage-limit message appears, **exit the TUI** (`Ctrl+C` twice or `/quit`). If it stays open, the supervisor parks in `WAITING_FOR_USER` instead of starting a second agent on the same conversation. After you exit, it waits for the reset and resumes the same thread automatically with its built-in continuation prompt — no message from you. By default the continuation runs headlessly; watch progress with `limitless status` / `limitless logs <id>`. The window title stays live for the whole run — a 24h `HH:MM:SS` clock plus the reset time and resume countdown — and is re-asserted every second, so it survives the TUI setting its own title; while parked between TUI generations the same clock and countdown are also drawn as a single line on stderr. For the same view in a second terminal run `limitless status --watch <id>`.
+You get the normal Codex TUI. When the usage-limit message appears, **exit the TUI** (`Ctrl+C` twice or `/quit`). If it stays open, the supervisor parks in `WAITING_FOR_USER` instead of starting a second agent on the same conversation. After you exit, it waits for the reset and resumes the same thread automatically with its built-in continuation prompt — no message from you. By default the continuation runs headlessly; watch progress with `limitless status` / `limitless logs <id>`. The window title stays live for the whole run — a 24h `HH:MM:SS` clock plus the reset time and resume countdown. The supervisor filters the agent's own OSC window-title sequences out of the forwarded stream, so the TUI can no longer overwrite that title (colors, hyperlinks and all other terminal output pass through untouched); while parked between TUI generations the same clock and countdown are also drawn as a single line on stderr. For the same view in a second terminal run `limitless status --watch <id>`.
 
 Add `--reopen-tui` to reopen the provider TUI at reset time instead, so you can keep chatting in the same conversation:
 
@@ -128,6 +137,7 @@ limitless daemon status # or hand supervision to the always-on daemon: limitless
 
 ```bash
 limitless setup                    # guided first-time setup (providers, config, autostart)
+limitless                          # guided launch (same as `limitless start`)
 limitless codex                    # launch + supervise Codex (same as run --provider codex)
 limitless claude                   # launch + supervise Claude Code
 limitless gemini                   # launch + supervise Gemini CLI

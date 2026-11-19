@@ -16,6 +16,68 @@ export interface AttachResult {
   cleanup(): void;
 }
 
+const ESC = "\x1b";
+const BEL = "\x07";
+
+/**
+ * Strips OSC 0/1/2 window-title sequences from the agent's terminal stream.
+ * Provider TUIs repaint their own title on every frame; forwarded verbatim
+ * they race (and win against) the supervisor's once-per-second title, hiding
+ * the live reset clock. Only title OSCs are removed — CSI colors, OSC 8
+ * hyperlinks and every other byte pass through untouched. The filter is
+ * chunk-boundary safe: a sequence split across PTY reads is held until its
+ * terminator (BEL or ST) arrives.
+ */
+export class TerminalTitleFilter {
+  private pending = "";
+
+  push(chunk: string | Buffer): string {
+    this.pending += String(chunk);
+    let out = "";
+    for (;;) {
+      const esc = this.pending.indexOf(ESC);
+      if (esc < 0) { out += this.pending; this.pending = ""; return out; }
+      out += this.pending.slice(0, esc);
+      const rest = this.pending.slice(esc);
+      // A trailing ESC may begin a sequence completed by the next chunk.
+      if (rest.length === 1) { this.pending = rest; return out; }
+      if (rest[1] !== "]") { out += ESC; this.pending = rest.slice(1); continue; }
+      if (rest.length < 3) { this.pending = rest; return out; }
+      if (rest[2] !== "0" && rest[2] !== "1" && rest[2] !== "2") {
+        out += ESC;
+        this.pending = rest.slice(1);
+        continue;
+      }
+      if (rest.length < 4) { this.pending = rest; return out; }
+      if (rest[3] !== ";") { out += ESC; this.pending = rest.slice(1); continue; }
+      const end = findOscTerminator(rest, 4);
+      if (end < 0) {
+        // Unbounded title payload (malformed stream): stop buffering forever.
+        if (rest.length > 1_048_576) { out += rest; this.pending = ""; return out; }
+        this.pending = rest;
+        return out;
+      }
+      this.pending = rest.slice(end);
+    }
+  }
+
+  /** Emit any held bytes; an unfinished title sequence is dropped. */
+  flush(): string {
+    const rest = this.pending;
+    this.pending = "";
+    if (rest.startsWith(`${ESC}]`)) return "";
+    return rest;
+  }
+}
+
+function findOscTerminator(s: string, from: number): number {
+  for (let i = from; i < s.length; i++) {
+    if (s[i] === BEL) return i + 1;
+    if (s[i] === ESC && s[i + 1] === "\\") return i + 2;
+  }
+  return -1;
+}
+
 /**
  * Live terminal-resize propagation (spec Part 1.2): the parent's ACTUAL
  * dimensions — never hardcoded ones — are pushed into the child PTY whenever
@@ -49,9 +111,15 @@ export async function attachInteractiveAsync(spec: LaunchSpec, log: Logger): Pro
   const detachResize = forwardResizes(proc.resize, process.stdout as unknown as Parameters<typeof forwardResizes>[1]);
 
   // Forward child output to our stdout (colors and ANSI preserved via PTY).
-  // Pipe-fallback stderr goes to our stderr, never into the supervised stdout
-  // stream (stderr must not confirm delivery or masquerade as agent output).
-  const forward = (chunk: string | Buffer) => process.stdout.write(String(chunk));
+  // Agent-set window titles are stripped so the supervised reset clock in the
+  // title cannot be overwritten by the TUI. Pipe-fallback stderr goes to our
+  // stderr, never into the supervised stdout stream (stderr must not confirm
+  // delivery or masquerade as agent output).
+  const titleFilter = new TerminalTitleFilter();
+  const forward = (chunk: string | Buffer) => {
+    const clean = titleFilter.push(chunk);
+    if (clean) process.stdout.write(clean);
+  };
   onData(forward);
   onErr(chunk => process.stderr.write(String(chunk) + "\n"));
 
@@ -85,6 +153,8 @@ export async function attachInteractiveAsync(spec: LaunchSpec, log: Logger): Pro
     onExit: cb => exitHandlers.push(cb),
     cleanup() {
       detachResize();
+      const tail = titleFilter.flush();
+      if (tail) process.stdout.write(tail);
       process.removeListener("SIGINT", onSig);
       process.removeListener("SIGTERM", onSig);
       process.removeListener("SIGHUP", onSighup);

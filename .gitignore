@@ -5,6 +5,8 @@ node_modules/
 dist/
 coverage/
 *.tsbuildinfo
+.dist-build.lock
+.dist-build.stamp
 desktop/tauri/src-tauri/target/
 
 # Local tool state

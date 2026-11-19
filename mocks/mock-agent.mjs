@@ -54,7 +54,7 @@ if (argv[0] === "app-server" && argv.includes("--listen")) {
 // test's probe would paint the quota notice, increment `turns`, and the real
 // first invocation would already look like a resume.
 if (argv.includes("--version") &&
-    (scenario === "tui-quiet" || scenario === "tui-quota" || scenario === "tui-quota-live")) {
+    (scenario === "tui-quiet" || scenario === "tui-quota" || scenario === "tui-quota-live" || scenario === "tui-title")) {
   console.log("codex-cli 0.0.0-mock");
   process.exit(0);
 }
@@ -315,6 +315,16 @@ switch (scenario) {
     }
     out([codexStarted(s.ref), codexQuota()]);
     process.exitCode = 1; break;
+  }
+  case "tui-title": {
+    process.stdout.write("\x1b]0;MOCK-TITLE-OSC0\x07");
+    process.stdout.write("\x1b]1;MOCK-TITLE-OSC1\x07");
+    process.stdout.write("\x1b]2;MOCK-TITLE-OSC2\x1b\\");
+    process.stdout.write("\x1b]8;;https://example.com\x07MOCK-LINK-TEXT\x1b]8;;\x07\r\n");
+    process.stdout.write("\x1b[32mMOCK-COLOR-TEXT\x1b[0m\r\n");
+    console.log("mock codex TUI ready");
+    await sleep(Number(process.env.LIMITLESS_MOCK_SLEEP_MS ?? 300));
+    process.exitCode = 0; break;
   }
   case "tui-quiet": {
     // Interactive TUI fixture: no structured thread.started, clean short exit.

@@ -171,7 +171,7 @@ describe.skipIf(SKIP)("real Codex quota park -> interactive reopen (fake OpenAI 
     // Bound every wait by the test timer so a stuck phase fails through fail()
     // (which dumps pty-output.log) instead of dying as a bare vitest timeout.
     const testStartMs = Date.now();
-    const testDeadlineMs = testStartMs + 285_000;
+    const testDeadlineMs = testStartMs + 330_000;
     const codexHome = join(root, "codex-home");
 
     const require_ = createRequire(import.meta.url);
@@ -219,6 +219,7 @@ describe.skipIf(SKIP)("real Codex quota park -> interactive reopen (fake OpenAI 
     };
     const fail = (msg: string): never => {
       try { writeFileSync(join(root, "pty-output.log"), clean(), "utf8"); } catch {}
+      try { writeFileSync(join(root, "pty-output-raw.log"), output, "utf8"); } catch {}
       throw new Error(`${msg}\n--- diagnostics ---\n${readDiag()}\n--- output tail ---\n${tail(6000)}\n--- fake endpoint log ---\n${logText().split("\n").slice(-25).join("\n")}`);
     };
 
@@ -264,68 +265,82 @@ describe.skipIf(SKIP)("real Codex quota park -> interactive reopen (fake OpenAI 
         }
         return ready();
       };
-      const promptVisible = (): boolean =>
-        clean().slice(-8000).replace(/\s+/g, "").includes(PROMPT.replace(/\s+/g, ""));
+      const compactPrompt = PROMPT.replace(/\s+/g, "");
+      // The composer renders as "› <text>" on one line. Cooked-mode console
+      // echo lands *after* the footer instead, so scanning the whole tail for
+      // the prompt falsely reports success while the composer is still empty.
+      const composerText = (): string | undefined => {
+        const lines = clean().slice(-8000).split(/\r?\n/);
+        for (let i = lines.length - 1; i >= 0; i--) {
+          const m = /^\s*[›❯]\s?(.*)$/.exec(lines[i] ?? "");
+          if (m) return m[1] ?? "";
+        }
+        return undefined;
+      };
+      const composerHasPrompt = (): boolean =>
+        (composerText() ?? "").replace(/\s+/g, "").includes(compactPrompt);
+      const composerIsEmpty = (): boolean => {
+        const text = (composerText() ?? "").trim();
+        return text === "" || /^Ask Codex to do anything$/i.test(text);
+      };
+      const clearComposer = async (): Promise<void> => {
+        if (composerIsEmpty()) return;
+        child.write("\u007f".repeat(Math.min(120, (composerText() ?? "").length + 8)));
+        await sleep(200);
+      };
 
       await sleep(3000);
       const readyOk = await waitReady(90_000);
       diag(`tui ready=${readyOk} after startup wait`);
       if (exited) fail(`CLI exited before the TUI became ready (code=${exitInfo?.exitCode})`);
-      if (!readyOk) fail("the TUI never became ready for input");
       await sleep(500);
 
-      // Submit with recovery: the TUI can swallow the typed text while it is
-      // still starting, and it can drop a lone Enter. Verify the composer
-      // echo before pressing Enter, and retry escalating steps without
-      // blindly duplicating the prompt.
+      // Submit with recovery: while Codex is still resuming it keeps its
+      // console in cooked mode, so typed bytes are echoed *after* the footer
+      // and never reach the composer. Only a prompt ON the composer line
+      // proves the TUI is accepting input. Keep retrying until the deadline
+      // instead of exhausting a fixed retry count.
       const waitForCall = async (waitMs: number, before: number): Promise<boolean> => {
         const deadline = Date.now() + waitMs;
         while (Date.now() < deadline && modelCalls() <= before && !exited) await sleep(200);
         return modelCalls() > before;
       };
-      const submitAttempt = async (): Promise<boolean> => {
+      const submitDeadlineMs = Math.min(testStartMs + 180_000, testDeadlineMs - 90_000);
+      let submitted = false;
+      let attempt = 0;
+      while (!submitted && !exited && Date.now() < submitDeadlineMs) {
+        attempt++;
         const before = modelCalls();
-        await waitReady(45_000);
-        await sleep(600);
+        const attemptReady = await waitReady(30_000);
+        if (exited) break;
         // An Enter pressed during an earlier attempt can be queued and fire
         // once startup completes; do not type a second copy over that turn.
-        if (modelCalls() > before) return true;
-        child.write(PROMPT);
-        const echoDeadline = Date.now() + 5000;
-        while (Date.now() < echoDeadline && !exited && !promptVisible()) await sleep(150);
-        if (!promptVisible()) {
-          diag("prompt echo not visible after typing; retyping once");
+        if (modelCalls() > before) { submitted = true; break; }
+        if (!composerHasPrompt()) {
+          if (!composerIsEmpty()) {
+            diag(`attempt ${attempt}: clearing partial composer ${JSON.stringify((composerText() ?? "").slice(0, 80))}`);
+            await clearComposer();
+          }
           child.write(PROMPT);
-          await sleep(800);
         }
-        diag(`prompt visible=${promptVisible()} ready=${ready()} modelCalls=${modelCalls()}`);
-        if (modelCalls() > before) return true;
-        // The startup handshake can still be running while the prompt echo is
-        // already visible; Enter pressed there is consumed by the overlay.
-        // Wait for the idle composer first, then submit once.
-        diag(`ready before Enter=${await waitReady(20_000)} modelCalls=${modelCalls()}`);
-        if (modelCalls() > before) return true;
+        // Give the TUI a beat to paint the typed bytes. Do not gate Enter on
+        // composerHasPrompt(): ratatui repositions the composer line with CSI
+        // cursor moves, so the text can be live in the composer without ever
+        // appearing as a plain "› ..." line. Enter on an empty composer is a
+        // no-op; when the text did land it submits. The deadline loop retries.
+        const echoed = () => composerHasPrompt();
+        const echoDeadline = Math.min(Date.now() + 1500, submitDeadlineMs);
+        while (Date.now() < echoDeadline && !exited && !echoed()) await sleep(100);
+        diag(`attempt ${attempt}: ready=${attemptReady} composer=${echoed()} text=${JSON.stringify((composerText() ?? "").slice(0, 80))} modelCalls=${modelCalls()}`);
+        if (modelCalls() > before) { submitted = true; break; }
         await sleep(400);
         child.write("\r\n");
-        const ok = await waitForCall(12_000, before);
-        diag(`Enter sent; call=${ok} modelCalls=${modelCalls()}`);
-        return ok;
-      };
-      let submitted = await submitAttempt();
-      if (!submitted && !exited) {
-        diag("no model call after first submit; pressing Enter again");
-        const beforeRetry = modelCalls();
-        await waitReady(10_000);
-        if (modelCalls() > beforeRetry) submitted = true;
-        else {
-          child.write("\r\n");
-          submitted = await waitForCall(15_000, beforeRetry);
-          diag(`second Enter; call=${submitted}`);
-        }
+        submitted = await waitForCall(12_000, before);
+        diag(`attempt ${attempt}: Enter call=${submitted} modelCalls=${modelCalls()}`);
+        if (!submitted) await sleep(750);
       }
-      if (!submitted && !exited) {
-        diag("still no call; retyping the prompt once");
-        submitted = await submitAttempt();
+      if (submitted && KEEP_ROOT) {
+        try { writeFileSync(join(root, "pty-at-submit.log"), output, "utf8"); } catch {}
       }
       if (!submitted) fail("the TUI never reached the fake endpoint; the prompt was not submitted");
 
@@ -341,17 +356,6 @@ describe.skipIf(SKIP)("real Codex quota park -> interactive reopen (fake OpenAI 
         const next = readSession();
         if (next?.state !== parked?.state) diag(`state ${parked?.state ?? "(none)"} -> ${next?.state ?? "(none)"}`);
         parked = next;
-      }
-      if (parked?.state !== "WAITING_FOR_RESET" && !exited && modelCalls() === 0) {
-        diag("no model call recorded; resubmitting the prompt once");
-        await submitAttempt();
-        const parkUntil2 = Date.now() + 120_000;
-        while (Date.now() < parkUntil2 && parked?.state !== "WAITING_FOR_RESET" && !exited) {
-          await sleep(250);
-          const next = readSession();
-          if (next?.state !== parked?.state) diag(`state ${parked?.state ?? "(none)"} -> ${next?.state ?? "(none)"}`);
-          parked = next;
-        }
       }
       if (exited) fail(`CLI exited while waiting for the quota park (code=${exitInfo?.exitCode})`);
       if (parked?.state !== "WAITING_FOR_RESET") fail(`expected WAITING_FOR_RESET, got ${parked?.state ?? "(no session)"} (modelCalls=${modelCalls()})`);
@@ -468,7 +472,7 @@ describe.skipIf(SKIP)("real Codex quota park -> interactive reopen (fake OpenAI 
         try { execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", timeout: 10_000 }); } catch {}
       }
     }
-  }, 300_000);
+  }, 360_000);
 });
 
 async function waitUntil(cond: () => boolean, timeoutMs: number): Promise<void> {
