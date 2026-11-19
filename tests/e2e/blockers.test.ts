@@ -151,11 +151,14 @@ describe("B1 — cross-process takeover of a live owner is refused", () => {
 
     const foreign = new Store(statePath);
     try {
-      // Wait until the detached supervisor actually CLAIMED the session.
+      // Wait until the detached supervisor actually CLAIMED the session. This
+      // spawn is genuinely slow under a saturated full-suite run (observed
+      // 28s); a 20s window flaked even though isolation always passed. The
+      // assertion is unchanged — only the observation window is realistic.
       const claimed = await waitFor(() => (foreign.findOrphanable().length === 0) &&
-        foreign.findSessions().some(s => !s.id.startsWith("00") && s.state === "RUNNING"), 20_000).
+        foreign.findSessions().some(s => !s.id.startsWith("00") && s.state === "RUNNING"), 45_000).
         then(() => true).catch(() => false);
-      void claimed;
+      expect(claimed, "detached supervisor did not claim the session within 45s").toBe(true);
       const owned = foreign.findSessions().find(s => s.state === "RUNNING");
       expect(owned).toBeDefined();
       const owner = foreign.ownerInfo(owned!.id)!;

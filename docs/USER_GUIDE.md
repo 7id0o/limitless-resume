@@ -98,6 +98,20 @@ LIMITLESS RESUME — supervision dashboard
 
 Keys: `1..9` select session · `p` pause · `r` resume · `c` cancel · `l` logs · `d` diagnostics · `q` quit.
 
+## Choosing a provider
+
+`limitless providers` prints the capability matrix. The short version:
+
+| Provider | Use it for | Caveat |
+|---|---|---|
+| Codex | Full interactive/headless supervision with exact-thread recovery | A live quota-blocked TUI must exit before automatic recovery |
+| Claude Code | Exact `--resume` sessions, headless or TUI | Live post-quota continuation is not verified on this machine (expired login) |
+| Gemini CLI | Headless and TUI, exact session via listing index | UUID resume is unavailable; `latest` is never used |
+| OpenCode | Headless runs with exact `ses_…` identity | A fresh TUI exposes no id; live post-quota run not exercised |
+| Cursor / Copilot | Adapters exist for their documented CLIs | Not installed here: status is NOT VERIFIED, not “supported” |
+
+Provider status is deliberately per capability. An installed binary alone never means automatic recovery is proven.
+
 ## Desktop app (optional)
 
 ```bash

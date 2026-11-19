@@ -91,7 +91,7 @@ function codexThreadOptions(args: string[]): {
 export class CodexAdapter implements ProviderAdapter {
   id = "codex" as const;
   displayName = "OpenAI Codex CLI";
-  verifiedAgainstVersion = "0.161.0";
+  verifiedAgainstVersion = "0.163.0";
   capabilities: ProviderCapabilities = {
     nonInteractive: true,
     interactivePty: true,

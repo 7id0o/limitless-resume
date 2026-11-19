@@ -3,6 +3,7 @@ import type { Store } from "../persist/store.ts";
 import type { SessionManager } from "../supervisor/manager.ts";
 import type { Logger } from "../core/types.ts";
 import { getAdapter, listAdapters } from "../providers/registry.ts";
+import { capabilityMatrixFor } from "../providers/capabilities.ts";
 import { type AppConfig, resolveHome } from "../config/config.ts";
 import { startControlPlane, type ControlPlaneHandle, type RunSpecInput } from "./controlPlane.ts";
 
@@ -86,9 +87,18 @@ export async function startDaemonControlPlane(
       const out: Array<Record<string, unknown>> = [];
       for (const a of listAdapters()) {
         const pc = config.providers[a.id];
-        if (pc?.enabled === false) { out.push({ provider: a.id, displayName: a.displayName, enabled: false, note: "disabled in config" }); continue; }
+        if (pc?.enabled === false) {
+          const m = capabilityMatrixFor(a.id);
+          out.push({
+            provider: a.id, displayName: a.displayName, enabled: false, installed: false,
+            note: "disabled in config", matrix: m?.capabilities, limitations: m?.limitations,
+            evidence: m?.evidence, verifiedAt: m?.verifiedAt, docsUrl: m?.docsUrl,
+          });
+          continue;
+        }
         try {
           const p = await a.probe(pc?.bin);
+          const matrix = capabilityMatrixFor(a.id);
           out.push({
             provider: a.id,
             displayName: a.displayName,
@@ -99,6 +109,11 @@ export async function startDaemonControlPlane(
             detail: p.detail,
             capabilities: a.capabilities,
             verifiedAgainstVersion: a.verifiedAgainstVersion,
+            matrix: matrix?.capabilities,
+            limitations: matrix?.limitations,
+            evidence: matrix?.evidence,
+            verifiedAt: matrix?.verifiedAt,
+            docsUrl: matrix?.docsUrl,
           });
         } catch (e) {
           out.push({ provider: a.id, displayName: a.displayName, enabled: true, installed: false, error: e instanceof Error ? e.message : String(e) });

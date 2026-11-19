@@ -54,6 +54,9 @@ export function parseYesNo(input: string, fallback: boolean): boolean {
 /** The provider flag that bypasses approvals/sandboxing, if that provider has one. */
 export function providerBypassFlag(id: ProviderId): string | undefined {
   if (id === "claude") return "--dangerously-skip-permissions";
+  if (id === "opencode") return "--auto";          // auto-approve tools not explicitly denied
+  if (id === "cursor") return "--force";           // force allow commands unless denied
+  if (id === "copilot") return "--allow-all";      // all tools/paths/urls
   return "--yolo";
 }
 

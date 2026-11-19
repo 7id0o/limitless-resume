@@ -7,6 +7,7 @@ import { SessionManager } from "../supervisor/manager.ts";
 import { RealClock } from "../core/clock.ts";
 import { StructuredLogger } from "../logging/logger.ts";
 import { getAdapter, listAdapters, listTier2 } from "../providers/registry.ts";
+import { CAPABILITY_KEYS, CAPABILITY_LABELS, capabilityMatrixFor } from "../providers/capabilities.ts";
 import { runDashboard, type DashboardAction } from "../dashboard/dashboard.ts";
 import { SessionSupervisor } from "../supervisor/sessionSupervisor.ts";
 import { attachInteractiveAsync, type AttachResult } from "../supervisor/terminal.ts";
@@ -23,7 +24,7 @@ import type { ProviderId } from "../detect/rules.ts";
 import { startResetTicker, statusBlock, watchRow } from "./resetDisplay.ts";
 import { runLaunchWizard, type WizardProvider } from "./wizard.ts";
 
-const PROVIDER_IDS = ["codex", "claude", "gemini"] as const;
+const PROVIDER_IDS = ["codex", "claude", "gemini", "opencode", "cursor", "copilot"] as const;
 
 function makeLogger(cfg: AppConfig): StructuredLogger {
   return new StructuredLogger({
@@ -60,11 +61,15 @@ interface RunOpts extends Record<string, unknown> {
  * user-supplied tokens — Limitless never inserts them automatically — but the
  * launch must say what the effective permission mode is (release Part 5.4).
  */
-const BYPASS_FLAGS = new Set(["--yolo", "--dangerously-bypass-approvals-and-sandbox", "--dangerously-skip-permissions"]);
+const BYPASS_FLAGS = new Set([
+  "--yolo", "--dangerously-bypass-approvals-and-sandbox", "--dangerously-skip-permissions",
+  // Provider-specific equivalents: OpenCode auto-approval, Cursor force, Copilot allow-all.
+  "--auto", "--force", "--allow-all",
+]);
 function warnOnBypassFlags(adapterArgs: string[]): void {
   if (adapterArgs.some(a => BYPASS_FLAGS.has(a.replace(/=.*$/, "")))) {
     console.error(
-      "⚠ Effective permission mode: approvals and sandboxing are BYPASSED (--yolo / --dangerously-bypass-approvals-and-sandbox, explicitly supplied). " +
+      "⚠ Effective permission mode: approvals and sandboxing are BYPASSED (an explicitly supplied provider bypass flag was detected). " +
       "Use only in an environment you have deliberately isolated.");
   }
 }
@@ -396,7 +401,7 @@ export function buildProgram(): Command {
           provider = agentArgs[0] as ProviderId;
           forwarded = agentArgs.slice(1);
         } else {
-          console.error("Missing provider. Use `limitless run --provider <codex|claude|gemini>` or the `--` form: `limitless run -- codex --yolo`");
+          console.error(`Missing provider. Use \`limitless run --provider <${PROVIDER_IDS.join("|")}>\` or the \`--\` form: \`limitless run -- codex --yolo\``);
           process.exitCode = 1;
           return;
         }
@@ -723,7 +728,7 @@ export function buildProgram(): Command {
       }
       console.log("");
       console.log("Setup complete. Start a supervised agent with:");
-      console.log("  limitless codex      (or: claude / gemini)");
+      console.log(`  limitless codex      (or: ${PROVIDER_IDS.filter(id => id !== "codex").join(" / ")})`);
       console.log("Background supervision: limitless daemon start");
       console.log("Status at any time:    limitless sessions / status / dashboard");
     });
@@ -768,10 +773,21 @@ export function buildProgram(): Command {
     // 2/3. Provider executables + resume capability reporting
     for (const a of listAdapters()) {
       const p = await a.probe(config.providers[a.id]?.bin);
-      if (!p.available) { warn(`${a.displayName} NOT FOUND — ${p.detail ?? "install it, then re-run doctor"}`); continue; }
-      const resumeCap = a.capabilities.resumeById;
-      const resumable = resumeCap === "exec" || resumeCap === "both" ? "exact-session resume OK" : "no exec-mode exact-session resume (fresh-delivery fallback)";
-      console.log(`✓ ${a.displayName.padEnd(22)} ${p.version ?? "?"} — ${resumable}`);
+      if (!p.available) {
+        // Cursor/Copilot are documented adapters whose absence is expected on
+        // most machines; do not make doctor fail merely because an OPTIONAL
+        // provider is not installed. They are never advertised as verified.
+        if (/not installed|not verified/i.test(a.verifiedAgainstVersion)) {
+          console.log(`- ${a.displayName.padEnd(22)} not installed (optional; recovery capability NOT VERIFIED)`);
+        } else {
+          warn(`${a.displayName} NOT FOUND — ${p.detail ?? "install it, then re-run doctor"}`);
+        }
+        continue;
+      }
+      const m = capabilityMatrixFor(a.id);
+      const exact = m?.capabilities.exactSessionResume ?? (a.capabilities.resumeById === "exec" || a.capabilities.resumeById === "both" ? "SUPPORTED" : "LIMITED");
+      const auto = m?.capabilities.autoResumeAfterExit ?? "NOT VERIFIED";
+      console.log(`✓ ${a.displayName.padEnd(22)} ${p.version ?? "?"} — exact-session resume: ${exact}; auto-resume after exit: ${auto}`);
     }
     for (const t of listTier2()) {
       console.log(`- ${t.displayName.padEnd(22)} ${t.status.toUpperCase()} — ${t.reason}`);
@@ -860,10 +876,20 @@ export function buildProgram(): Command {
     if (problems > 0) process.exitCode = 1;
   });
 
-  program.command("providers").description("supported providers and verified capabilities").action(() => {
+  program.command("providers").description("provider capability matrix (never a single blanket 'supported' badge)").action(() => {
     for (const a of listAdapters()) {
-      console.log(`${a.displayName} [${a.id}] tier1, verified against ${a.verifiedAgainstVersion}`);
-      console.log(`  capabilities: ${JSON.stringify(a.capabilities)}`);
+      const m = capabilityMatrixFor(a.id);
+      const version = m?.installedVersion ? `installed ${m.installedVersion}` : "not installed here";
+      console.log(`${a.displayName} [${a.id}] — ${version} (adapter verified against ${a.verifiedAgainstVersion})`);
+      if (m) {
+        for (const k of CAPABILITY_KEYS) {
+          console.log(`  ${CAPABILITY_LABELS[k].padEnd(30)} ${m.capabilities[k]}`);
+        }
+        for (const limitation of m.limitations) console.log(`  ! ${limitation}`);
+      } else {
+        console.log(`  capabilities: ${JSON.stringify(a.capabilities)}`);
+      }
+      console.log("");
     }
     for (const t of listTier2()) {
       console.log(`${t.displayName} [${t.id}] tier2 ${t.status} — ${t.reason}`);
