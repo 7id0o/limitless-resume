@@ -193,6 +193,62 @@ export class SessionManager {
     }
   }
 
+  /**
+   * Explicitly set a user-provided reset time for a parked session. Never
+   * kills a child and never records the value as provider-confirmed.
+   */
+  async setUserResetTime(id: string, atMs: number, timezone?: string): Promise<{ ok: boolean; detail: string }> {
+    const rec = this.store.getSession(id);
+    if (!rec) throw new Error(`session not found: ${id}`);
+    if (rec.archivedAtMs) throw new Error("archived sessions cannot be scheduled; this is history only");
+    if (isTerminal(rec.state)) throw new Error(`session already terminal (${rec.state})`);
+    if (rec.detachPid && isPidAlive(rec.detachPid)) {
+      throw new Error(`agent pid ${rec.detachPid} is still alive; close it before scheduling a continuation`);
+    }
+    if (!Number.isFinite(atMs) || atMs <= this.clock.nowMs()) throw new Error("reset time must be in the future");
+    const sup = this.supervisors.get(id);
+    if (sup) {
+      // A supervisor object may exist after a restart even though it released
+      // ownership for a parked session. Re-claim before scheduling so no other
+      // daemon can race this plan; never touch another live owner.
+      const ownedHere = this.store.ownerInfo(id)?.pid === process.pid;
+      const claimed = ownedHere || this.store.claimSession(id, { heartbeatMs: 15_000 });
+      if (!claimed) throw new Error("session is owned by another live supervisor; it was not touched");
+      const r = sup.applyUserResetTime(atMs);
+      if (!r.ok && !ownedHere) this.store.releaseSession(id);
+      if (r.ok) {
+        this.store.audit("reset-time-user-provided", `session=${id} timezone=${timezone ?? "unspecified"}; user supplied, not provider-confirmed`);
+      }
+      return r;
+    }
+    if (!this.store.claimSession(id, { heartbeatMs: 15_000 })) {
+      throw new Error("session is owned by another live supervisor; it was not touched");
+    }
+    const wake = atMs + this.config.resumeSafetyMarginMs + this.config.postResetExtraDelayMs;
+    this.store.updateSession(id, {
+      state: "WAITING_FOR_RESET",
+      stateReason: "user-provided reset time; not provider-confirmed",
+      resetAtMs: atMs,
+      resetBasis: "user-provided",
+      nextWakeAtMs: wake,
+      wakeReason: "user-provided reset time",
+      resumeAfterChildExit: false,
+    });
+    this.store.audit("reset-time-user-provided", `session=${id} at=${new Date(atMs).toISOString()} timezone=${timezone ?? "unspecified"}; never provider-confirmed`);
+    const fresh = new SessionSupervisor(this.ctxFor(rec.provider as ProviderId), this.store.getSession(id)!);
+    fresh.taskPrompt = rec.taskPrompt;
+    fresh.adapterArgs = rec.adapterArgs;
+    this.supervisors.set(id, fresh);
+    try {
+      await fresh.start();
+    } catch (e) {
+      this.supervisors.delete(id);
+      this.store.releaseSession(id);
+      throw e;
+    }
+    return { ok: true, detail: `scheduled at ${new Date(wake).toLocaleString()} — user-provided, not provider-confirmed` };
+  }
+
   async cancel(id: string): Promise<void> {
     const rec = this.store.getSession(id);
     if (!rec) throw new Error(`session not found: ${id}`);

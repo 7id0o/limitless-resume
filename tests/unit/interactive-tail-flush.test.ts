@@ -120,6 +120,79 @@ describe("interactive exit tail", () => {
     attach.emitExit(0);
   });
 
+  it("a concrete quota with NO reset line schedules a conservative ESTIMATED check", async () => {
+    const ctx = buildCtx();
+    const session = store.createSession({
+      provider: "codex", displayName: "codex", workspace: root, state: "INITIALIZING",
+      sessionRef: "01a1f3ea-45ab-7c51-b095-36b91b383eab",
+    });
+    const sup = new SessionSupervisor({ ...ctx, interactive: true }, store.getSession(session.id)!);
+    const attach = fakeAttach();
+    await sup.startWithAttach(attach);
+
+    attach.emitRaw("You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro),\r\n");
+    attach.emitRaw("visit https://chatgpt.com/codex/settings/usage to purchase more credits.\r\n");
+    await waitFor(() => store.getSession(session.id)!.state === "WAITING_FOR_RESET", 6_000);
+
+    const rec = store.getSession(session.id)!;
+    expect(rec.resetAtMs).toBeUndefined();
+    expect(rec.resetBasis).toBe("conservative-policy");
+    expect(rec.nextWakeAtMs).toBeDefined();
+    expect(rec.sessionRef).toBe("01a1f3ea-45ab-7c51-b095-36b91b383eab");
+    expect(store.countResumeOps(session.id)).toBe(0);
+    ctx.scheduler.dispose();
+    attach.emitExit(0);
+  });
+
+  it("an alive original TUI refuses a second agent and persists the wait-for-exit plan", async () => {
+    const ctx = buildCtx();
+    const session = store.createSession({
+      provider: "codex", displayName: "codex", workspace: root, state: "INITIALIZING",
+      sessionRef: "01a1df8a-a454-7b22-b2bd-353a4301e46e",
+    });
+    const sup = new SessionSupervisor({ ...ctx, interactive: true }, store.getSession(session.id)!);
+    // A REAL live pid: the guard must refuse to spawn a second agent.
+    const attach = fakeAttach(process.pid);
+    await sup.startWithAttach(attach);
+
+    attach.emitRaw("You've hit your usage limit. Upgrade to Pro,\r\n");
+    attach.emitRaw("purchase more credits.\r\n");
+    await waitFor(() => store.getSession(session.id)!.state === "WAITING_FOR_RESET", 6_000);
+    const planned = store.getSession(session.id)!;
+    expect(planned.resetBasis).toBe("conservative-policy");
+
+    await waitFor(() => store.getSession(session.id)!.state === "WAITING_FOR_USER", 8_000);
+    const parked = store.getSession(session.id)!;
+    expect(parked.stateReason).toMatch(/STILL alive/i);
+    expect(parked.resumeAfterChildExit).toBe(true);
+    expect(store.countResumeOps(session.id)).toBe(0);   // no duplicate agent
+    ctx.scheduler.dispose();
+  });
+
+  it("restart restores a persisted wait-for-original-process plan and re-arms exactly once", async () => {
+    const ctx = buildCtx();
+    const now = Date.now();
+    const session = store.createSession({
+      provider: "codex", displayName: "codex", workspace: root, state: "WAITING_FOR_USER",
+      sessionRef: "01a1df8a-a454-7b22-b2bd-353a4301e46e",
+    });
+    store.updateSession(session.id, {
+      stateReason: "original agent process is STILL alive; waiting for exit",
+      resumeAfterChildExit: true,
+      resetAtMs: now + 60_000,
+      resetBasis: "provider-local-clock",
+      nextWakeAtMs: now + 120_000,
+    });
+    // The original TUI is gone by the time the new daemon starts.
+    const sup = new SessionSupervisor({ ...ctx, interactive: true }, store.getSession(session.id)!);
+    await sup.start();
+    const rec = store.getSession(session.id)!;
+    expect(rec.state).toBe("WAITING_FOR_RESET");
+    expect(rec.resumeAfterChildExit).toBe(false);
+    expect(ctx.scheduler.pending(session.id, "quota-reset")).toBeDefined();
+    ctx.scheduler.dispose();
+  });
+
   it("keeps streaming text buffered until the tail settles (reset later in the same line)", async () => {
     const ctx = buildCtx();
     const session = store.createSession({ provider: "codex", displayName: "codex", workspace: root, state: "INITIALIZING" });

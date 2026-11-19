@@ -64,7 +64,8 @@ export type ResetBasis =
   | "provider-local-clock"       // e.g. "resets at 4:30 PM" (provider prints local time)
   | "relative-delay"
   | "retry-after-header"
-  | "conservative-policy";       // invented by OUR conservative policy, not provider
+  | "conservative-policy"       // OUR bounded estimate, never a provider timestamp
+  | "user-provided";            // explicitly entered by the user, still not provider-confirmed
 
 /** Resume operation lifecycle (at-most-once reconciliation, spec §7/§21). */
 export type ResumeOpState =
@@ -172,6 +173,13 @@ export interface SessionRecord {
   /** One-shot manual resume authorization (set by an explicit user resume).
    * Consumed by the next wake attempt; never enables automatic resumption. */
   manualWake?: boolean;
+  /** Durable two-agents-guard plan: the original interactive TUI was still
+   * alive when a wake fired. Once that process exits, the saved exact-session
+   * plan is re-armed — including after a daemon/supervisor restart. */
+  resumeAfterChildExit?: boolean;
+  /** Safe archive marker. Archived sessions are hidden from live dashboard
+   * counts; archiving never terminates a child or deletes the provider thread. */
+  archivedAtMs?: number;
   /** Per-session adapter argv (overriding provider defaults where they conflict). */
   adapterArgs?: string[];
   createdAtMs: number;

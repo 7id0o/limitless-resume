@@ -61,7 +61,9 @@ export function sessionTitle(s: SessionRecord | undefined, now: number): string 
     case "RATE_LIMITED":
       return `limitless — ${clock} · rate limited · retrying`;
     case "WAITING_FOR_RESET": {
-      const reset = s.resetAtMs ? `reset ${localClock(s.resetAtMs)}` : "reset pending";
+      const reset = s.resetAtMs
+        ? `reset ${localClock(s.resetAtMs)}${s.resetBasis === "conservative-policy" ? " est" : s.resetBasis === "user-provided" ? " user" : ""}`
+        : "reset pending";
       const wake = s.nextWakeAtMs ? `resume ${countdown(s.nextWakeAtMs, now)}` : "resume pending";
       return `limitless — ${clock} · ${reset} · ${wake}`;
     }
@@ -93,9 +95,11 @@ export function parkedLine(s: SessionRecord | undefined, now: number): string {
   const clock = formatClock(now);
   if (!s) return `${clock} · supervisor state unavailable`;
   if (s.state === "WAITING_FOR_RESET") {
-    const reset = s.resetAtMs ? formatLocal(s.resetAtMs) : "pending";
+    const reset = s.resetAtMs
+      ? `${formatLocal(s.resetAtMs)}${s.resetBasis === "conservative-policy" ? " (ESTIMATED)" : s.resetBasis === "user-provided" ? " (user-provided)" : ""}`
+      : "no provider timestamp";
     const wake = s.nextWakeAtMs ? `${formatLocal(s.nextWakeAtMs)} (${countdown(s.nextWakeAtMs, now)})` : "pending";
-    return `${clock} · waiting for quota reset — reset ${reset} · resume ${wake} · ${plural(s.retryCount, "retry", "retries")}`;
+    return `${clock} · waiting for quota reset — ${reset} · resume ${wake} · ${plural(s.retryCount, "retry", "retries")}`;
   }
   if (s.state === "WAITING_FOR_USER") {
     return `${clock} · waiting for you${s.stateReason ? ` — ${s.stateReason}` : ""}; supervision continues after the agent exits`;
@@ -120,9 +124,9 @@ export function watchRow(s: SessionRecord, now: number): string {
 export function statusBlock(s: SessionRecord, now: number): string {
   const reset = s.resetAtMs
     ? `${new Date(s.resetAtMs).toISOString()}${s.resetBasis ? ` (${s.resetBasis})` : ""} · ${formatLocal(s.resetAtMs)} · ${countdownDetail(s.resetAtMs, now)}`
-    : "—";
+    : s.resetBasis === "conservative-policy" ? "no provider timestamp — bounded ESTIMATED checks authorized" : "—";
   const wake = s.nextWakeAtMs
-    ? `${new Date(s.nextWakeAtMs).toISOString()} · ${formatLocal(s.nextWakeAtMs)} · ${countdownDetail(s.nextWakeAtMs, now)}`
+    ? `${new Date(s.nextWakeAtMs).toISOString()}${s.resetBasis === "conservative-policy" ? " (estimated)" : s.resetBasis === "user-provided" ? " (user-provided)" : ""} · ${formatLocal(s.nextWakeAtMs)} · ${countdownDetail(s.nextWakeAtMs, now)}`
     : "—";
   return `${s.id}
   provider:    ${s.displayName} (${s.provider}${s.providerVersion ? ` ${s.providerVersion}` : ""})

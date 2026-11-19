@@ -23,6 +23,7 @@ import { createInterface } from "node:readline";
 import type { ProviderId } from "../detect/rules.ts";
 import { startResetTicker, statusBlock, watchRow } from "./resetDisplay.ts";
 import { runLaunchWizard, type WizardProvider } from "./wizard.ts";
+import { reconcileAll } from "../recovery/reconcile.ts";
 
 const PROVIDER_IDS = ["codex", "claude", "gemini", "opencode", "cursor", "copilot"] as const;
 
@@ -177,6 +178,9 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
       store.updateSession(session.id, { adapterArgs: [...spec.adapterArgs] });
     }
     console.error(`Launching ${adapter.displayName}${probe.version ? ` (${probe.version})` : ""} — supervising session ${session.id.slice(0, 8)}`);
+    if (config.autoResume) {
+      console.error("Interactive TUI note: if this TUI reports a quota while it stays open, no second agent will be started. Close the TUI when safe and the saved exact-session plan resumes automatically; for fully unattended recovery, use --headless.");
+    }
     // Live title/clock from the very first moment (the TUI takes a while to
     // paint). Starts attached: while a child owns the terminal only the window
     // title is touched, never the screen.
@@ -441,6 +445,37 @@ export function buildProgram(): Command {
     }
     store.close();
   });
+
+  program
+    .command("reconcile")
+    .description("read-only reconciliation report for historical/parked sessions (never restarts work without explicit authorization)")
+    .option("--json", "machine-readable output")
+    .action((cmdOpts: { json?: boolean }) => {
+      const { config } = loadConfig(program.opts().config);
+      const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile, true);
+      try {
+        const items = reconcileAll(store);
+        if (cmdOpts.json) {
+          console.log(JSON.stringify({ generatedAtMs: Date.now(), items }, null, 2));
+          return;
+        }
+        const counts = new Map<string, number>();
+        for (const item of items) counts.set(item.verdict, (counts.get(item.verdict) ?? 0) + 1);
+        console.log(`Reconciliation report (${items.length} session(s), READ-ONLY)`);
+        for (const [verdict, count] of [...counts.entries()].sort()) console.log(`  ${verdict.padEnd(24)} ${count}`);
+        console.log("");
+        for (const item of items) {
+          const pid = item.livePid ? ` pid=${item.livePid}` : "";
+          const ref = item.sessionRef ? ` ref=${item.sessionRef.slice(0, 12)}` : "";
+          console.log(`${item.id.slice(0, 8)}  ${item.provider.padEnd(7)} ${item.state.padEnd(20)} ${item.verdict.padEnd(24)}${pid}${ref}`);
+          console.log(`  ${item.reason}`);
+          if (item.suggestedAction) console.log(`  → ${item.suggestedAction}`);
+        }
+        console.log("\nNothing was restarted, killed, archived, or deleted. Re-arming always requires your explicit `limitless resume <id>`.");
+      } finally {
+        store.close();
+      }
+    });
 
   program
     .command("status [id]")

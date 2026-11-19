@@ -31,6 +31,28 @@ function srcRank(s: EvidenceSource): number {
   return s === "structured" ? 0 : s === "headers" ? 1 : s === "text" ? 2 : 3;
 }
 
+/**
+ * Code/quoted-documentation lookalikes are not provider quota evidence.
+ *
+ * Real terminals display source files, diffs, test fixtures and prose that
+ * QUOTE a provider message. Matching those would park a healthy session (or
+ * schedule a recovery against a conversation that never hit a limit). Provider
+ * banners are unquoted status prose; code is usually fenced, diff-prefixed,
+ * comment-prefixed, or a quoted string inside a statement.
+ */
+export function isSourceOrQuotedLimitText(line: string): boolean {
+  const t = line.trim();
+  if (!t) return false;
+  if (/^(?:```|~~~|\/\/|\/\*|\*|#\s|<!--)/.test(t)) return true;
+  if (/^(?:diff --git|@@|[+-]{3}\s|[+-]\s*\S)/.test(t)) return true;
+  if (/^(?:const|let|var|function|class|def|import|from|return|print|echo|assert|expect|it|describe|test)\b/i.test(t)) return true;
+  if (/\b(?:const|let|var|function|class|def|import|from|return|print|echo|assert|expect|it|describe|test)\b[^\n]{0,120}(?:usage limit|rate limit|quota)/i.test(t)) return true;
+  // A limit phrase wrapped in quotes inside a sentence is quoted material,
+  // not the provider's own status line (which is unquoted TUI prose).
+  if (/(?:^|[\s(:])["'`][^"'`\n]{0,120}(?:usage limit|rate limit|quota)[^"'`\n]{0,120}["'`]/.test(t)) return true;
+  return false;
+}
+
 function bounded(s: string, n: number): string {
   return s.length <= n ? s : s.slice(0, n - 1) + "…";
 }
@@ -93,6 +115,7 @@ export function classify(
   if (!STRUCTURED_ENVELOPE.test(matchable)) {
     for (const rule of rulesFor(provider)) {
       if (rule.negative?.test(matchable)) continue;
+      if (rule.kind === "QUOTA_EXHAUSTED" && isSourceOrQuotedLimitText(matchable)) continue;
       const m = rule.pattern.exec(matchable);
       if (m) {
         candidates.push({

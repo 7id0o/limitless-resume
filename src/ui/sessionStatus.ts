@@ -1,5 +1,5 @@
 /**
- * Honest session presentation (release hardening Phase 7).
+ * Honest session presentation (release hardening Phase 7 + unattended repair).
  *
  * "A process is running" and "automatic recovery is armed" are NOT the same
  * thing, and neither is "the task is progressing". The UI renders exactly what
@@ -7,23 +7,39 @@
  * cannot actually auto-resume can never look armed.
  */
 
+export type InterventionKind =
+  | "quota-time"
+  | "live-child"
+  | "identity"
+  | "auth"
+  | "approval"
+  | "billing"
+  | "workspace"
+  | "budget"
+  | "other";
+
 export interface SessionStatusInput {
   state: string;
   sessionRef?: string;
   detachPid?: number;
+  resetAtMs?: number;
+  resetBasis?: string;
   nextWakeAtMs?: number;
   stateReason?: string;
   provider: string;
+  archivedAtMs?: number;
 }
 
 export interface SupervisionPolicy {
   autoResume: boolean;
   manualOnly: boolean;
   dryRun: boolean;
+  /** Authorized bounded checking when a verified quota has no reset timestamp. */
+  noResetAutomatic?: boolean;
 }
 
 export interface SessionStatus {
-  /** A live agent child process exists right now (verified pid liveness). */
+  /** A live agent child process exists right now (verified pid liveness only). */
   agentRunning: boolean;
   childPid?: number;
   /** Automatic continuation is genuinely possible with the current policy. */
@@ -32,36 +48,103 @@ export interface SessionStatus {
   recoveryNote: string;
   /** A human must act before this session can progress. */
   needsUser: boolean;
+  /** Machine-readable reason for the exact intervention UI. */
+  needsKind?: InterventionKind;
+  /** The next wake is our conservative estimate, not a provider timestamp. */
+  estimatedNextCheck?: boolean;
+  /** The provider (or user) supplied an explicit deadline. */
+  nextWakeConfirmed?: boolean;
+  archived?: boolean;
 }
 
 const RUNNING_STATES = new Set(["RUNNING", "RESUMING", "CHECKING_AVAILABILITY"]);
 const WAITING_STATES = new Set(["WAITING_FOR_RESET", "RATE_LIMITED"]);
+
+export function classifyIntervention(reason?: string): InterventionKind {
+  const r = reason ?? "";
+  if (/STILL alive|original agent process|close the interactive/i.test(r)) return "live-child";
+  if (/conversation id|session identity|identity (?:missing|unverified)|no exact provider/i.test(r)) return "identity";
+  if (/quota.*(?:reset|time|timestamp)|limit-related message|no provider reset|no reset time/i.test(r)) return "quota-time";
+  if (/auth|log ?in|sign ?in|credential|token/i.test(r)) return "auth";
+  if (/approval|permission|approve|\[y\/n\]/i.test(r)) return "approval";
+  if (/billing|payment|credit|insufficient funds/i.test(r)) return "billing";
+  if (/workspace changed|continuity/i.test(r)) return "workspace";
+  if (/budget exhausted|retry budget|unattended budget/i.test(r)) return "budget";
+  return "other";
+}
 
 export function deriveSessionStatus(
   rec: SessionStatusInput,
   policy: SupervisionPolicy,
   childAlive: boolean
 ): SessionStatus {
-  const agentRunning = RUNNING_STATES.has(rec.state) || (rec.state === "WAITING_FOR_RESET" && childAlive);
+  // Only a verified live child counts as running. A stale RUNNING state with no
+  // process is surfaced as an anomaly, never added to the dashboard's running
+  // counter (the screenshot's "23 Active" included 20 parked sessions).
+  const agentRunning = childAlive;
   const childPid = rec.detachPid && childAlive ? rec.detachPid : undefined;
+  const estimatedNextCheck = rec.resetBasis === "conservative-policy";
+  const nextWakeConfirmed = rec.nextWakeAtMs !== undefined
+    && rec.resetAtMs !== undefined
+    && rec.resetBasis !== "conservative-policy";
+
+  if (rec.archivedAtMs) {
+    return {
+      agentRunning: false,
+      recoveryArmed: false,
+      recoveryNote: "Archived history — no recovery is scheduled. Archiving does not delete the provider conversation.",
+      needsUser: false,
+      archived: true,
+    };
+  }
 
   if (rec.state === "WAITING_FOR_USER" || rec.state === "PAUSED") {
-    const stillRunning = /STILL alive/i.test(rec.stateReason ?? "");
+    const classified = classifyIntervention(rec.stateReason);
+    // A verified live child is the stronger blocker: even if the reason text is
+    // about a missing quota timestamp, no recovery may run until it closes.
+    const kind: InterventionKind = childAlive ? "live-child" : classified;
+    let note: string;
+    switch (kind) {
+      case "live-child":
+        note = "Not armed: the original interactive agent is still running. No duplicate agent will start. Close it (the original TUI) and the saved exact-session plan resumes automatically, or resume manually.";
+        break;
+      case "quota-time":
+        note = "Not armed: a quota interruption was verified but no reset time is available. Enable conservative estimated checks, enter a verified reset time, or resume manually.";
+        break;
+      case "identity":
+        note = "Not armed: the exact provider conversation id is missing, so a continuation could target the wrong thread. Resume manually or restore the exact id.";
+        break;
+      case "auth":
+        note = "Not armed: provider authentication is required. Sign in, then resume this exact conversation.";
+        break;
+      case "approval":
+        note = "Not armed: the agent is waiting for an approval decision. Open the original terminal and decide there — approvals are never bypassed.";
+        break;
+      case "billing":
+        note = "Not armed: the provider reports a billing/credit problem. Resolve it with the provider, then resume.";
+        break;
+      case "workspace":
+        note = "Not armed: the workspace changed while this conversation was paused, so continuity cannot be guaranteed. Review it and resume manually.";
+        break;
+      default:
+        note = rec.state === "PAUSED"
+          ? "Not armed: supervision is paused. Use Resume now for one authorized attempt."
+          : `Not armed: manual action required${rec.stateReason ? ` — ${rec.stateReason}` : ""}.`;
+    }
     return {
-      agentRunning: childAlive,
+      agentRunning,
       childPid,
       recoveryArmed: false,
-      recoveryNote: stillRunning
-        ? "Not armed: the original agent process is still running. Close it and the recorded wake plan continues this exact conversation automatically — or resume manually."
-        : rec.state === "PAUSED"
-          ? "Not armed: supervision is paused. Use Resume now for one authorized attempt."
-          : `Not armed: manual action required${rec.stateReason ? ` — ${rec.stateReason}` : ""}.`,
+      recoveryNote: note,
       needsUser: true,
+      needsKind: kind,
+      estimatedNextCheck,
+      nextWakeConfirmed,
     };
   }
 
   if (WAITING_STATES.has(rec.state)) {
-    const base = { agentRunning, childPid, needsUser: false };
+    const base = { agentRunning, childPid, needsUser: false, estimatedNextCheck, nextWakeConfirmed };
     if (rec.state === "RATE_LIMITED") {
       return { ...base, recoveryArmed: false, recoveryNote: "Quota wait is being planned; no continuation is eligible yet." };
     }
@@ -69,7 +152,13 @@ export function deriveSessionStatus(
       return { ...base, recoveryArmed: false, recoveryNote: "Not armed: no wake time is scheduled for this session." };
     }
     if (!rec.sessionRef) {
-      return { ...base, recoveryArmed: false, recoveryNote: "Not armed: no provider conversation id was captured, so a continuation would target an unknown conversation. Resume manually after review." };
+      return {
+        ...base,
+        recoveryArmed: false,
+        recoveryNote: "Not armed: no provider conversation id was captured, so a continuation would target an unknown conversation. Resume manually after review.",
+        needsUser: true,
+        needsKind: "identity",
+      };
     }
     if (policy.dryRun) {
       return { ...base, recoveryArmed: false, recoveryNote: "Not armed: dry-run mode. The plan will be verified but nothing is delivered." };
@@ -80,12 +169,23 @@ export function deriveSessionStatus(
     if (!policy.autoResume) {
       return { ...base, recoveryArmed: false, recoveryNote: "Not armed: automatic resumption is disabled in Settings. Use Resume now for one authorized attempt." };
     }
+    if (estimatedNextCheck && policy.noResetAutomatic === false) {
+      return {
+        ...base,
+        recoveryArmed: false,
+        recoveryNote: "Not armed: this is an estimated check, but conservative no-reset retries are disabled. Enable them or enter a verified reset time.",
+      };
+    }
     return {
       ...base,
       recoveryArmed: true,
-      recoveryNote: rec.provider === "gemini"
-        ? "Armed: continuation is scheduled, but Gemini requires the session to be exactly listable at wake time; otherwise it parks instead of guessing."
-        : "Armed: the exact provider conversation will be resumed at the scheduled time.",
+      recoveryNote: estimatedNextCheck
+        ? "Armed with an ESTIMATED next check: the provider did not state a reset time. This is conservative, bounded, and will be replaced by any authoritative reset discovered later."
+        : rec.resetBasis === "user-provided"
+          ? "Armed at the reset time you entered. This is user-provided, not provider-confirmed."
+          : rec.provider === "gemini"
+            ? "Armed: continuation is scheduled, but Gemini requires the session to be exactly listable at wake time; otherwise it parks instead of guessing."
+            : "Armed: the exact provider conversation will be resumed at the scheduled time.",
     };
   }
 
@@ -96,8 +196,10 @@ export function deriveSessionStatus(
       recoveryArmed: false,
       recoveryNote: agentRunning
         ? "Agent process is running. If it reports a quota limit, a recovery plan is scheduled automatically."
-        : "No verified agent process is attached while the state says running — recovery will re-check this session.",
+        : "State says running, but no verified agent process is attached. Recovery will re-check this session.",
       needsUser: false,
+      estimatedNextCheck,
+      nextWakeConfirmed,
     };
   }
 
@@ -107,5 +209,7 @@ export function deriveSessionStatus(
     recoveryArmed: false,
     recoveryNote: "Task reached a terminal state; nothing is scheduled.",
     needsUser: false,
+    estimatedNextCheck,
+    nextWakeConfirmed,
   };
 }

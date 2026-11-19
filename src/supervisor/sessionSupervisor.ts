@@ -156,10 +156,38 @@ export class SessionSupervisor {
     store.audit("supervisor-start", `session=${this.session.id}`);
 
     const res = this.res;
+    // Durable two-agents-guard plan: a wake was refused because the original
+    // interactive TUI was still alive. That plan must survive a daemon restart.
+    // If the child is now gone, re-arm the EXACT saved conversation; if it is
+    // still alive, keep ownership + heartbeat and wait for it to close. No
+    // second agent is ever launched while the verified pid is alive.
+    if (res.state === "WAITING_FOR_USER" && res.resumeAfterChildExit === true) {
+      this.resumeAfterLiveChildExit = true;
+      if (res.detachPid && isPidAlive(res.detachPid)) {
+        store.audit("waiting-original-child-restored", `session=${res.id} pid=${res.detachPid}; polling for exit, no duplicate agent`);
+        this.rearmHeartbeat();
+        return;
+      }
+      if (res.detachPid) store.updateSession(res.id, { detachPid: undefined });
+      if (res.nextWakeAtMs !== undefined && this.apply({
+        state: "WAITING_FOR_RESET",
+        reason: "original interactive agent is gone; restored the durable exact-session plan",
+        resumeAfterChildExit: false,
+      })) {
+        const due = Math.max(clock.nowMs() + 100, res.nextWakeAtMs);
+        scheduler.schedule(res.id, due, "quota-reset", () => { void this.wakeCheck("restored original-child plan"); });
+        store.audit("resume-armed-after-restart", `session=${res.id}; persisted plan restored`);
+        this.rearmHeartbeat();
+        return;
+      }
+      store.audit("waiting-original-child-no-plan", `session=${res.id}; flag persisted but no wake time remains`);
+      this.rearmHeartbeat();
+      return;
+    }
     if (isTerminal(res.state) || res.state === "PAUSED" || res.state === "WAITING_FOR_USER") {
-      // User-controlled states must never be auto-adopted by a restarted
-      // supervisor: PAUSED means the user stopped supervision, and
-      // WAITING_FOR_USER means the agent is blocked on a human decision.
+      // Other user-controlled states must never be auto-adopted by a restarted
+      // supervisor: PAUSED means the user stopped supervision, and a parked
+      // WAITING_FOR_USER session without a durable plan needs a human decision.
       // Releasing the claim keeps the session resumable via the explicit CLI.
       scheduler.cancel(this.session.id);
       store.releaseSession(this.session.id);
@@ -181,12 +209,21 @@ export class SessionSupervisor {
       if (!this.fpAtQuota && fpRaw) {
         try { this.fpAtQuota = JSON.parse(fpRaw) as WorkspaceFingerprint; } catch { /* corrupt fp: ignore, proceed with fresh capture */ }
       }
+      const nextWake = res.nextWakeAtMs ?? (res.resetAtMs
+        ? res.resetAtMs + this.ctx.config.resumeSafetyMarginMs + this.ctx.config.postResetExtraDelayMs
+        : clock.nowMs() + this.ctx.config.retry.noResetTimeDelayMs);
       this.apply({
         state: "WAITING_FOR_RESET",
         reason: "restored persisted session; wake time reloaded",
-        nextWakeAtMs: res.nextWakeAtMs ?? (res.resetAtMs ? res.resetAtMs + this.ctx.config.resumeSafetyMarginMs + this.ctx.config.postResetExtraDelayMs : clock.nowMs() + this.ctx.config.retry.noResetTimeDelayMs),
+        nextWakeAtMs: nextWake,
         wakeReason: "recovered after restart",
       });
+      // Persisting the wake is not enough: the in-process timer must be
+      // recreated or a restarted daemon would own the session with no timer.
+      this.ctx.scheduler.schedule(res.id, Math.max(clock.nowMs() + 100, nextWake), "quota-reset", () => {
+        void this.wakeCheck("recovered after restart");
+      });
+      this.rearmHeartbeat();
       return;
     }
     if (["RUNNING", "RESUMING", "CHECKING_AVAILABILITY", "RATE_LIMITED"].includes(res.state)) {
@@ -266,6 +303,11 @@ export class SessionSupervisor {
     this.stopInteractiveTailPoll();
     const tailPoll = setInterval(() => {
       if (token !== this.childToken) return;
+      // A static dialog may have produced complete newline-terminated rows and
+      // then gone idle. Emit the bounded no-reset event so automatic recovery
+      // starts; a later reset line still enriches the same plan.
+      const expired = this.interactiveAccumulator?.flushExpired();
+      if (expired) this.applyEvent(expired);
       const rest = this.lineBuf;
       const key = stableTailKey(rest);
       if (!key) {
@@ -400,6 +442,26 @@ export class SessionSupervisor {
       // Cross-process control plane: execute any pending CLI cancel/pause first.
       await this.applyControlRequests();
       const res = this.res;
+      // Durable two-agents-guard poll after restart: this supervisor did not
+      // spawn the original TUI and cannot observe its exit event, so liveness
+      // is checked here. A dead pid re-arms the saved exact conversation; a
+      // live pid keeps the plan parked and is never duplicated.
+      if (res.state === "WAITING_FOR_USER" && res.resumeAfterChildExit === true) {
+        if (res.detachPid && !isPidAlive(res.detachPid)) {
+          store.updateSession(res.id, { detachPid: undefined });
+          if (res.nextWakeAtMs !== undefined && this.apply({
+            state: "WAITING_FOR_RESET",
+            reason: "original interactive agent exited; resuming the durable exact-session plan",
+            resumeAfterChildExit: false,
+          })) {
+            const due = Math.max(clock.nowMs() + 100, res.nextWakeAtMs);
+            scheduler.schedule(res.id, due, "quota-reset", () => { void this.wakeCheck("original agent closed"); });
+            store.audit("resume-armed-after-child-exit", `session=${res.id} pid=${res.detachPid}; original process gone`);
+          }
+        }
+        this.rearmHeartbeat();
+        return;
+      }
       if (res.state === "WAITING_FOR_RESET" && res.nextWakeAtMs && clock.nowMs() >= res.nextWakeAtMs) {
         await this.wakeCheck("quota-reset-watchdog");
         // Release-blocker: wakeCheck does NOT reliably re-arm the heartbeat on
@@ -1141,15 +1203,10 @@ export class SessionSupervisor {
       // session and loops the resume (wake → reattach → re-park → refusal).
       // The satisfied instant is the persisted plan's reset captured at
       // reattach, so an identical past-due reset is provably the same replay.
-      if (
-        ev.resetAtMs !== undefined &&
-        ev.resetAtMs <= this.ctx.clock.nowMs() &&
-        this.satisfiedQuotaResetAtMs !== undefined &&
-        Math.abs(ev.resetAtMs - this.satisfiedQuotaResetAtMs) <= 60_000
-      ) {
+      if (this.isReplayedSatisfiedQuota(ev.resetAtMs)) {
         this.ctx.store.appendEvent({
           sessionId: res.id, kind: "INFO", confidence: 1, source: "inference",
-          summary: `ignored replayed quota message for an already-satisfied reset (${new Date(ev.resetAtMs).toISOString()})`,
+          summary: `ignored replayed quota message for an already-satisfied reset (${new Date(ev.resetAtMs!).toISOString()})`,
         });
         this.log.info("ignored replayed quota message for an already-satisfied reset", {
           sessionId: res.id, resetAtMs: ev.resetAtMs, satisfiedResetAtMs: this.satisfiedQuotaResetAtMs });
@@ -1210,10 +1267,21 @@ export class SessionSupervisor {
       // time must never schedule an automatic recovery on its own.
       if (ev.requiresReset && !ev.resetAtMs) {
         const parsed = ev.raw ? parseResetTime(ev.raw, this.ctx.clock.nowMs(), { wallClockAssumesLocal: true }) : undefined;
-        if (!parsed?.atMs) {
-          this.humanize({ ...ev, summary: `limit-related message without a resolvable reset time; manual handling (${ev.summary})` });
+        if (parsed?.atMs) {
+          this.prepareWait(parsed.atMs, ev.summary, ev.kind, ev.raw, parsed.basis);
           return;
         }
+        // A verified quota interruption is not abandoned just because the
+        // provider omitted a date. The authorized conservative policy records
+        // an ESTIMATE (never a fake provider reset) with bounded backoff.
+        const gate = this.noResetEstimateGate();
+        if (!gate.ok) {
+          this.humanize({ ...ev, summary: gate.reason });
+          return;
+        }
+        this.ctx.store.audit("no-reset-conservative-plan", `session=${this.res.id} kind=${ev.kind} policy=conservative-policy`);
+        this.prepareWait(undefined, `${ev.summary} — no provider reset time`, ev.kind, ev.raw);
+        return;
       }
       this.prepareWait(ev.resetAtMs, ev.summary, ev.kind, ev.raw, ev.resetBasis);
       return;
@@ -1223,13 +1291,80 @@ export class SessionSupervisor {
     }
   }
 
+  /**
+   * A reopened TUI replays the old quota banner. Codex renders a bare wall-clock
+   * time ("try again at 7:56 PM"); once that time has passed, parseResetTime
+   * correctly rolls the SAME text to the next day. Comparing only absolute
+   * milliseconds then misreads the replay as a new interruption and re-parks a
+   * healthy resumed session. A matching reset within one day and the same
+   * local wall-clock is the replay of the satisfied plan, not a new window.
+   */
+  private isReplayedSatisfiedQuota(resetAtMs: number | undefined): boolean {
+    const satisfied = this.satisfiedQuotaResetAtMs;
+    if (resetAtMs === undefined || satisfied === undefined) return false;
+    const now = this.ctx.clock.nowMs();
+    if (resetAtMs <= now && Math.abs(resetAtMs - satisfied) <= 60_000) return true;
+    const delta = resetAtMs - satisfied;
+    if (delta <= 0 || delta > 25 * 60 * 60_000) return false;
+    const localMinute = (ms: number): number => {
+      const d = new Date(ms);
+      return d.getHours() * 60 + d.getMinutes();
+    };
+    const diff = Math.abs(localMinute(resetAtMs) - localMinute(satisfied));
+    return Math.min(diff, 24 * 60 - diff) <= 1;
+  }
+
+  /**
+   * Explicit user-entered reset deadline. This is NEVER recorded as provider
+   * evidence: basis is `user-provided`, and no live child is killed to make it
+   * effective. The normal deadline + margins are applied exactly once.
+   */
+  applyUserResetTime(atMs: number): { ok: boolean; detail: string } {
+    const res = this.res;
+    if (!Number.isFinite(atMs) || atMs <= this.ctx.clock.nowMs()) {
+      return { ok: false, detail: "reset time must be a future timestamp" };
+    }
+    if (res.detachPid && isPidAlive(res.detachPid)) {
+      return { ok: false, detail: `agent pid ${res.detachPid} is still alive; close it before scheduling a continuation` };
+    }
+    if (isTerminal(res.state)) return { ok: false, detail: `session is already terminal (${res.state})` };
+    if (res.state === "RUNNING" || res.state === "RESUMING" || res.state === "CHECKING_AVAILABILITY") {
+      return { ok: false, detail: `session is actively ${res.state.toLowerCase()}; reset time cannot be changed mid-run` };
+    }
+    const wake = atMs + this.ctx.config.resumeSafetyMarginMs + this.ctx.config.postResetExtraDelayMs;
+    if (!this.apply({
+      state: "WAITING_FOR_RESET",
+      reason: "user-provided reset time; not provider-confirmed",
+      resetAtMs: atMs,
+      resetBasis: "user-provided",
+      nextWakeAtMs: wake,
+      wakeReason: "user-provided reset time",
+      resumeAfterChildExit: false,
+    })) return { ok: false, detail: "session state does not allow scheduling this reset time" };
+    this.ctx.scheduler.schedule(res.id, wake, "quota-reset", () => { void this.wakeCheck("user-provided reset time"); });
+    this.ctx.store.audit("reset-time-user-provided", `session=${res.id} at=${new Date(atMs).toISOString()} wake=${new Date(wake).toISOString()}; never provider-confirmed`);
+    this.rearmHeartbeat();
+    return { ok: true, detail: `scheduled at ${formatLocal(wake)} — user-provided, not provider-confirmed` };
+  }
+
   /* ================= waits ================= */
 
   private prepareWait(resetAtMs: number | undefined, why: string, kind: EventKind, raw?: string, resetBasisHint?: SessionRecord["resetBasis"]): void {
-    const res = this.res;
+    let res = this.res;
     const now = this.ctx.clock.nowMs();
     const cfg = this.ctx.config;
     if (this.stopping || isTerminal(res.state) || res.state === "PAUSED" || res.state === "WAITING_FOR_USER") return;
+    // Total unattended duration is a real cap, not a display-only setting.
+    // Anchor it at the first quota wait so a headless task cannot retry forever.
+    if (!res.budgetExpiresAtMs && cfg.maxUnattendedMs > 0) {
+      const started = res.unattendedStartedAtMs ?? now;
+      this.ctx.store.updateSession(res.id, { unattendedStartedAtMs: started, budgetExpiresAtMs: started + cfg.maxUnattendedMs });
+      res = this.res;
+    }
+    if (res.budgetExpiresAtMs && now > res.budgetExpiresAtMs) {
+      this.apply({ state: "PAUSED", reason: "unattended budget exhausted before the next recovery check" });
+      return;
+    }
     let basis: SessionRecord["resetBasis"];
     let at: number;
     let resetForPlan: number | undefined;
@@ -1258,6 +1393,16 @@ export class SessionSupervisor {
     } else {
       at = conservativeAt(cfg, res.retryCount, now);
       basis = "conservative-policy";
+    }
+
+    if (basis === "conservative-policy") {
+      // Never schedule an estimated retry without explicit policy, an exact
+      // conversation target, and a real auto-resume authorization.
+      const gate = this.noResetEstimateGate();
+      if (!gate.ok) {
+        this.humanize({ kind, confidence: 0.95, source: "inference", summary: gate.reason, rulesetVersion: 0 });
+        return;
+      }
     }
 
     if (!this.apply({ state: "RATE_LIMITED", reason: why })) {
@@ -1304,8 +1449,43 @@ export class SessionSupervisor {
       this.log.warn("wait event could not be persisted; plan kept", { sessionId: res.id, error: (e as Error).message });
     }
     this.ctx.notifier.notify(basis === "conservative-policy" ? "resume-scheduled" : "quota-exhausted",
-      `next attempt at ${formatLocal(withMargin)} (in ${formatDuration(withMargin - now)})`);
+      basis === "conservative-policy"
+        ? `provider gave no reset time; estimated next check at ${formatLocal(withMargin)} (in ${formatDuration(withMargin - now)}), clearly marked as estimated`
+        : `next attempt at ${formatLocal(withMargin)} (in ${formatDuration(withMargin - now)})`
+    );
     this.ctx.scheduler.schedule(res.id, withMargin, "quota-reset", () => { void this.wakeCheck("quota-reset"); });
+  }
+
+  /**
+   * Authorization + safety gates for an ESTIMATED (no provider timestamp)
+   * recovery check. The user's auto-resume setting is the authorization; an
+   * exact conversation id is mandatory; human-action states never qualify.
+   */
+  private noResetEstimateGate(): { ok: boolean; reason: string } {
+    const res = this.res;
+    const cfg = this.ctx.config;
+    if (cfg.manualOnly) {
+      return { ok: false, reason: "Quota reported without a provider reset time. Manual-only mode is enabled; no estimated check was scheduled. Enter a verified reset time or resume manually." };
+    }
+    if (cfg.dryRun) {
+      return { ok: false, reason: "Quota reported without a provider reset time. Dry-run mode is active; no estimated check was scheduled." };
+    }
+    if (!cfg.autoResume) {
+      return { ok: false, reason: "Quota reported without a provider reset time. Automatic recovery is disabled; enable it (and conservative no-reset checks) to schedule a bounded estimated check, or enter a verified reset time." };
+    }
+    if (!cfg.retry.autoResumeWithoutReset) {
+      return { ok: false, reason: "Quota reported without a provider reset time. Conservative checks are disabled in Settings; enable “Retry without a provider reset time” or enter a verified reset time." };
+    }
+    if (!res.sessionRef) {
+      return { ok: false, reason: "Quota reported without a provider reset time, and no exact provider conversation id is captured. Automatic recovery could target an unrelated thread, so nothing was scheduled. Resume this conversation manually or restore its exact id." };
+    }
+    if (res.retryCount >= cfg.retry.maxRetriesPerInterruption || res.usageWindow >= cfg.retry.maxUsageWindows) {
+      return { ok: false, reason: "Quota reported without a provider reset time, but the bounded retry/window budget is exhausted. Manual resumption is required." };
+    }
+    if (res.budgetExpiresAtMs && this.ctx.clock.nowMs() >= res.budgetExpiresAtMs) {
+      return { ok: false, reason: "Quota reported without a provider reset time, and the unattended runtime budget is exhausted. Manual resumption is required." };
+    }
+    return { ok: true, reason: "authorized conservative check" };
   }
 
   private async wakeCheck(reason: string): Promise<void> {
@@ -1404,16 +1584,33 @@ export class SessionSupervisor {
     // plan stays durable, and once the original process exits (TUI closed),
     // onAgentExit re-arms it so the exact-session continuation is delivered
     // automatically (README contract). A `limitless resume <id>` also works.
+    // Cross-session duplicate guard: the SAME provider conversation must never
+    // be resumed by two supervised sessions. This uses the durable sessionRef,
+    // so it survives process/daemon restarts.
+    if (res.sessionRef) {
+      const other = this.ctx.store.findSessions({ includeArchived: true }).find(s =>
+        s.id !== res.id && s.sessionRef === res.sessionRef && !isTerminal(s.state)
+      );
+      if (other) {
+        const reason = `provider conversation ${res.sessionRef} is already owned by active session ${other.id.slice(0, 8)} (${other.state}); refusing a duplicate continuation`;
+        if (this.humanize({ kind: "UNKNOWN_ERROR", confidence: 1, source: "inference", summary: reason, rulesetVersion: 0 })) {
+          this.ctx.notifier.notify("recovery-failed", reason);
+        }
+        this.ctx.store.audit("duplicate-conversation-refused", `session=${res.id} other=${other.id} ref=${res.sessionRef}`);
+        return;
+      }
+    }
     const originalChildPid = this.activeChildPid ?? res.detachPid;
     if (originalChildPid && isPidAlive(originalChildPid)) {
       const whereToGo = res.sessionRef && adapter.id === "codex"
         ? ` The provider conversation id (${res.sessionRef}) is persisted; when the current process exits, the recorded wake plan resumes THAT exact conversation non-interactively, or continue it manually with: codex resume ${res.sessionRef}`
         : "";
       const reason = `original agent process (pid ${originalChildPid}) is STILL alive — refusing to start a second agent on the same conversation; close the interactive agent or run: limitless resume ${res.id.slice(0, 8)}.${whereToGo}`;
-      if (this.apply({ state: "WAITING_FOR_USER", reason, lastError: undefined })) {
-        // Follow-through (README: interactive quota): once the user closes the
-        // TUI, the recorded plan resumes this exact conversation automatically.
-        // onAgentExit observes this flag and re-arms the durable wake.
+      if (this.apply({ state: "WAITING_FOR_USER", reason, lastError: undefined, resumeAfterChildExit: true })) {
+        // Follow-through: once the user closes the TUI, the recorded plan
+        // resumes this exact conversation automatically. The flag is PERSISTED
+        // so a supervisor/daemon restart does not lose the plan; onAgentExit
+        // and the heartbeat liveness poll both honor it.
         this.resumeAfterLiveChildExit = true;
       }
       this.ctx.store.audit("resume-refused-live-child", `session=${res.id} pid=${originalChildPid}; no duplicate agent launched`);
@@ -1656,11 +1853,9 @@ export class SessionSupervisor {
       // Live-child refusal follow-through: the agent the two-agents guard was
       // protecting against has now exited, so the wake that was refused earlier
       // may run. Re-arm the durable plan and let the normal wake path resume the
-      // exact conversation (README contract: after the TUI closes, supervision
-      // takes over again and reattaches at the reset). The in-memory flag is
-      // only set by a refusal in THIS supervisor, so sessions parked for any
-      // other reason (crash recovery, manual exit) stay untouched.
-      if (this.resumeAfterLiveChildExit) {
+      // exact conversation. The persisted flag is what makes this survive a
+      // restart; sessions parked for any other reason stay untouched.
+      if (this.resumeAfterLiveChildExit || res.resumeAfterChildExit === true) {
         this.resumeAfterLiveChildExit = false;
         // A deliberate stop/pause tears the supervisor down and kills the TUI
         // itself; that exit must NOT resurrect the plan on a dead supervisor.
@@ -1670,10 +1865,16 @@ export class SessionSupervisor {
         if (planned && this.apply({
           state: "WAITING_FOR_RESET",
           reason: "original interactive agent exited after a refused wake; resuming the durable plan",
+          resumeAfterChildExit: false,
         })) {
           this.ctx.store.audit("resume-armed-after-live-child-exit", `session=${res.id}; original agent closed, re-arming the durable wake plan`);
           this.ctx.scheduler.schedule(res.id, this.ctx.clock.nowMs() + 100, "quota-reset", () => { void this.wakeCheck("original agent closed after a refused wake"); });
           this.rearmHeartbeat();
+        } else if (res.resumeAfterChildExit) {
+          // No usable plan remains: clear the durable flag so a later restart
+          // does not wait forever on a process that has already exited.
+          this.ctx.store.updateSession(res.id, { resumeAfterChildExit: false });
+          this.ctx.store.audit("resume-plan-cleared", `session=${res.id}; original child exited but no wake plan remained`);
         }
       }
       return;
@@ -1788,6 +1989,7 @@ export class SessionSupervisor {
     wakeReason?: string;
     usageWindow?: number;
     manualWake?: boolean;
+    resumeAfterChildExit?: boolean;
   }): boolean {
     const store = this.ctx.store;
     const res = this.res;
@@ -1804,6 +2006,7 @@ export class SessionSupervisor {
     if (has("wakeReason")) patch.wakeReason = intent.wakeReason;
     if (has("usageWindow")) patch.usageWindow = intent.usageWindow;
     if (has("manualWake")) patch.manualWake = intent.manualWake;
+    if (has("resumeAfterChildExit")) patch.resumeAfterChildExit = intent.resumeAfterChildExit;
 
     if (intent.state) {
       const from = res.state as import("../core/types.ts").SessionState;
