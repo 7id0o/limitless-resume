@@ -6,6 +6,7 @@ export interface SessionStatus {
   childPid?: number;
   /** Automatic continuation is genuinely possible with current policy. */
   recoveryArmed: boolean;
+  readiness?: "armed" | "waiting-original-tui" | "agent-running" | "quota-wait" | "needs-action" | "terminal";
   recoveryNote: string;
   needsUser: boolean;
   needsKind?: "quota-time" | "live-child" | "identity" | "auth" | "approval" | "billing" | "workspace" | "budget" | "other";
@@ -45,6 +46,15 @@ export interface SessionRecord {
 export interface Health {
   ok: boolean;
   daemonPid: number;
+  version?: string;
+  statePath?: string;
+  defaultStatePath?: string;
+  profile?: "default" | "isolated";
+  configPath?: string;
+  daemonExecutable?: string;
+  daemonScript?: string | null;
+  uiPort?: number;
+  totalSessions?: number;
   db: { ok: boolean; detail: string };
   supervision: { autoResume: boolean; manualOnly: boolean; dryRun: boolean };
   counts: { running: number; scheduled: number; needsUser: number; completed: number; failed: number; history: number };
@@ -96,6 +106,10 @@ export const api = {
   archiveMany: (ids: string[]) => req<{ archived: string[]; rejected: Array<{ id: string; detail: string }> }>("/api/sessions/archive", { method: "POST", body: { ids } }),
   launch: (spec: { provider: string; workspace: string; prompt?: string; adapterArgs?: string[]; budgetMs?: number }) =>
     req<{ sessionId: string; detail?: string }>("/api/sessions", { method: "POST", body: spec }),
+  openTerminal: (spec: { provider: string; workspace: string; adapterArgs?: string[] }) =>
+    req<{ ok: boolean; detail: string }>("/api/launch-terminal", { method: "POST", body: spec }),
+  openFolder: (sessionId: string) =>
+    req<{ ok: boolean; detail: string }>("/api/open-folder", { method: "POST", body: { sessionId } }),
   settings: () => req<{ config: Record<string, unknown>; path: string }>("/api/settings"),
   patchSettings: (patch: Record<string, unknown>) => req<{ ok: boolean; note?: string }>("/api/settings", { method: "PATCH", body: patch }),
   providers: () => req<{ providers: ProviderInfo[]; nowMs: number }>("/api/providers"),

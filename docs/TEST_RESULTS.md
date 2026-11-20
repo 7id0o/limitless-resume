@@ -431,3 +431,36 @@ Residual after this round: gemini's numbered listing format was later captured l
 - Mock used `process.exit()` before stdout flush → natural exit + `process.exitCode`.
 - `updateSession`/apply dropped `usageWindow` in state transitions; `events` rows returned snake_case → strict mapping.
 - Zod conservative-delay floor too high for accelerated tests → configurable floor with safe default.
+
+## Native interactive correction round (2026-11-20)
+
+Full automated suite after the cancellation, handoff, diagnostics, and native-launcher changes:
+
+```
+Test Files  58 passed (58)
+Tests       443 passed | 18 skipped (461)
+Duration    193.44s
+```
+
+One preceding full run hit two load-sensitive E2E timeouts (`daemon-identity`, `multi-window-recovery`). Both files passed 7/7 in isolation immediately afterward, with no assertion changes, and the full rerun above passed. The added HTTP test asserts that folder-open resolves the path from the stored session, not from caller-supplied input.
+
+Key evidence in this round:
+
+- `tests/e2e/cancellation-semantics.test.ts` (5 tests): an interactive TUI exit after a quota banner keeps its durable reset plan and is never `CANCELLED`; the opt-in idle handoff replaces exactly one quota-blocked TUI with the same conversation and no duplicate process.
+- `tests/e2e/real-codex-quota-e2e.test.ts`: installed Codex runs against a local fake OpenAI-compatible endpoint; parks on 429, survives the wake plan, reopens the **real** interactive TUI on the exact thread, delivers one continuation, and shuts down cleanly. No provider quota is spent.
+- `tests/e2e/blockers.test.ts` and `tests/e2e/cross-process-cli.test.ts`: real detached owners, cross-process pause/cancel, two quota windows, and daemon SIGKILL adoption all pass. The three files that failed once under full-suite load passed 20/20 when rerun together, and the subsequent full run passed; no assertions were weakened.
+- Typecheck, `npm run build`, and `npm run ui:build` pass. The Tauri/NSIS installer was rebuilt and the installed shell was inspected against the live daemon.
+- **Native launcher, live end-to-end:** `POST /api/launch-terminal` with `{provider:"codex", workspace:"C:/Temp/lr-native-check/project"}` returned `ok:true`, opened Windows Terminal, registered session `f2d90995-70c1-4f13-b414-64fa79bd48e6`, and started `codex.exe resume 01a1f78d-c403-7122-a019-9cbbfced1279` under supervisor PID 37468 (child PID 33980). No prompt was sent.
+- **Terminal close is not cancellation:** stopping that test Codex child made the session `WAITING_FOR_USER — interactive session ended (exit code -1); not cancelled` with the exact conversation retained. The test row was archived; the live session (Codex PID 14180 / owner PID 27572) was never touched. Current health: daemon PID 34688, 40 persisted rows (5 unarchived, 35 archived), counts running 1 / scheduled 2 / needsUser 2 / failed 2 / history 37.
+
+Live database audit for the two smoke rows: both sessions were created 2026-10-16 in `C:\Temp\limitless-smoke*`, and their audit contains an explicit `cancel` action with reason `cancelled by user`. There is no quota event on either row. A separate bulk explicit cancel/archive occurred on 2026-11-19 18:40–18:41. The screenshot showing only two rows therefore reflects an older/isolated view (only those two unarchived smoke rows existed in that view), not a second live database. The current default DB contains 40 persisted rows (5 active/unarchived, 35 archived, including the archived launcher check above); the UI health card reports all 40 and the active profile path.
+
+Known test limitations: no live provider quota was consumed. The open-TUI handoff is verified with controlled/adapter processes and a real Codex TUI against a fake endpoint, not with a real provider quota window. Claude/Gemini real authenticated continuation remains environment-dependent. The installed shell checks the live daemon; the installer is unsigned and was installed silently per-user.
+
+Final artifact locations on this machine:
+
+- Installer: `desktop/tauri/src-tauri/target/release/bundle/nsis/Limitless Resume UI_0.1.1_x64-setup.exe` (1.82 MiB).
+- Installed shell: `C:\Users\kanto\AppData\Local\Limitless Resume UI\limitless-resume-ui.exe`.
+- Target shell: `desktop/tauri/src-tauri/target/release/limitless-resume-ui.exe`.
+- Final visual check: `C:\Temp\lr-ui-window.png` (1096×759, no horizontal clipping; table counts and readiness badge render cleanly).
+- Final full-suite log: `C:\Temp\lr-native-full-final2.log`.

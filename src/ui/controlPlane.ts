@@ -55,6 +55,14 @@ export interface ControlPlaneDeps {
   /** Provider diagnostics (probed live; never fabricated). */
   providerDiagnostics(): Promise<Array<Record<string, unknown>>>;
   daemonPid(): number | undefined;
+  /** Build/runtime identity for the same-database diagnostic panel. */
+  version?: string;
+  statePath?: string;
+  defaultStatePath?: string;
+  /** Open the native provider CLI in a real terminal window (desktop launcher). */
+  openTerminal?(spec: RunSpecInput): Promise<{ ok: boolean; detail: string }>;
+  /** Open an existing session's workspace in the OS file manager (no shell exec). */
+  openFolder?(workspace: string): Promise<{ ok: boolean; detail: string }>;
 }
 
 export interface ControlPlaneHandle {
@@ -190,6 +198,7 @@ export function startControlPlane(
         manualOnly: cfg.manualOnly,
         dryRun: cfg.dryRun,
         noResetAutomatic: cfg.retry.autoResumeWithoutReset,
+        handoffOpenTui: cfg.resume.handoffOpenTui,
       }, childAlive),
     };
   }
@@ -202,15 +211,28 @@ export function startControlPlane(
       let db: { ok: boolean; detail: string };
       const t0 = Date.now();
       try {
-        sessions = deps.store.findSessions();
+        // Diagnostics and history counters must include archived rows; the
+        // dashboard's live counters still exclude them inside summarizeSessions.
+        sessions = deps.store.findSessions({ includeArchived: true });
         db = { ok: true, detail: `sqlite responsive (${Date.now() - t0} ms)` };
       } catch (e) {
         db = { ok: false, detail: e instanceof Error ? e.message : String(e) };
       }
       const cfg = deps.getConfig();
+      const statePath = deps.statePath ?? deps.store.file;
+      const defaultStatePath = deps.defaultStatePath;
       return json(res, 200, {
         ok: true,
         daemonPid: deps.daemonPid() ?? process.pid,
+        version: deps.version ?? "unknown",
+        statePath,
+        defaultStatePath,
+        profile: defaultStatePath && resolve(statePath) !== resolve(defaultStatePath) ? "isolated" : "default",
+        configPath: deps.configPath(),
+        daemonExecutable: process.execPath,
+        daemonScript: process.argv[1] ?? null,
+        uiPort: serverPort(),
+        totalSessions: sessions.length,
         db,
         supervision: { autoResume: cfg.autoResume, manualOnly: cfg.manualOnly, dryRun: cfg.dryRun },
         counts: summarizeSessions(sessions.map(decorateSession)),
@@ -227,6 +249,22 @@ export function startControlPlane(
       const r = await deps.launchSession(normalizeLaunchInput(await body(req)));
       ssePush("sessions-changed", {});
       return json(res, 200, r);
+    }
+
+    if (req.method === "POST" && path === "/api/launch-terminal") {
+      if (!deps.openTerminal) throw new HttpError(501, "native-terminal launch is not available in this daemon build");
+      const spec = normalizeLaunchInput(await body(req));
+      const r = await deps.openTerminal(spec);
+      return json(res, r.ok ? 200 : 409, r);
+    }
+
+    if (req.method === "POST" && path === "/api/open-folder") {
+      if (!deps.openFolder) throw new HttpError(501, "folder access is not available in this daemon build");
+      const input = await body(req) as { sessionId?: unknown };
+      const rec = typeof input.sessionId === "string" ? deps.store.getSession(input.sessionId) : undefined;
+      if (!rec) throw new HttpError(404, "session not found");
+      const r = await deps.openFolder(rec.workspace);
+      return json(res, r.ok ? 200 : 409, r);
     }
 
     if (req.method === "GET" && path === "/api/settings") {
@@ -459,7 +497,7 @@ function mergeSettings(current: AppConfig, patch: Record<string, unknown>): Reco
   for (const k of ["autoResume", "manualOnly", "dryRun", "resumeSafetyMarginMs", "postResetExtraDelayMs", "maxUnattendedMs"] as const) {
     if (k in patch) next[k] = patch[k];
   }
-  for (const k of ["retry", "notifications", "logging", "concurrency", "ui", "providers"] as const) {
+  for (const k of ["retry", "resume", "notifications", "logging", "concurrency", "ui", "providers"] as const) {
     if (!(k in patch)) continue;
     const inc = patch[k] as Record<string, unknown> | undefined;
     if (!inc || typeof inc !== "object" || Array.isArray(inc)) throw new HttpError(400, `${k}: expected object`);
