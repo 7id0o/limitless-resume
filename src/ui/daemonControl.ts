@@ -8,6 +8,7 @@ import { getAdapter, listAdapters } from "../providers/registry.ts";
 import { capabilityMatrixFor } from "../providers/capabilities.ts";
 import { DEFAULT_CONFIG_PATH, type AppConfig, resolveHome } from "../config/config.ts";
 import { VERSION } from "../core/version.ts";
+import { installLoginAutostart, uninstallLoginAutostart } from "../daemon/autostart.ts";
 import { startControlPlane, type ControlPlaneHandle, type RunSpecInput } from "./controlPlane.ts";
 
 /**
@@ -203,6 +204,11 @@ export async function startDaemonControlPlane(
         }
       }
       return out;
+    },
+    setLoginAutostart: async (enabled: boolean) => {
+      const r = enabled ? installLoginAutostart(effectiveConfigPath) : uninstallLoginAutostart();
+      log.info(`login autostart ${enabled ? "install" : "remove"} requested from the desktop UI`, { ok: r.ok });
+      return r;
     },
     daemonPid: () => process.pid,
     version: VERSION,

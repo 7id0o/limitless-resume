@@ -51,6 +51,7 @@
     "test:integration": "vitest run tests/integration",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "postinstall": "npm rebuild node-pty --no-save || echo 'node-pty optional; pipe fallback active'",
+    "ui:typecheck": "tsc -p ui/tsconfig.json",
     "ui:build": "esbuild ui/src/app.tsx --bundle --format=esm --platform=browser --jsx=automatic --jsx-import-source=preact --outfile=ui/app.js --minify"
   },
   "dependencies": {

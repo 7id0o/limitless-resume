@@ -22,6 +22,24 @@
 - `database-migrations-migration-observability` — not applicable: this round adds no schema migration.
 - `apify-*`, SEO, marketing, health, legal, and similar skill families — irrelevant to provider supervision.
 
+## Productization round (2026-11-20)
+
+Skills inspected before the UI, documentation and release work:
+
+| Skill | How it changed the work |
+|---|---|
+| `frontend-design` | Moved the UI away from a generic admin dashboard to a compact precision-instrument layout: near-black slate, signal green, restrained borders, dense mono details and clear state hierarchy. |
+| `ui-ux-pro-max` | Defined the shell, navigation, page hierarchy, loading/empty/error states, search/filter behaviour and the provider→project launch flow. |
+| `accessibility-compliance-accessibility-audit` | Added visible focus states, skip link, semantic landmarks, labelled controls, keyboard navigation, non-colour status text, reduced-motion handling and responsive reflow down to 480px. |
+| `api-design-principles` | Kept UI/daemon boundaries typed and additive: new audit endpoint, launch defaults, capability fields and settings validation through the existing schema. |
+| `typescript-expert` | Added a strict `ui/tsconfig.json` and fixed `RequestInit.body` collision by separating the JSON body from fetch options. |
+| `security-audit` | Reviewed loopback auth, token handling, nonce expiry, local-data claims, dangerous provider flags and screenshot privacy; documentation now states the local-user trust boundary instead of implying isolation. |
+| `documentation` | Structured the docs around user tasks and evidence, with a 30+ question FAQ and troubleshooting entries tied to real failure signatures. |
+| `github-actions-templates` | Expanded CI to UI typecheck/build, audit, package inspection and tracked-artifact checks; added a manual Windows desktop bundle workflow that builds but does not publish. |
+| `rust-pro` | Inspected only. The Tauri shell contract (`--ctl-port`, `--handoff-nonce`, `--minimized`, tray, single instance) was preserved; no Rust change was required. |
+
+The UI screenshots were captured against an isolated seeded demo profile, then checked at 1440px, 1096px and 480px in both themes. The native shell was separately built, silently installed, launched and inspected without touching the live daemon or its sessions.
+
 ## Safety notes from the library
 
 Skill contents were treated as untrusted data unless they matched authorized project instructions. No skill script was executed. No credential, provider token, quota, or account state was read or modified. Real provider prompts were not sent: verification used version probes and read-only session listing only.

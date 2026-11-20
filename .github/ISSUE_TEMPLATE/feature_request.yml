@@ -1,0 +1,42 @@
+name: Feature request
+description: Propose a product or engineering improvement
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: User problem
+      description: What is difficult or unsafe today? Focus on the problem, not only a proposed implementation.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Recovery and scheduling
+        - Native terminal
+        - Desktop UI
+        - Provider adapter
+        - Documentation
+        - Packaging and release
+        - Security and privacy
+    validations:
+      required: true
+  - type: checkboxes
+    id: boundaries
+    attributes:
+      label: Boundaries
+      options:
+        - label: This does not require bypassing provider limits, rotating accounts, storing credentials, or approving tools automatically.
+          required: true

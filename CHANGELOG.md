@@ -1,0 +1,51 @@
+# Changelog
+
+All notable changes are recorded here. The project follows semantic versioning for its public CLI and desktop UI.
+
+## 0.1.1 — 2026-11-20
+
+### Added
+
+- Native interactive supervision for Codex, Claude Code, Gemini, OpenCode, Cursor CLI and Copilot CLI, with documented per-provider capability status.
+- Desktop control centre rebuilt as focused Preact modules with:
+  - overview metrics, search, filters and session management;
+  - session detail with recovery evidence, events, audit trail and bounded log tail;
+  - provider→project native launcher with optional headless mode;
+  - provider capability detail separated from installation state;
+  - grouped live settings, onboarding checklist, keyboard navigation and persistent dark/light themes.
+- Global toast and confirmation dialogs that explain pause versus cancel.
+- `defaults` configuration block for launcher provider, workspace and mode.
+- Provider-argument parser with quote handling and no shell evaluation.
+- UI typecheck project and `ui:typecheck` script.
+- Complete documentation set: user guide, provider matrix, 30+ question FAQ, troubleshooting, security/privacy, architecture, development, testing, release and limitations.
+- Community files: contributing guide, code of conduct, security policy, issue and pull request templates.
+- CI coverage for backend and UI typecheck/build, full tests, package dry-run and production dependency audit.
+- Manual Windows desktop build workflow for the Tauri bundle.
+
+### Changed
+
+- Desktop UI serves a new design system with light and dark token sets, responsive layouts and accessible focus states.
+- Session actions distinguish stopping supervision from terminal cancellation.
+- Archive is available only where it is safe: history rows without a live process or active recovery plan.
+- Settings reject values through the daemon's Zod schema and report when a restart is required.
+- Log viewer is opt-in and bounded; status updates remain SSE-driven.
+
+### Fixed
+
+- Control-plane client `body` typing no longer collides with `RequestInit`.
+- Provider argument display/parse round-trips quoted values.
+- Settings nested `defaults` merge preserves unrelated fields.
+
+### Verified
+
+- Focused UI, control-plane, argv and static-shell tests pass.
+- Backend and UI typechecks pass.
+- Full suite result is recorded in [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md).
+
+### Known limitations
+
+See [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md). In particular: natural live-provider quota recovery is not universally proven; Claude live post-quota completion and Cursor/Copilot runtime behaviour remain unverified here; the Windows installer is unsigned.
+
+## Earlier history
+
+The project previously iterated through quota classification, durable resume-op coordination, daemon identity fencing, native terminal supervision and an initial desktop companion. That history is preserved in git commits rather than reconstructed here.

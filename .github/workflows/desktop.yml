@@ -1,0 +1,71 @@
+name: Desktop bundle
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Build UI assets
+        run: npm run ui:build
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/tauri/src-tauri
+
+      - name: Build Tauri bundle
+        working-directory: desktop/tauri
+        run: npx --yes @tauri-apps/cli@2 build
+
+      - name: Version check
+        shell: pwsh
+        run: |
+          $exe = "desktop/tauri/src-tauri/target/release/limitless-resume-ui.exe"
+          if (-not (Test-Path $exe)) { throw "Desktop executable was not produced." }
+          (Get-Item $exe).VersionInfo.ProductVersion
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: limitless-resume-windows
+          path: |
+            desktop/tauri/src-tauri/target/release/limitless-resume-ui.exe
+            desktop/tauri/src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          Get-ChildItem "desktop/tauri/src-tauri/target/release/bundle/nsis/*.exe" |
+            ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)  $($_.Name)" } |
+            Set-Content -Path installer-sha256.txt
+          Get-Content installer-sha256.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-checksum
+          path: installer-sha256.txt
+          if-no-files-found: error
+
+# This workflow builds artifacts only. It does not sign, publish, create a
+# GitHub release, or push to a package registry.

@@ -39,8 +39,11 @@ export interface SessionRecord {
   taskRef?: string;
   taskPrompt?: string;
   providerVersion?: string;
-  resetBasis?: string;
   archivedAtMs?: number;
+  usageWindow?: number;
+  satisfiedResetAtMs?: number;
+  budgetExpiresAtMs?: number;
+  resumeOpState?: string;
 }
 
 export interface Health {
@@ -79,9 +82,12 @@ export interface ProviderInfo {
   error?: string;
 }
 
-async function req<T>(path: string, init?: RequestInit & { method?: string; body?: unknown }): Promise<T> {
-  const opts: RequestInit = { ...init, headers: { "content-type": "application/json", ...(init?.headers ?? {}) } };
-  if (opts.body !== undefined && typeof opts.body !== "string") (opts as { body: unknown }).body = JSON.stringify(opts.body);
+interface RequestOptions extends Omit<RequestInit, "body"> { body?: unknown }
+
+async function req<T>(path: string, init?: RequestOptions): Promise<T> {
+  const { body, headers, ...rest } = init ?? {};
+  const opts: RequestInit = { ...rest, headers: { "content-type": "application/json", ...(headers ?? {}) } };
+  if (body !== undefined) opts.body = JSON.stringify(body);
   const r = await fetch(path, opts);
   const text = await r.text();
   const data: unknown = text ? JSON.parse(text) : {};
@@ -97,6 +103,7 @@ export const api = {
   sessions: () => req<{ sessions: SessionRecord[]; nowMs: number }>("/api/sessions?includeArchived=1"),
   session: (id: string) => req<{ session: SessionRecord }>("/api/session/" + id),
   sessionEvents: (id: string) => req<{ events: Array<{ id: number; atMs: number; kind: string; confidence: number; source: string; summary: string }> }>("/api/session/" + id + "/events"),
+  sessionAudit: (id: string) => req<{ audit: Array<{ atMs: number; actor: string; action: string; detail?: string }> }>("/api/session/" + id + "/audit"),
   act: (id: string, action: "pause" | "resume" | "cancel") => req<{ ok: boolean; detail: string }>("/api/session/" + id + "/" + action, { method: "POST" }),
   setResetTime: (id: string, atMs: number) => req<{ ok: boolean; detail: string }>("/api/session/" + id + "/reset-time", {
     method: "POST",
@@ -112,6 +119,7 @@ export const api = {
     req<{ ok: boolean; detail: string }>("/api/open-folder", { method: "POST", body: { sessionId } }),
   settings: () => req<{ config: Record<string, unknown>; path: string }>("/api/settings"),
   patchSettings: (patch: Record<string, unknown>) => req<{ ok: boolean; note?: string }>("/api/settings", { method: "PATCH", body: patch }),
+  setAutostart: (enabled: boolean) => req<{ ok: boolean; detail: string }>("/api/autostart", { method: "POST", body: { enabled } }),
   providers: () => req<{ providers: ProviderInfo[]; nowMs: number }>("/api/providers"),
   logs: (id: string, after: number, limit = 300) => req<{ path: string | null; lines: string[]; nextOffset: number; total: number }>(`/api/logs/${id}?after=${after}&limit=${limit}`),
 };
