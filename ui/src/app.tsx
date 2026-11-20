@@ -62,6 +62,7 @@ function App() {
           <span class="dot" />{live ? "daemon connected" : "reconnecting…"}
           {health && <span> · pid {health.daemonPid}</span>}
           {health && <span style={health.db.ok ? "" : "color:var(--danger)"}> · db {health.db.ok ? "ok" : "DEGRADED"}</span>}
+          {health?.profile === "isolated" && <span style="color:var(--warn)"> · ISOLATED DB</span>}
         </div>
       </nav>
       <main>
@@ -98,6 +99,13 @@ const STATE_LABEL: Record<string, string> = {
 };
 
 const TERMINAL = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
+const READINESS_LABEL: Record<string, string> = {
+  "waiting-original-tui": "waiting for original TUI",
+  "agent-running": "agent running",
+  "quota-wait": "waiting for provider quota",
+  "needs-action": "needs action",
+  armed: "auto-recovery armed",
+};
 
 /* ------------------------------------------------------------ overview */
 
@@ -182,6 +190,24 @@ function Overview(props: { sessions: SessionRecord[]; health?: Health; now: numb
       <p class="sub">Only verified live agent processes are counted as running. Parked and historical sessions are separated from active work.</p>
       {props.health && !props.health.db.ok && (
         <div class="err-banner">State database degraded: {props.health.db.detail}. Supervision keeps its plan but continuations do not launch until it recovers.</div>
+      )}
+      {props.health && (
+        <details class="card" style="margin-bottom:14px">
+          <summary style="cursor:pointer;color:var(--text-dim);font-size:12.5px">
+            Runtime identity · {props.health.profile === "isolated" ? "ISOLATED PROFILE" : "default profile"} · {props.health.totalSessions ?? "?"} persisted sessions
+          </summary>
+          <dl class="kv" style="margin-top:10px">
+            <dt>Daemon</dt><dd>pid {props.health.daemonPid} · {props.health.daemonExecutable ?? "unknown executable"}</dd>
+            <dt>Daemon script</dt><dd>{props.health.daemonScript ?? "—"}</dd>
+            <dt>Version / UI server</dt><dd>{props.health.version ?? "unknown"} · 127.0.0.1:{props.health.uiPort ?? "?"}</dd>
+            <dt>State database</dt><dd>{props.health.statePath ?? "unknown"} · {props.health.db.ok ? "ok" : "DEGRADED"}</dd>
+            <dt>Configuration</dt><dd>{props.health.configPath || "(default)"}</dd>
+            <dt>Session totals</dt><dd>{props.health.totalSessions ?? 0} persisted · {props.health.counts.history} terminal/archived rows in history</dd>
+          </dl>
+          {props.health.profile === "isolated" && (
+            <p class="hint" style="color:var(--warn)">This UI is connected to an ISOLATED state database, not the default profile. Sessions and counts here are test/temporary and will not appear in the default CLI.</p>
+          )}
+        </details>
       )}
       <div class="counters">
         <div class="card counter"><div class="num">{counts.running}</div><div class="lbl">Running agents</div></div>
@@ -268,23 +294,23 @@ function SessionCard(props: {
     <div class="card clickable" onClick={open}>
       <table class="grid"><tbody>
         <tr>
-          <td style={{ width: props.selectable ? "25%" : "27%" }}>
+          <td style={{ width: "26%" }}>
             {props.selectable && <input type="checkbox" checked={!!props.selected} onClick={e => e.stopPropagation()} onChange={() => props.toggle?.()} style={{ width: "auto", marginRight: 8 }} />}
             <b>{s.displayName}</b>{" "}
             <span class="mono" style="color:var(--text-faint)">{s.workspace.split(/[\\/]/).pop() || s.workspace}</span>
             {st?.agentRunning && <div class="mono" style="font-size:11.5px;color:var(--text-faint)">process running{st.childPid ? ` (pid ${st.childPid})` : ""}</div>}
+            <div class="mono" style="font-size:11.5px;color:var(--text-faint)">{s.resumeCount} resumes · {s.retryCount} retries</div>
           </td>
-          <td style={{ width: "12%" }}>
+          <td style={{ width: "16%" }}>
             <span class={"badge " + s.state}>{STATE_LABEL[s.state] ?? s.state}</span>
-            {st?.recoveryArmed && <div><span class="badge COMPLETED" style="font-size:10.5px">{st.estimatedNextCheck ? "estimated check armed" : "auto-resume armed"}</span></div>}
-            {st?.needsUser && <div><span class="badge WAITING_FOR_USER" style="font-size:10.5px">needs you</span></div>}
+            {st?.recoveryArmed && <div><span class="badge COMPLETED" style="font-size:10.5px">{st.readiness === "waiting-original-tui" ? "waiting for original TUI" : st.estimatedNextCheck ? "estimated check armed" : "auto-resume armed"}</span></div>}
+            {st?.needsUser && !st?.recoveryArmed && <div><span class="badge WAITING_FOR_USER" style="font-size:10.5px">{READINESS_LABEL[st.readiness ?? ""] ?? "needs you"}</span></div>}
             {s.archivedAtMs && <div><span class="badge" style="font-size:10.5px">archived</span></div>}
           </td>
-          <td style={{ width: "31%" }}>{nextAction(s, now)}</td>
-          <td style={{ width: "11%" }} class="mono">{s.resumeCount} resumes · {s.retryCount} retries</td>
-          <td style={{ width: "21%", textAlign: "right" }}>
+          <td style={{ width: "34%" }}>{nextAction(s, now)}</td>
+          <td style={{ width: "24%", textAlign: "right" }}>
             <span class="actions">
-              {st?.needsUser && !TERMINAL.has(s.state) && <button class="btn primary sm" onClick={e => void act("resume", e)}>Resume now</button>}
+              {st?.needsUser && !TERMINAL.has(s.state) && st.readiness !== "waiting-original-tui" && <button class="btn primary sm" onClick={e => void act("resume", e)}>Resume now</button>}
               {(kind === "quota-time" || s.state === "PAUSED") && !TERMINAL.has(s.state) && <button class="btn sm" onClick={e => { e.stopPropagation(); setShowReset(v => !v); }}>Set reset time</button>}
               {(kind === "live-child" || kind === "auth" || kind === "approval") && <button class="btn sm" onClick={copyInstructions}>Instructions</button>}
               <button class="btn sm" disabled={TERMINAL.has(s.state) || s.state === "PAUSED"} onClick={e => void act("pause", e)}>Pause</button>
@@ -294,13 +320,13 @@ function SessionCard(props: {
           </td>
         </tr>
         {st?.needsUser && (
-          <tr><td colspan={5} class="intervention">
+          <tr><td colspan={4} class="intervention">
             <b>{kind === "quota-time" ? "Quota time unavailable" : kind === "live-child" ? "Original TUI still running" : kind === "identity" ? "Conversation identity missing" : kind === "auth" ? "Authentication required" : kind === "approval" ? "Approval required" : "Intervention required"}</b>
             {" — "}{st.recoveryNote}
           </td></tr>
         )}
         {showReset && (
-          <tr><td colspan={5} onClick={e => e.stopPropagation()}>
+          <tr><td colspan={4} onClick={e => e.stopPropagation()}>
             <div class="reset-form">
               <b>Set a reset time you have verified</b>
               <span class="hint">This is recorded as user-provided, never provider-confirmed. Timezone: {Intl.DateTimeFormat().resolvedOptions().timeZone}.</span>
@@ -312,13 +338,14 @@ function SessionCard(props: {
             </div>
           </td></tr>
         )}
-        {s.lastError && <tr><td colspan={5} class="mono" style="color:var(--danger);font-size:12px">{s.lastError}</td></tr>}
+        {s.lastError && <tr><td colspan={4} class="mono" style="color:var(--danger);font-size:12px">{s.lastError}</td></tr>}
       </tbody></table>
     </div>
   );
 }
 
 function nextAction(s: SessionRecord, now: number): JSX.Element | string {
+  if (s.status?.readiness === "waiting-original-tui") return s.status.recoveryNote;
   if (s.state === "WAITING_FOR_RESET" && s.nextWakeAtMs) {
     const left = s.nextWakeAtMs - now;
     if (s.status && !s.status.recoveryArmed) return s.status.recoveryNote;
@@ -353,6 +380,14 @@ function SessionDetail(props: { id: string; now: number; nav: Nav; setBanner: Ba
     catch (e) { props.setBanner({ kind: "err", text: e instanceof Error ? e.message : String(e) }); }
     load();
   };
+  const openProject = async () => {
+    try { const r = await api.openFolder(s.id); props.setBanner({ kind: "ok", text: r.detail }); }
+    catch (e) { props.setBanner({ kind: "err", text: e instanceof Error ? e.message : String(e) }); }
+  };
+  const reconnectCommand = `limitless resume ${s.id}`;
+  const copyReconnect = () => void navigator.clipboard.writeText(reconnectCommand)
+    .then(() => props.setBanner({ kind: "ok", text: `Copied: ${reconnectCommand}` }))
+    .catch(e => props.setBanner({ kind: "err", text: e instanceof Error ? e.message : String(e) }));
 
   return (
     <div class="page">
@@ -385,8 +420,10 @@ function SessionDetail(props: { id: string; now: number; nav: Nav; setBanner: Ba
 
       <div class="actions" style="margin:14px 0">
         <button class="btn" disabled={TERMINAL.has(s.state) || s.state === "PAUSED"} onClick={() => void doAct("pause")}>Pause</button>
-        <button class="btn primary" disabled={TERMINAL.has(s.state)} onClick={() => void doAct("resume")}>Resume now</button>
+        <button class="btn primary" disabled={TERMINAL.has(s.state) || s.status?.readiness === "waiting-original-tui"} title={s.status?.readiness === "waiting-original-tui" ? "The original TUI is still running; close it or enable the explicit idle handoff first." : undefined} onClick={() => void doAct("resume")}>Resume now</button>
         <button class="btn danger" disabled={TERMINAL.has(s.state)} onClick={() => void doAct("cancel")}>Cancel</button>
+        <button class="btn" onClick={() => void openProject()}>Open project folder</button>
+        <button class="btn" onClick={copyReconnect}>Copy reconnect command</button>
         <span style="flex:1" />
         <button class="btn" onClick={() => setShowLogs(v => !v)}>{showLogs ? "Hide" : "Show"} agent log</button>
       </div>
@@ -458,17 +495,25 @@ function LogViewer(props: { id: string }) {
 function Launcher(props: { nav: Nav; setBanner: BannerSetter }) {
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [provider, setProvider] = useState("codex");
-  const [mode, setMode] = useState<"unattended" | "interactive">("unattended");
+  const [mode, setMode] = useState<"native" | "unattended">("native");
   const [workspace, setWorkspace] = useState("");
   const [prompt, setPrompt] = useState("");
   const [args, setArgs] = useState("");
   const [budgetMin, setBudgetMin] = useState("");
   const [noReset, setNoReset] = useState(true);
+  const [autoResume, setAutoResume] = useState(false);
+  const [reopenTui, setReopenTui] = useState(false);
+  const [handoffOpenTui, setHandoffOpenTui] = useState(false);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     void api.providers().then(r => setProviders(r.providers.filter(p => p.installed !== false && p.enabled !== false)));
-    void api.settings().then(r => setNoReset((r.config as any)?.retry?.autoResumeWithoutReset !== false)).catch(() => {});
+    void api.settings().then(r => {
+      setNoReset((r.config as any)?.retry?.autoResumeWithoutReset !== false);
+      setAutoResume((r.config as any)?.autoResume === true);
+      setReopenTui((r.config as any)?.resume?.reopenTui === true);
+      setHandoffOpenTui((r.config as any)?.resume?.handoffOpenTui === true);
+    }).catch(() => {});
   }, []);
 
   const launch = async () => {
@@ -485,8 +530,21 @@ function Launcher(props: { nav: Nav; setBanner: BannerSetter }) {
     setBusy(false);
   };
 
+  const openNativeTerminal = async () => {
+    if (!workspace.trim()) { props.setBanner({ kind: "err", text: "Choose the project directory first." }); return; }
+    setBusy(true);
+    try {
+      const adapterArgs = args.split(/\s+/).filter(Boolean);
+      const r = await api.openTerminal({ provider, workspace: workspace.trim(), adapterArgs: adapterArgs.length ? adapterArgs : undefined });
+      props.setBanner({ kind: r.ok ? "ok" : "err", text: r.detail });
+    } catch (e) {
+      props.setBanner({ kind: "err", text: e instanceof Error ? e.message : String(e) });
+    }
+    setBusy(false);
+  };
+
   const interactiveCmd = `limitless run --provider ${provider} --workspace "${workspace || "<project>"}"${args.trim() ? ` -- ${args.trim()}` : ""}`;
-  const copyCmd = () => void navigator.clipboard.writeText(interactiveCmd).then(() => props.setBanner({ kind: "ok", text: "Interactive command copied. Run it in your own terminal; this window remains a viewer." }));
+  const copyCmd = () => void navigator.clipboard.writeText(interactiveCmd).then(() => props.setBanner({ kind: "ok", text: "Native-terminal command copied. Run it in your own terminal; this window remains a viewer." }));
   const patchNoReset = async (checked: boolean) => {
     setNoReset(checked);
     try {
@@ -503,26 +561,29 @@ function Launcher(props: { nav: Nav; setBanner: BannerSetter }) {
   return (
     <div class="page">
       <h1>New session</h1>
-      <p class="sub">Select agent → project → task → start. Unattended is the default because it can actually recover without a terminal staying open.</p>
+      <p class="sub">Open the provider's normal interactive CLI in a real terminal. No task prompt is required; chat, slash commands, model switching, and approvals work as usual while LIMITLESS RESUME supervises the same process.</p>
 
       <div class="mode-grid">
-        <button class={"mode-card" + (mode === "unattended" ? " selected" : "")} onClick={() => setMode("unattended")}>
-          <b>Unattended Automation <span class="badge COMPLETED">Recommended</span></b>
-          <span>Supervised headless agent with an exact provider session, background execution, and bounded retries after quota resets.</span>
+        <button class={"mode-card" + (mode === "native" ? " selected" : "")} onClick={() => setMode("native")}>
+          <b>Native Interactive CLI <span class="badge COMPLETED">Primary</span></b>
+          <span>Choose provider and project, then open the real Codex/Claude/Gemini TUI in Windows Terminal. Work for hours; supervision watches quota and preserves the exact conversation.</span>
         </button>
-        <button class={"mode-card" + (mode === "interactive" ? " selected" : "")} onClick={() => setMode("interactive")}>
-          <b>Interactive Terminal</b>
-          <span>Native provider TUI in your terminal. If it stays open while quota-blocked, automation cannot safely start a second agent on that conversation.</span>
+        <button class={"mode-card" + (mode === "unattended" ? " selected" : "")} onClick={() => setMode("unattended")}>
+          <b>Unattended Automation</b>
+          <span>Optional headless task with a predefined prompt. No terminal is needed while it runs, and bounded retries can continue it after quota resets.</span>
         </button>
       </div>
 
-      {mode === "interactive" && (
+      {mode === "native" && (
         <div class="card notice">
-          <b>Interactive mode runs in your terminal, not inside this window.</b>
-          <p class="hint">The supervisor never injects keystrokes into a live TUI. If Codex reports a quota while the TUI remains open, the saved exact-session plan waits for you to close that process; it then resumes automatically. If you want unattended recovery without that manual close, choose Unattended Automation.</p>
+          <b>The TUI opens in your terminal, not inside this window.</b>
+          <p class="hint">Closing this desktop window never ends the terminal session. Auto-resume is {autoResume ? "enabled" : "OFF — enable it in Settings or launch with --auto-resume"}. {handoffOpenTui ? "Verified idle handoff is enabled: after a quota block and a quiet period, the supervisor can replace that one TUI with the same exact conversation." : "If the TUI stays open when quota is exhausted, no duplicate agent is started; close it when safe or enable the explicit idle handoff in Settings."}</p>
           <div class="row">
             <input class="mono" readonly value={interactiveCmd} onFocus={e => (e.target as HTMLInputElement).select()} />
-            <button class="btn primary" onClick={copyCmd}>Copy terminal command</button>
+            <button class="btn primary" disabled={busy || !workspace.trim()} onClick={() => void openNativeTerminal()}>
+              {busy ? "Opening…" : "Open native terminal"}
+            </button>
+            <button class="btn" onClick={copyCmd}>Copy command</button>
           </div>
         </div>
       )}
@@ -541,10 +602,12 @@ function Launcher(props: { nav: Nav; setBanner: BannerSetter }) {
               onInput={e => setWorkspace((e.target as HTMLInputElement).value)} />
           </label>
         </div>
-        <label class="field"><span>Task</span>
-          <textarea rows={3} value={prompt} placeholder="e.g. Refactor the auth module and add tests"
-            onInput={e => setPrompt((e.target as HTMLTextAreaElement).value)} />
-        </label>
+        {mode === "unattended" && (
+          <label class="field"><span>Task (required for unattended mode)</span>
+            <textarea rows={3} value={prompt} placeholder="e.g. Refactor the auth module and add tests"
+              onInput={e => setPrompt((e.target as HTMLTextAreaElement).value)} />
+          </label>
+        )}
 
         <label class="field checkbox-line">
           <input type="checkbox" checked={noReset} onChange={e => void patchNoReset((e.target as HTMLInputElement).checked)} style={{ width: "auto" }} />
@@ -557,7 +620,7 @@ function Launcher(props: { nav: Nav; setBanner: BannerSetter }) {
             <label class="field"><span>Provider arguments (forwarded exactly)</span>
               <input type="text" class="mono" value={args} placeholder="--yolo   or   --model gpt-5.2 --search"
                 onInput={e => setArgs((e.target as HTMLInputElement).value)} />
-              <div class="hint"><b style="color:var(--warn)">--yolo bypasses provider approvals & sandboxing.</b> Only use it deliberately in an isolated environment.</div>
+              <div class="hint"><b style={{ color: "var(--warn)" }}>--yolo bypasses provider approvals & sandboxing.</b> Only use it deliberately in an isolated environment.</div>
             </label>
             <label class="field"><span>Unattended budget (minutes, optional)</span>
               <input type="number" min="1" value={budgetMin} placeholder="daemon default"
@@ -572,9 +635,11 @@ function Launcher(props: { nav: Nav; setBanner: BannerSetter }) {
               {busy ? "Starting…" : "Start unattended session"}
             </button>
           ) : (
-            <button class="btn primary" onClick={copyCmd}>Copy terminal command</button>
+            <button class="btn primary" disabled={busy || !provider || !workspace.trim()} onClick={() => void openNativeTerminal()}>
+              {busy ? "Opening…" : "Open native terminal"}
+            </button>
           )}
-          <span class="hint">Auto-resume still requires the Settings toggle. Interactive and unattended are not operationally identical.</span>
+          <span class="hint">Native TUI and headless unattended are different workflows. Auto-resume uses the Settings authorization; the desktop window is only a viewer/controller.</span>
         </div>
       </div>
     </div>
@@ -673,6 +738,16 @@ function Settings(props: { setBanner: BannerSetter }) {
         <label class="field">
           <input type="checkbox" checked={!!config.autoResume} onChange={e => void patch({ autoResume: (e.target as HTMLInputElement).checked })} style={{ width: "auto" }} />
           {" "}Automatic resumption after quota resets (explicit opt-in).
+        </label>
+        <label class="field checkbox-line">
+          <input type="checkbox" checked={config.resume?.reopenTui === true}
+            onChange={e => void patch({ resume: { ...config.resume, reopenTui: (e.target as HTMLInputElement).checked } })} style={{ width: "auto" }} />
+          <span><b>Reopen the native TUI after a quota reset.</b> The exact provider conversation is reopened in this terminal instead of a hidden headless continuation.</span>
+        </label>
+        <label class="field checkbox-line">
+          <input type="checkbox" checked={config.resume?.handoffOpenTui === true}
+            onChange={e => void patch({ resume: { ...config.resume, handoffOpenTui: (e.target as HTMLInputElement).checked, ...(e.target as HTMLInputElement).checked ? { reopenTui: true } : {} } })} style={{ width: "auto" }} />
+          <span><b>Explicit safe handoff for an open, quota-blocked TUI.</b> Only after verified quota evidence and a configurable quiet period (default 60s). It tree-kills that one TUI, verifies it is dead, then reopens the exact conversation. Never runs during output or approval. This is the only mode that can recover while you left the original TUI open.</span>
         </label>
         <div class="row">
           <label class="field"><span>Safety margin after provider reset time (ms)</span>

@@ -55,6 +55,8 @@ interface RunOpts extends Record<string, unknown> {
   autoResume?: boolean;
   /** Explicit per-invocation choice from the wizard; overrides the saved config either way. */
   reopenTui?: boolean;
+  /** Explicit opt-in: verified idle quota handoff for an already-open TUI. */
+  handoffOpenTui?: boolean;
 }
 
 /**
@@ -100,6 +102,9 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
     config.resume = { ...config.resume, reopenTui: cmdOpts.reopenTui };
   } else if (program.opts().reopenTui === true) {
     config.resume = { ...config.resume, reopenTui: true };
+  }
+  if (cmdOpts.handoffOpenTui === true || program.opts().handoffOpenTui === true) {
+    config.resume = { ...config.resume, handoffOpenTui: true, reopenTui: true };
   }
   const workspace = String(cmdOpts.workspace ?? process.cwd());
   const prompt = cmdOpts.prompt as string | undefined;
@@ -372,7 +377,8 @@ export function buildProgram(): Command {
     .option("--state-file <path>", "SQLite state database path (overrides config)")
     .option("--config <path>", "config file to load")
     .option("--auto-resume", "enable automatic resumption for this invocation (explicit opt-in)")
-    .option("--reopen-tui", "re-open the agent's interactive TUI when an automatic resume fires (opt-in)");
+    .option("--reopen-tui", "re-open the agent's interactive TUI when an automatic resume fires (opt-in)")
+    .option("--handoff-open-tui", "EXPLICIT OPT-IN: after a verified idle quota block, terminate that TUI and reopen the exact conversation (never during output)");
 
   /* ---------------- guided launch (bare `limitless`) ---------------- */
   program
@@ -831,8 +837,9 @@ export function buildProgram(): Command {
     // 4–7. Database accessibility, WAL, concurrent write, stale-owner state
     const st = loadOrCreateStore(program.opts().stateFile ?? config.stateFile, true);
     try {
-      const sessions = st.findSessions();
-      ok(`state db: ${st.file} (${sessions.length} sessions; mode: read-only probe)`);
+      const activeSessions = st.findSessions();
+      const allSessions = st.findSessions({ includeArchived: true });
+      ok(`state db: ${st.file} (${allSessions.length} persisted sessions, ${activeSessions.length} active/unarchived; mode: read-only probe)`);
       // 4/5. Data-level sanity reads through the same engine the supervisor uses.
       if (st.tailAudit(1).length === 0) console.log("- no audit history yet (fresh install is fine)");
       // 6. Concurrency sanity: two read probes in a row must not block (display commands never take write locks).
@@ -1125,7 +1132,7 @@ async function controlSession(
   }
   const mgr = new SessionManager(config, store, new RealClock(), makeLogger(config));
   try {
-    if (action === "cancel") await mgr.cancel(id);
+    if (action === "cancel") await mgr.cancel(id, { source: "CLI cancel/stop command" });
     else await mgr.pause(id);
   } catch (e) {
     return { ok: false, detail: e instanceof Error ? e.message : String(e) };
@@ -1150,8 +1157,8 @@ function hoistGlobals(argv: string[]): string[] {
   const user = argv.slice(pre.length);
   const globals: string[] = [];
   const rest: string[] = [];
-  const globalFlags = new Set(["--config", "--state-file", "--auto-resume", "--reopen-tui"]);
-  const booleanGlobals = new Set(["--auto-resume", "--reopen-tui"]);
+  const globalFlags = new Set(["--config", "--state-file", "--auto-resume", "--reopen-tui", "--handoff-open-tui"]);
+  const booleanGlobals = new Set(["--auto-resume", "--reopen-tui", "--handoff-open-tui"]);
   let i = 0;
   while (i < user.length) {
     const a = user[i];

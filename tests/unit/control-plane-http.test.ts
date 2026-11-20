@@ -41,6 +41,11 @@ beforeAll(async () => {
     },
     providerDiagnostics: async () => [{ provider: "codex", probe: "test" }],
     daemonPid: () => 4242,
+    version: "0.1.1-test",
+    statePath: join(root, "state.db"),
+    defaultStatePath: join(root, "default-state.db"),
+    openTerminal: async spec => ({ ok: true, detail: `terminal mock for ${spec.provider} in ${spec.workspace}` }),
+    openFolder: async workspace => ({ ok: true, detail: `folder mock for ${workspace}` }),
   };
   handle = await startControlPlane(deps, { port: 0, log: () => {} });
   port = handle.port;
@@ -135,8 +140,16 @@ describe("api surface", () => {
     const j = (await r.json()) as {
       daemonPid: number; counts: Record<string, number>;
       db: { ok: boolean; detail: string }; supervision: Record<string, boolean>;
+      version: string; statePath: string; defaultStatePath: string; profile: string;
+      configPath: string; totalSessions: number; uiPort: number;
     };
     expect(j.daemonPid).toBe(4242);
+    expect(j.version).toBe("0.1.1-test");
+    expect(j.statePath).toBe(store.file);
+    expect(j.profile).toBe("isolated");
+    expect(j.configPath).toBe(cfgPath());
+    expect(j.totalSessions).toBeGreaterThanOrEqual(2);
+    expect(j.uiPort).toBe(port);
     // No verified children exist for these freshly-created rows, so none may be
     // reported as running. The old `active` counter collapsed parked sessions.
     expect(j.counts.running).toBe(0);
@@ -189,6 +202,39 @@ describe("api surface", () => {
     const j = (await r.json()) as { ok: boolean };
     expect(r.status).toBe(200);
     expect(j.ok).toBe(true);
+  });
+
+  it("native-terminal launch goes through the same provider/workspace validation and reports the real result", async () => {
+    let received: unknown;
+    const saved = deps.openTerminal!;
+    (deps as { openTerminal: NonNullable<ControlPlaneDeps["openTerminal"]> }).openTerminal = async spec => { received = spec; return { ok: true, detail: "terminal mock opened" }; };
+    const r = await fetch(base("/api/launch-terminal"), {
+      method: "POST", headers: { ...B(), "content-type": "application/json" },
+      body: JSON.stringify({ provider: "codex", workspace: "C:/project with spaces", adapterArgs: ["--yolo"] }),
+    });
+    expect(r.status).toBe(200);
+    expect(await r.json()).toMatchObject({ ok: true, detail: "terminal mock opened" });
+    expect(received).toMatchObject({ provider: "codex", workspace: "C:/project with spaces", adapterArgs: ["--yolo"] });
+    (deps as { openTerminal: NonNullable<ControlPlaneDeps["openTerminal"]> }).openTerminal = saved;
+  });
+
+  it("open-folder resolves the workspace from the SESSION, not an arbitrary path", async () => {
+    let received = "";
+    const saved = deps.openFolder!;
+    (deps as { openFolder: NonNullable<ControlPlaneDeps["openFolder"]> }).openFolder = async workspace => { received = workspace; return { ok: true, detail: "folder mock opened" }; };
+    const id = sess();
+    const r = await fetch(base("/api/open-folder"), {
+      method: "POST", headers: { ...B(), "content-type": "application/json" },
+      body: JSON.stringify({ sessionId: id, workspace: "C:/somewhere/else" }),
+    });
+    expect(r.status).toBe(200);
+    expect(received).toBe(store.getSession(id)!.workspace);
+    const missing = await fetch(base("/api/open-folder"), {
+      method: "POST", headers: { ...B(), "content-type": "application/json" },
+      body: JSON.stringify({ sessionId: "does-not-exist", workspace: "C:/anywhere" }),
+    });
+    expect(missing.status).toBe(404);
+    (deps as { openFolder: NonNullable<ControlPlaneDeps["openFolder"]> }).openFolder = saved;
   });
 
   it("launch validation: missing provider/workspace are 400", async () => {

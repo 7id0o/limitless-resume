@@ -36,6 +36,8 @@ export interface SupervisionPolicy {
   dryRun: boolean;
   /** Authorized bounded checking when a verified quota has no reset timestamp. */
   noResetAutomatic?: boolean;
+  /** Explicit opt-in idle quota-blocked TUI handoff/reopen. */
+  handoffOpenTui?: boolean;
 }
 
 export interface SessionStatus {
@@ -44,6 +46,8 @@ export interface SessionStatus {
   childPid?: number;
   /** Automatic continuation is genuinely possible with the current policy. */
   recoveryArmed: boolean;
+  /** Honest readiness label; never collapse a live TUI into generic "Needs you". */
+  readiness?: "armed" | "waiting-original-tui" | "agent-running" | "quota-wait" | "needs-action" | "terminal";
   /** Why it is (not) armed — always populated for waiting sessions. */
   recoveryNote: string;
   /** A human must act before this session can progress. */
@@ -135,6 +139,7 @@ export function deriveSessionStatus(
       agentRunning,
       childPid,
       recoveryArmed: false,
+      readiness: "needs-action",
       recoveryNote: note,
       needsUser: true,
       needsKind: kind,
@@ -176,9 +181,22 @@ export function deriveSessionStatus(
         recoveryNote: "Not armed: this is an estimated check, but conservative no-reset retries are disabled. Enable them or enter a verified reset time.",
       };
     }
+    if (childAlive) {
+      return {
+        ...base,
+        recoveryArmed: true,
+        readiness: "waiting-original-tui",
+        needsUser: policy.handoffOpenTui !== true,
+        needsKind: policy.handoffOpenTui === true ? undefined : "live-child",
+        recoveryNote: policy.handoffOpenTui === true
+          ? "Quota plan is scheduled. The original TUI is still running; because verified idle handoff is explicitly enabled, the supervisor may replace that one quota-blocked process after a quiet period and reopen the exact conversation. It will not act while the agent is producing output."
+          : "Quota plan is scheduled, but the original TUI is still running. No duplicate agent will start. Close that TUI when safe for automatic resume; enable the explicit idle handoff option if you want the supervisor to replace a verified quota-blocked TUI.",
+      };
+    }
     return {
       ...base,
       recoveryArmed: true,
+      readiness: "armed",
       recoveryNote: estimatedNextCheck
         ? "Armed with an ESTIMATED next check: the provider did not state a reset time. This is conservative, bounded, and will be replaced by any authoritative reset discovered later."
         : rec.resetBasis === "user-provided"
@@ -194,6 +212,7 @@ export function deriveSessionStatus(
       agentRunning,
       childPid,
       recoveryArmed: false,
+      readiness: "agent-running",
       recoveryNote: agentRunning
         ? "Agent process is running. If it reports a quota limit, a recovery plan is scheduled automatically."
         : "State says running, but no verified agent process is attached. Recovery will re-check this session.",
@@ -207,6 +226,7 @@ export function deriveSessionStatus(
     agentRunning: false,
     childPid: undefined,
     recoveryArmed: false,
+    readiness: "terminal",
     recoveryNote: "Task reached a terminal state; nothing is scheduled.",
     needsUser: false,
     estimatedNextCheck,

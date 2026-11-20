@@ -249,32 +249,41 @@ export class SessionManager {
     return { ok: true, detail: `scheduled at ${new Date(wake).toLocaleString()} — user-provided, not provider-confirmed` };
   }
 
-  async cancel(id: string): Promise<void> {
+  async cancel(id: string, opts: { source?: string } = {}): Promise<void> {
     const rec = this.store.getSession(id);
     if (!rec) throw new Error(`session not found: ${id}`);
     if (isTerminal(rec.state)) throw new Error(`session already terminal (${rec.state})`);
+    const source = opts.source ?? "explicit user request";
+    const reason = `cancelled by explicit user request (${source})`;
+    this.store.audit("cancel-requested", `session=${id} actor=user source=${source} child=${rec.detachPid ?? "none"}; explicit cancellation, not inferred from an exit`);
     const sup = this.supervisors.get(id);
-    if (sup) {
-      // Authoritative teardown through the owning supervisor, VERIFIED: the
-      // state moves to CANCELLED only after the child tree is provably gone.
-      const r = await sup.forceStop("CANCELLED", "cancelled by user");
-      this.supervisors.delete(id);
-      if (!r.verified) throw new Error(`termination not verified: ${r.detail}`);
-      return;
-    }
-    this.scheduler.cancel(id);
-    // Tear down any stray child a dead supervisor left behind — verified.
-    if (rec.detachPid && isPidAlive(rec.detachPid)) {
-      const k = await killTreePid(rec.detachPid, 5_000);
-      if (!k.killed) {
-        this.store.audit("cancel-unverified", `session=${id} child pid ${rec.detachPid} survived: ${k.detail}`);
-        throw new Error(`child pid ${rec.detachPid} survived termination: ${k.detail}; session state left at ${rec.state}`);
+    try {
+      if (sup) {
+        // Authoritative teardown through the owning supervisor, VERIFIED: the
+        // state moves to CANCELLED only after the child tree is provably gone.
+        const r = await sup.forceStop("CANCELLED", reason);
+        this.supervisors.delete(id);
+        if (!r.verified) throw new Error(`termination not verified: ${r.detail}`);
+        return;
       }
-      this.store.updateSession(id, { detachPid: undefined });
+      this.scheduler.cancel(id);
+      // Tear down any stray child a dead supervisor left behind — verified.
+      if (rec.detachPid && isPidAlive(rec.detachPid)) {
+        const k = await killTreePid(rec.detachPid, 5_000);
+        if (!k.killed) {
+          this.store.audit("cancel-unverified", `session=${id} source=${source} child pid ${rec.detachPid} survived: ${k.detail}`);
+          throw new Error(`child pid ${rec.detachPid} survived termination: ${k.detail}; session state left at ${rec.state}`);
+        }
+        this.store.updateSession(id, { detachPid: undefined });
+        this.store.audit("cancel-child-terminated", `session=${id} source=${source} pid=${rec.detachPid} verified dead`);
+      }
+      this.store.updateSession(id, { state: "CANCELLED", stateReason: reason, nextWakeAtMs: undefined, wakeReason: undefined, manualWake: false });
+      this.store.releaseSession(id);
+      this.store.audit("cancel", `session=${id} source=${source} actor=user outcome=CANCELLED`);
+    } catch (e) {
+      this.store.audit("cancel-failed", `session=${id} source=${source} actor=user state=${this.store.getSession(id)?.state ?? "unknown"}: ${e instanceof Error ? e.message : String(e)}`);
+      throw e;
     }
-    this.store.updateSession(id, { state: "CANCELLED", stateReason: "cancelled by user", nextWakeAtMs: undefined, wakeReason: undefined, manualWake: false });
-    this.store.releaseSession(id);
-    this.store.audit("cancel", `session=${id}`);
   }
 
   /* ---------- background (detach) ---------- */

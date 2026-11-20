@@ -94,7 +94,7 @@ export const PROVIDER_MATRIX: Record<string, ProviderMatrixEntry> = {
       autoResumeWhileTuiOpen: "LIMITED",
     },
     limitations: [
-      "A live full-screen TUI that already shows the quota notice is not injected into; the exact thread resumes after that TUI exits (or headlessly).",
+      "A live full-screen TUI is never injected into. By default the same thread resumes after that TUI exits; the explicit `resume.handoffOpenTui` opt-in can tree-kill a verified idle quota-blocked TUI and reopen the exact thread.",
     ],
     evidence: [
       "Real Codex 0.163.0 TUI E2E: quota park -> wake -> reopen exact thread -> continuation against a local fake endpoint (no billing).",

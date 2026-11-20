@@ -89,7 +89,16 @@ export const ConfigSchema = z.object({
      * terminal is still attached.
      */
     reopenTui: z.boolean().default(false),
-  }).default({ allowPtyInjection: false, requireVerifiedAvailability: true, reopenTui: false }),
+    /**
+     * Explicit opt-in safe handoff for an already-open, quota-blocked TUI:
+     * after a verified quota event and an idle window, terminate that one
+     * process tree (verified dead) and reopen the SAME exact conversation.
+     * Never used while the agent is producing output or awaiting approval.
+     */
+    handoffOpenTui: z.boolean().default(false),
+    /** Minimum quiet period after the quota notice before a handoff can act. */
+    handoffIdleMs: z.number().int().min(5_000).default(60_000),
+  }).default({ allowPtyInjection: false, requireVerifiedAvailability: true, reopenTui: false, handoffOpenTui: false, handoffIdleMs: 60_000 }),
 
   /**
    * Desktop UI companion (Phase 5/6):

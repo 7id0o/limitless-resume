@@ -1,19 +1,23 @@
 # LIMITLESS RESUME
 
-A local-first background supervisor that **automatically resumes AI coding agents after their usage/rate limits reset** — legitimately, without bypassing provider restrictions, rotating accounts, or touching undocumented private endpoints.
+A local-first supervisor for **native interactive coding-agent CLIs** that **automatically resumes the same conversation after a genuine usage/rate limit resets** — legitimately, without bypassing provider restrictions, rotating accounts, or touching undocumented private endpoints.
 
 > The purpose is *automatic continuity after legitimate quota availability returns* — not unlimited model access.
 
-```
-limitless run --provider codex     # supervise an interactive Codex session
-limitless run --provider claude    # supervise Claude Code
-limitless run --provider gemini    # supervise Gemini CLI
-limitless run --provider opencode  # supervise OpenCode (exact session id)
-limitless run --provider cursor    # Cursor Agent CLI (docs-only here: not installed)
-limitless run --provider copilot   # GitHub Copilot CLI (docs-only here)
+```powershell
+limitless codex                     # native Codex TUI, supervised
+limitless claude                    # native Claude Code TUI, supervised
+limitless gemini                    # native Gemini CLI TUI, supervised
+limitless opencode                  # native OpenCode TUI, supervised
+limitless cursor                    # Cursor Agent CLI (adapter present; not installed here)
+limitless copilot                   # GitHub Copilot CLI (adapter present; not installed here)
+
+limitless codex --auto-resume -- --yolo   # opt in to unattended recovery; provider args preserved
 ```
 
-When the agent reports a usage-limit interruption, LIMITLESS RESUME:
+`limitless <provider>` is the primary workflow. It opens the provider's real TUI in your terminal — colors, resize, raw input, slash commands, model selection, and approvals are the provider's own. Headless launches remain available as a secondary mode.
+
+When the agent reports a genuine usage-limit interruption, LIMITLESS RESUME:
 
 1. Records the exact session identity, workspace and interruption classification (persistently — it survives supervisor restarts).
 2. Extracts the provider's stated reset time (structured event, ISO 8601, `Retry-After`, or provider wall-clock text) or falls back to a conservative bounded policy — it never invents a time.
@@ -73,6 +77,8 @@ Key defaults (see `examples/limitless.config.json` for a full annotated example)
 | `maxUnattendedMs` | `86400000` | Hard cap on unattended operation per session |
 | `resume.resume.delivery` | `exec-resume` | Non-injective delivery via provider CLI |
 | `resume.allowPtyInjection` | `false` | PTY keystroke injection is a last resort, opt-in |
+| `resume.handoffOpenTui` | `false` | Opt-in: after a verified quota-blocked TUI is idle for `handoffIdleMs`, end that process tree and reopen the **same** conversation. Never used for an active agent. |
+| `resume.handoffIdleMs` | `60000` | Required quiet period before an idle TUI handoff (minimum 5s) |
 | `manualOnly` / `dryRun` | `false` | Safe operation modes |
 
 Automatic resumption requires **explicit opt-in**: either `autoResume: true` in config or the `--auto-resume` flag. Without it, the supervisor waits for you and says so.
@@ -88,15 +94,19 @@ limitless start    # same wizard, explicit command form
 
 The wizard lists the providers it finds (with versions), validates the workspace, and asks only the decisions that matter: the initial task (blank to type it in the TUI), whether to resume automatically after a limit reset, whether to reopen the TUI at reset, and whether to bypass approvals/sandboxing. It then launches through the exact same verified `limitless run` path. With no interactive terminal it prints the equivalent `run` command instead of hanging.
 
-### Supervise a fresh session (interactive)
+### Supervise a native interactive session
 
-```bash
-limitless run --provider codex                       # interactive TUI in current dir
-limitless run --provider claude --workspace C:\dev\api --prompt "fix the login bug"
-limitless run --provider gemini -- my extra --flags  # forwarded to the provider CLI
+```powershell
+limitless codex                                      # native TUI in current dir
+limitless claude --workspace C:\dev\api             # native TUI, no initial prompt required
+limitless gemini -- my extra --flags                 # provider arguments forwarded verbatim
 ```
 
-You interact with the agent normally; the supervisor watches the stream in the background and parks state across interruptions and exits.
+You interact with the agent normally; the supervisor watches the same child process and parks state across quota interruptions and exits. A normal TUI exit is **not** treated as completion or cancellation: the exact conversation is preserved for an explicit resume.
+
+### Cancellation semantics
+
+`CANCELLED` is written only when you explicitly cancel or stop (CLI command or the UI's explicit Cancel action), with the source and process outcome audited. Ctrl+C keeps the provider's own interrupt semantics. Closing the TUI, closing the desktop UI, a provider quota exit, and a daemon restart do not cancel the session. An interactive exit without an explicit cancel parks as `WAITING_FOR_USER` (or keeps its quota plan).
 
 ### Chat normally, continue automatically
 
@@ -112,7 +122,7 @@ Windows PowerShell 5.1 consumes a bare `--` before it reaches the npm shim; quot
 limitless codex --auto-resume '--' --yolo
 ```
 
-You get the normal Codex TUI. When the usage-limit message appears, **exit the TUI** (`Ctrl+C` twice or `/quit`). If it stays open, the supervisor parks in `WAITING_FOR_USER` instead of starting a second agent on the same conversation. After you exit, it waits for the reset and resumes the same thread automatically with its built-in continuation prompt — no message from you. By default the continuation runs headlessly; watch progress with `limitless status` / `limitless logs <id>`. The window title stays live for the whole run — a 24h `HH:MM:SS` clock plus the reset time and resume countdown. The supervisor filters the agent's own OSC window-title sequences out of the forwarded stream, so the TUI can no longer overwrite that title (colors, hyperlinks and all other terminal output pass through untouched); while parked between TUI generations the same clock and countdown are also drawn as a single line on stderr. For the same view in a second terminal run `limitless status --watch <id>`.
+You get the normal Codex TUI. When a genuine usage-limit message appears, leave the TUI open and let the supervisor handle it, or exit it when convenient. If it stays open, the default behavior parks in `WAITING_FOR_USER` (“waiting for original TUI”) instead of starting a second agent on the same conversation. After that process exits, the supervisor waits for the reset and resumes the same thread automatically with its built-in continuation prompt — no message from you. With the explicit opt-in `resume.handoffOpenTui=true` (and `resume.reopenTui=true`), a quota-blocked TUI that has produced no output for the configured quiet period is tree-killed, verified dead, and the exact same conversation is reopened after the reset. This is a supervised handoff, not keystroke injection, and is never applied to an active agent. The window title stays live for the whole run — a 24h `HH:MM:SS` clock plus the reset time and resume countdown. The supervisor filters the agent's own OSC window-title sequences out of the forwarded stream, so the TUI can no longer overwrite that title (colors, hyperlinks and all other terminal output pass through untouched); while parked between TUI generations the same clock and countdown are also drawn as a single line on stderr. For the same view in a second terminal run `limitless status --watch <id>`.
 
 Add `--reopen-tui` to reopen the provider TUI at reset time instead, so you can keep chatting in the same conversation:
 
@@ -165,7 +175,7 @@ limitless ui --web   # force the browser UI
 limitless ui --minimized   # launch the desktop shell minimized to the system tray
 ```
 
-The UI is a small Preact bundle (~34 KB, `ui/`) served ONLY on 127.0.0.1 by the control plane inside the owning daemon process. Features: live session table with pause/cancel controls, a session detail view (events, audit trail, log tail with offset paging and secret redaction), the launcher (provider × workspace × prompt), live-editable settings (validated by the same zod schema, requires-restart fields surfaced), and provider diagnostics. Live updates arrive over an SSE change feed (`/api/stream`) — the UI never polls.
+The UI is a small Preact bundle served ONLY on 127.0.0.1 by the control plane inside the owning daemon process. It is a companion to the native terminal, not a replacement. Features: live status/readiness labels, a session table with pause/resume/explicit-cancel controls, a detail view (events, audit trail, log tail, **Open project folder**, **Copy reconnect command**), a native launcher (**provider → project → open terminal**, no initial prompt required), optional headless mode, live-editable settings, and a diagnostics card showing daemon PID/executable/version, DB path, config path, profile, total persisted sessions, UI port, and DB health. Live updates arrive over an SSE change feed (`/api/stream`) — the UI never polls.
 
 Authentication: `limitless ui` performs the one-time handoff (60-second nonce) against the loopback control plane; the webview exchange is `/auth?t=<nonce> → HttpOnly cookie`. The long-lived token is never placed on a command line, link or URL, and cross-origin/DNS-rebinding requests are refused.
 
@@ -180,7 +190,7 @@ cd desktop/tauri && npx --yes @tauri-apps/cli@2 build
 
 The installer is unsigned: Windows SmartScreen/endpoint protection may warn, and some AV engines quarantine a freshly built binary. Release builds should be signed; never disable AV to work around it (see `docs/KNOWN_LIMITATIONS.md`).
 
-The UI distinguishes three different facts that are easy to confuse: **process running** (a verified agent child exists), **automatic recovery armed** (a wake is scheduled AND policy + conversation id make the continuation possible), and **needs you** (manual action required). A waiting session missing its conversation id, with auto-resume off, manual-only, or dry-run is shown as **not armed with the reason** — it never pretends recovery is ready. The sidebar/Overview also report state-database health; a degraded database raises an explicit warning.
+The UI distinguishes the facts that are easy to confuse: **agent running**, **auto-recovery ready**, **waiting for provider quota**, **waiting for the original TUI to exit**, **needs authentication/approval**, and **unrecoverable without user action**. A waiting session missing its conversation id, with auto-resume off, manual-only, or dry-run is shown as **not armed with the reason** — it never pretends recovery is ready. The sidebar/Overview also report state-database health, total persisted sessions and the exact profile/database in use; a non-default profile is labeled unmistakably.
 
 ```bash
 limitless pause <id>               # pause supervision (wake timer cancelled)

@@ -115,6 +115,10 @@ export class SessionSupervisor {
    * explicit resume (the safety rule for manually-parked sessions).
    */
   private resumeAfterLiveChildExit = false;
+  /** True only during an explicit, verified idle-quota TUI handoff. */
+  private handoffInProgress = false;
+  /** Last byte observed from the current child; gates the safe handoff. */
+  private lastAgentOutputAtMs = 0;
 
   /** Original task prompt (in-memory only). Set by the manager from RunSpec. */
   taskPrompt?: string;
@@ -292,10 +296,13 @@ export class SessionSupervisor {
     this.lineBuf = ""; // never carry a previous child's screen tail into a reattach
     this.tailKey = undefined;
     this.tailKeySince = 0;
+    this.lastAgentOutputAtMs = this.ctx.clock.nowMs();
+    this.handoffInProgress = false; // new validated generation is now owned here
 
     attach.onRaw(chunk => {
       if (token !== this.childToken) return;
       const s = String(chunk);
+      this.lastAgentOutputAtMs = this.ctx.clock.nowMs();
       this.outputBytes += s.length;
       // Interactive TUIs redraw heavily; classify per line but only react to strong signals.
       this.feedInteractiveText(s);
@@ -690,7 +697,11 @@ export class SessionSupervisor {
       return;
     }
     const target = req.action === "cancel" ? "CANCELLED" : "PAUSED";
-    const r = await this.forceStop(target, `${req.action} by user (control channel)`);
+    const reason = req.action === "cancel"
+      ? "cancelled by explicit user request (cross-process control channel)"
+      : "paused by explicit user request (cross-process control channel)";
+    store.audit("cancel-requested", `session=${this.session.id} actor=user source=control-channel action=${req.action}`);
+    const r = await this.forceStop(target, reason);
     store.completeControl(req.id, r.verified ? "done" : "failed", r.detail);
   }
 
@@ -869,6 +880,7 @@ export class SessionSupervisor {
     this.childKiller = () => { try { proc.kill("SIGKILL"); } catch { /* gone */ } };
     if (proc.pid) store.updateSession(this.session.id, { detachPid: proc.pid });
     this.outputBytes = 0;
+    this.lastAgentOutputAtMs = this.ctx.clock.nowMs();
 
     onData(chunk => { if (token === this.childToken && this.utf8acer) this.feedLines(chunk); });
     onErr(chunk => { if (token === this.childToken) this.handleStderr(chunk); });
@@ -1299,6 +1311,18 @@ export class SessionSupervisor {
    * healthy resumed session. A matching reset within one day and the same
    * local wall-clock is the replay of the satisfied plan, not a new window.
    */
+  /**
+   * Durable quota evidence without overloading `lastKind`: a parked plan has a
+   * reset time, and a no-reset interruption carries the quota summary in its
+   * state reason. Used only to classify exits and gate the idle handoff.
+   */
+  private hasQuotaEvidence(): boolean {
+    const r = this.res;
+    return r.lastKind === "QUOTA_EXHAUSTED"
+      || (r.resetAtMs !== undefined && (r.state === "WAITING_FOR_RESET" || r.state === "RATE_LIMITED" || r.state === "RESUMING"))
+      || /quota|usage limit|rate limit/i.test(r.stateReason ?? "");
+  }
+
   private isReplayedSatisfiedQuota(resetAtMs: number | undefined): boolean {
     const satisfied = this.satisfiedQuotaResetAtMs;
     if (resetAtMs === undefined || satisfied === undefined) return false;
@@ -1602,6 +1626,16 @@ export class SessionSupervisor {
     }
     const originalChildPid = this.activeChildPid ?? res.detachPid;
     if (originalChildPid && isPidAlive(originalChildPid)) {
+      // Explicit opt-in safe handoff. This is deliberately narrow: only an
+      // interactive TUI owned by THIS supervisor, only after a verified quota
+      // event, only after a quiet period with no agent output, and only when
+      // the provider has an exact-session interactive reattach path. The old
+      // process is tree-killed and verified dead BEFORE the replacement is
+      // spawned, so there is never a duplicate agent on the conversation.
+      if (this.canHandoffLiveTui(originalChildPid)) {
+        const handled = await this.handoffQuotaBlockedTui(originalChildPid, cont);
+        if (handled) return;
+      }
       const whereToGo = res.sessionRef && adapter.id === "codex"
         ? ` The provider conversation id (${res.sessionRef}) is persisted; when the current process exits, the recorded wake plan resumes THAT exact conversation non-interactively, or continue it manually with: codex resume ${res.sessionRef}`
         : "";
@@ -1678,6 +1712,62 @@ export class SessionSupervisor {
       && !!this.res.sessionRef;
   }
 
+  /** Gates for the explicit idle quota-blocked TUI handoff (never keystrokes). */
+  private canHandoffLiveTui(pid: number): boolean {
+    const { adapter, config } = this.ctx;
+    const res = this.res;
+    if (this.handoffInProgress || this.stopping || !this.ctx.reattachInteractive) return false;
+    if (!config.resume.handoffOpenTui || !config.resume.reopenTui) return false;
+    if (adapter.capabilities.interactiveResumePrompt !== true || !res.sessionRef) return false;
+    if (!this.hasQuotaEvidence()) return false;
+    if (this.activeChildPid !== pid || !isPidAlive(pid)) return false;
+    const quietFor = this.ctx.clock.nowMs() - this.lastAgentOutputAtMs;
+    if (quietFor < config.resume.handoffIdleMs) {
+      this.ctx.store.audit("open-tui-handoff-deferred", `session=${res.id} pid=${pid} quietMs=${quietFor} requiredMs=${config.resume.handoffIdleMs}; agent may still be active`);
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Replace one verified-idle, quota-blocked TUI generation with the exact same
+   * provider conversation. This is opt-in and process-verified; it is not PTY
+   * keystroke injection and never runs while the agent is producing output.
+   */
+  private async handoffQuotaBlockedTui(pid: number, continuation: string): Promise<boolean> {
+    const { store } = this.ctx;
+    const res = this.res;
+    this.handoffInProgress = true;
+    store.audit("open-tui-handoff-start", `session=${res.id} pid=${pid} ref=${res.sessionRef}; verified quota evidence + ${this.ctx.config.resume.handoffIdleMs}ms quiet period`);
+    const killed = await killTreePid(pid, 5_000);
+    if (!killed.killed || isPidAlive(pid)) {
+      this.handoffInProgress = false;
+      this.humanize({
+        kind: "UNKNOWN_ERROR", confidence: 1, source: "inference",
+        summary: `quota-blocked TUI handoff could not be verified: pid ${pid} ${killed.detail}; no replacement was started. Close it manually or resume explicitly.`,
+        rulesetVersion: 0,
+      });
+      store.audit("open-tui-handoff-failed", `session=${res.id} pid=${pid} ${killed.detail}; no second agent launched`);
+      return true;
+    }
+    this.activeChildPid = undefined;
+    this.activeProc = undefined;
+    this.childKiller = undefined;
+    store.updateSession(res.id, { detachPid: undefined });
+    store.audit("open-tui-handoff-terminated", `session=${res.id} pid=${pid} verified dead; reopening exact conversation ${res.sessionRef}`);
+    // The old attach's exit event is now expected and suppressed by
+    // handoffInProgress. The replacement attach is wired by wireAttach(), which
+    // also clears the suppress flag for the new generation.
+    const outcome = await this.launchInteractiveResume(continuation);
+    if (outcome === "fallback") {
+      this.handoffInProgress = false;
+      store.audit("open-tui-handoff-fallback", `session=${res.id}; old TUI verified dead, interactive reattach unavailable; falling back to headless exact-session delivery`);
+      return false;
+    }
+    if (outcome === "stop") this.handoffInProgress = false;
+    return true;
+  }
+
   /**
    * Re-open the provider TUI on the user's terminal and let it consume the
    * continuation (Codex/Claude interactive `resume <id> <prompt>`; Gemini is
@@ -1705,6 +1795,11 @@ export class SessionSupervisor {
     store.updateSession(res.id, {
       retryCount: res.retryCount + 1,
       lastError: undefined,
+      // A new TUI generation starts a new turn; old quota evidence must not
+      // classify its eventual normal exit as a fresh quota interruption.
+      lastKind: undefined,
+      resetAtMs: undefined,
+      resetBasis: undefined,
       nextWakeAtMs: undefined,
       wakeReason: undefined,
       manualWake: false,
@@ -1799,7 +1894,7 @@ export class SessionSupervisor {
       store.audit("resume-abandoned", `session=${res.id} state=${res.state}; continuation not delivered (transition rejected)`);
       return;
     }
-    store.updateSession(res.id, { retryCount: res.retryCount + 1, lastError: undefined });
+    store.updateSession(res.id, { retryCount: res.retryCount + 1, lastError: undefined, lastKind: undefined, resetAtMs: undefined, resetBasis: undefined });
     // The fingerprint belongs to this quota window only; clear it on delivery
     // so a later wake re-captures fresh continuity evidence (Bug 7 hygiene).
     store.setSessionFingerprint(res.id, null);
@@ -1849,6 +1944,14 @@ export class SessionSupervisor {
     // process later (release-blocker §3: quota-blocked interactive sessions
     // whose TUI was closed must stay deliverable via the exact sessionRef).
     if (res.detachPid) this.ctx.store.updateSession(res.id, { detachPid: undefined });
+    // Explicit stop/cancel owns the final state. A child exit observed during
+    // that teardown is NOT evidence of user cancellation and must never write
+    // a competing reason. The same applies while a handoff is deliberately
+    // replacing one verified-idle quota-blocked generation with the next.
+    if (this.stopping || this.handoffInProgress) {
+      this.ctx.store.audit("agent-exit-supervised-stop", `session=${res.id} code=${info.code} signal=${info.signal}; exit state owned by ${this.handoffInProgress ? "handoff" : "explicit stop"}`);
+      return;
+    }
     if (res.state === "WAITING_FOR_USER") {
       // Live-child refusal follow-through: the agent the two-agents guard was
       // protecting against has now exited, so the wake that was refused earlier
@@ -1881,6 +1984,43 @@ export class SessionSupervisor {
     }
     if (isTerminal(res.state) || res.state === "WAITING_FOR_RESET" || res.state === "PAUSED") return;
 
+    // Quota-related exit: a provider that reports the limit and then exits is
+    // not a completion and not a user cancellation. Keep the durable wait plan
+    // if one exists; otherwise park with an explicit manual-resume message.
+    if (this.hasQuotaEvidence()) {
+      const planned = this.res.nextWakeAtMs !== undefined
+        || this.ctx.scheduler.pending(this.res.id, "quota-reset") !== undefined;
+      if (planned) {
+        this.log.info("agent terminated after quota report; session state preserved for scheduled resume");
+        return;
+      }
+      if (this.humanize({
+        kind: "QUOTA_EXHAUSTED", confidence: 1, source: "inference",
+        summary: "agent exited after reporting a limit with no scheduled reset time — resume manually once the provider limit clears",
+        rulesetVersion: 0,
+      })) {
+        this.ctx.notifier.notify("recovery-failed", "quota limit reported without a scheduled reset; manual resume required");
+      }
+      return;
+    }
+    if (mode === "interactive") {
+      // Spec §1.8: an interactive TUI exit — normal quit, terminal-window
+      // close, or Ctrl+C interrupting the provider's current operation — is
+      // NOT task completion and NOT a LIMITLESS cancellation. Preserve the
+      // exact conversation; the user may resume it explicitly. Explicit
+      // cancel/stop never reaches this branch (handled above by `stopping`).
+      const detail = info.signal
+        ? `signal ${info.signal}`
+        : `exit code ${info.code}`;
+      if (this.apply({
+        state: "WAITING_FOR_USER",
+        reason: `interactive session ended (${detail}); not cancelled — session and exact conversation preserved. Resume with: limitless resume ${this.res.id.slice(0, 8)}`,
+        lastError: undefined,
+      })) {
+        this.ctx.notifier.notify("session-paused", `${this.res.provider} interactive session ended; resume with limitless resume`);
+      }
+      return;
+    }
     if (info.code === 0) {
       // Graceful exit: complete unless we were mid-RESUMING with no confirmation.
       // A resume whose delivery was already CONFIRMED by observed agent output is
@@ -1896,50 +2036,20 @@ export class SessionSupervisor {
         }
         return;
       }
-      if (this.res.lastKind === "QUOTA_EXHAUSTED") {
-        // Agent died right after reporting the limit. If a reset plan is
-        // actually pending (nextWakeAtMs and/or a scheduled quota-reset wake),
-        // retaining the session lets that plan resume it. Without a plan the
-        // old bare return stranded a RUNNING/RESUMING session with no child and
-        // no wake — park it explicitly so the user can resume it manually.
-        const planned = this.res.nextWakeAtMs !== undefined
-          || this.ctx.scheduler.pending(this.res.id, "quota-reset") !== undefined;
-        if (planned) {
-          this.log.info("agent terminated after quota report; session state preserved for scheduled resume");
-          return;
-        }
-        if (this.humanize({
-          kind: "QUOTA_EXHAUSTED", confidence: 1, source: "inference",
-          summary: "agent exited after reporting a limit with no scheduled reset time — resume manually once the provider limit clears",
-          rulesetVersion: 0,
-        })) {
-          this.ctx.notifier.notify("recovery-failed", "quota limit reported without a scheduled reset; manual resume required");
-        }
-        return;
-      }
-      if (mode === "interactive") {
-        // Spec §1.8: a user exiting an interactive TUI is NOT evidence of task
-        // completion. Park the session so it can be resumed later without us
-        // ever having inferred COMPLETED from a human closing the terminal.
-        if (this.apply({
-          state: "WAITING_FOR_USER",
-          reason: "interactive session ended by user; session is preserved — resume with: limitless resume " + this.res.id.slice(0, 8),
-          lastError: undefined,
-        })) {
-          this.ctx.notifier.notify("session-paused", `${this.res.provider} interactive session ended; resume with limitless resume`);
-        }
-        return;
-      }
       if (this.markTerminalState("COMPLETED", "agent exited cleanly (non-interactive)")) {
         this.ctx.notifier.notify("session-completed", `${this.res.provider} session ${this.res.id.slice(0, 8)}`);
       }
-    } else if (info.code === 130 || info.code === 143 || info.signal) {
-      // Ctrl+C / SIGTERM: intentional termination (spec §4), not a crash.
-      this.log.info("agent terminated intentionally", { code: info.code, signal: info.signal });
-      this.markTerminalState("CANCELLED", `terminated by signal ${info.signal ?? info.code}`);
-    } else {
-      this.humanize({ kind: "UNKNOWN_ERROR", confidence: 1, source: "inference", summary: `agent crashed (exit ${info.code}, ${info.signal ?? "no signal"})`, rulesetVersion: 0 });
+      return;
     }
+    // Non-interactive non-zero exit / OS signal. This is an abnormal
+    // interruption, never a cancellation. Preserve identity and park for a
+    // deliberate resume instead of writing a false "cancelled by user" state.
+    this.log.warn("agent exited abnormally; preserving session", { code: info.code, signal: info.signal });
+    this.humanize({
+      kind: "UNKNOWN_ERROR", confidence: 1, source: "inference",
+      summary: `agent exited abnormally (${info.signal ? `signal ${info.signal}` : `code ${info.code}`}); not cancelled — exact conversation preserved for explicit resume`,
+      rulesetVersion: 0,
+    });
   }
 
   private humanize(ev: ClassifiedEvent): boolean {

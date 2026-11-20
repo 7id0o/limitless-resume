@@ -1,10 +1,13 @@
+import { spawn } from "node:child_process";
+import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Store } from "../persist/store.ts";
 import type { SessionManager } from "../supervisor/manager.ts";
 import type { Logger } from "../core/types.ts";
 import { getAdapter, listAdapters } from "../providers/registry.ts";
 import { capabilityMatrixFor } from "../providers/capabilities.ts";
-import { type AppConfig, resolveHome } from "../config/config.ts";
+import { DEFAULT_CONFIG_PATH, type AppConfig, resolveHome } from "../config/config.ts";
+import { VERSION } from "../core/version.ts";
 import { startControlPlane, type ControlPlaneHandle, type RunSpecInput } from "./controlPlane.ts";
 
 /**
@@ -27,12 +30,83 @@ export async function startDaemonControlPlane(
 ): Promise<ControlPlaneHandle | undefined> {
   if (!config.ui.controlPlane.enabled) return undefined;
   const dir = controlDirFor(config);
+  const effectiveConfigPath = resolveHome(configPath ?? DEFAULT_CONFIG_PATH);
+  const launchTerminal = async (spec: RunSpecInput): Promise<{ ok: boolean; detail: string }> => {
+    const adapter = listAdapters().find(a => a.id === spec.provider);
+    if (!adapter) return { ok: false, detail: `unknown provider: ${spec.provider}` };
+    const workspace = resolve(spec.workspace);
+    try {
+      if (!existsSync(workspace) || !statSync(workspace).isDirectory()) {
+        return { ok: false, detail: `project directory does not exist: ${workspace}` };
+      }
+    } catch (e) {
+      return { ok: false, detail: `project directory is not readable: ${e instanceof Error ? e.message : String(e)}` };
+    }
+    if (process.platform !== "win32") {
+      return { ok: false, detail: "the desktop native-terminal launcher currently opens Windows Terminal/PowerShell; use the copied CLI command on this platform" };
+    }
+    if (!process.argv[1]) return { ok: false, detail: "cannot determine the LIMITLESS RESUME entry script" };
+    const psQuote = (v: string): string => `'${v.replace(/'/g, "''")}'`;
+    const argv = [
+      process.execPath, process.argv[1],
+      "--state-file", store.file,
+      "--config", effectiveConfigPath,
+      "run", "--provider", spec.provider, "--workspace", workspace,
+      ...(spec.adapterArgs?.length ? ["--", ...spec.adapterArgs] : []),
+    ];
+    const command = ["&", ...argv.map(psQuote)].join(" ");
+    const trySpawn = (exe: string, args: string[], cwd?: string): Promise<boolean> => new Promise(done => {
+      let settled = false;
+      const finish = (ok: boolean): void => { if (!settled) { settled = true; done(ok); } };
+      try {
+        const child = spawn(exe, args, { cwd, detached: true, stdio: "ignore", windowsHide: true });
+        child.once("spawn", () => { child.unref(); finish(true); });
+        child.once("error", () => finish(false));
+      } catch { finish(false); }
+    });
+    // Windows Terminal is preferred: a new tab/window with its own lifetime.
+    if (await trySpawn("wt.exe", ["-w", "new", "-d", workspace, "powershell.exe", "-NoLogo", "-NoExit", "-Command", command])) {
+      return { ok: true, detail: `opened Windows Terminal in ${workspace}; the session appears when the CLI registers it` };
+    }
+    if (await trySpawn("powershell.exe", ["-NoLogo", "-NoExit", "-Command", command], workspace)) {
+      return { ok: true, detail: `opened PowerShell in ${workspace}; the session appears when the CLI registers it` };
+    }
+    return { ok: false, detail: "could not open Windows Terminal or PowerShell; use the copied command in your own terminal" };
+  };
+
+  const openFolder = async (workspace: string): Promise<{ ok: boolean; detail: string }> => {
+    const target = resolve(workspace);
+    try {
+      if (!existsSync(target) || !statSync(target).isDirectory()) {
+        return { ok: false, detail: `project directory does not exist: ${target}` };
+      }
+    } catch (e) {
+      return { ok: false, detail: `project directory is not readable: ${e instanceof Error ? e.message : String(e)}` };
+    }
+    const [exe, args] = process.platform === "win32"
+      ? ["explorer.exe", [target]]
+      : process.platform === "darwin"
+        ? ["open", [target]]
+        : ["xdg-open", [target]];
+    return new Promise(done => {
+      let settled = false;
+      const finish = (ok: boolean, detail: string): void => { if (!settled) { settled = true; done({ ok, detail }); } };
+      try {
+        const child = spawn(exe, args, { cwd: target, detached: true, stdio: "ignore", windowsHide: true });
+        child.once("spawn", () => { child.unref(); finish(true, `opened ${target} in the system file manager`); });
+        child.once("error", e => finish(false, `could not open the project directory: ${e.message}`));
+      } catch (e) {
+        finish(false, `could not open the project directory: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    });
+  };
 
   const deps = {
     store,
     controlDir: dir,
     getConfig: () => config,
-    configPath: () => configPath ?? "",
+    configPath: () => effectiveConfigPath,
+    openFolder,
     saveConfigInto: (next: AppConfig) => {
       // Live-apply: the daemon shares ONE config instance with every running
       // supervisor (ctx.config is this same object), so mutating it updates
@@ -77,7 +151,7 @@ export async function startDaemonControlPlane(
       try {
         if (action === "pause") await manager.pause(id);
         else if (action === "resume") await manager.resumeManual(id);
-        else await manager.cancel(id);
+        else await manager.cancel(id, { source: "desktop UI control" });
         return { ok: true, detail: `${action} verified by the owning daemon supervisor` };
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
@@ -131,6 +205,10 @@ export async function startDaemonControlPlane(
       return out;
     },
     daemonPid: () => process.pid,
+    version: VERSION,
+    statePath: store.file,
+    defaultStatePath: resolveHome("~/.limitless-resume/state.db"),
+    openTerminal: launchTerminal,
   };
 
   const handle = await startControlPlane(deps, {

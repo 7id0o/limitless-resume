@@ -45,6 +45,28 @@ describe("honest session status (Phase 7)", () => {
     expect(s.recoveryNote).toMatch(/close it/i);
   });
 
+  it("labels an armed quota wait whose original TUI is still open as waiting for that TUI, never generic needs-you", () => {
+    const s = deriveSessionStatus({
+      state: "WAITING_FOR_RESET", provider: "codex", sessionRef: "01a1-thread",
+      detachPid: 999, nextWakeAtMs: Date.now() + 60_000, resetAtMs: Date.now() + 30_000,
+    }, ON, true);
+    expect(s.recoveryArmed).toBe(true);
+    expect(s.readiness).toBe("waiting-original-tui");
+    expect(s.needsUser).toBe(true);
+    expect(s.needsKind).toBe("live-child");
+    expect(s.recoveryNote).toMatch(/original TUI/i);
+  });
+
+  it("marks the same wait as an explicit safe-handoff candidate, with no manual close required, when authorized", () => {
+    const s = deriveSessionStatus({
+      state: "WAITING_FOR_RESET", provider: "codex", sessionRef: "01a1-thread",
+      detachPid: 999, nextWakeAtMs: Date.now() + 60_000, resetAtMs: Date.now() + 30_000,
+    }, { ...ON, handoffOpenTui: true }, true);
+    expect(s.readiness).toBe("waiting-original-tui");
+    expect(s.needsUser).toBe(false);
+    expect(s.recoveryNote).toMatch(/idle handoff|replace/i);
+  });
+
   it("reports a running process without pretending recovery is armed", () => {
     const s = deriveSessionStatus({ state: "RUNNING", provider: "codex", detachPid: 1234, sessionRef: "x" }, ON, true);
     expect(s.agentRunning).toBe(true);
