@@ -1,139 +1,294 @@
 # Troubleshooting
 
-## Doctor
-
-First stop always:
+Start with the read-only diagnostics:
 
 ```bash
 limitless doctor
+limitless providers
+limitless daemon status
 ```
 
-It verifies each provider's binary, version, state database health, and shows tier-1/tier-2 honesty status.
+Do not delete `state.db` as a first attempt. It contains the only recovery ledger; deletion forgets every session and cannot be undone.
 
-## Common symptoms
+## The daemon
 
-**`daemon: NOT RUNNING — unverified live pid N`**
-The pid file is from a different process (or cannot be proven to be this daemon). Nothing was killed. Inspect it (`Get-Process -Id N` / `ps -p N`), then either stop it yourself and delete `daemon.pid`, or remove the stale file if it is unrelated. `limitless daemon start` intentionally refuses to race it so two supervisors cannot be created.
+### `daemon: NOT RUNNING — unverified live pid N`
 
-**`daemon: ... pid N was recycled` / stale pid file warnings**
-The OS reused a PID from a previous daemon. The stale record is removed automatically; the unrelated process is left untouched. Start the daemon normally.
+The pid file describes a process that cannot be proven to be this daemon. Nothing was killed.
 
-**`daemon start` says “did NOT become ready”**
-The process was spawned but did not claim its identity/readiness in time. Read the tail it prints (or `<logDir>/daemon.log`). Common causes: the state DB is locked by a crashed writer, or the configured Node binary cannot start. The daemon is not reported as running until the record is verified.
+- Inspect pid `N` with Task Manager / `Get-Process -Id N` / `ps -p N`.
+- If it is unrelated, the stale record can be removed after confirming it is not a LIMITLESS daemon.
+- `limitless daemon start` refuses to race an unverified owner so two supervisors cannot be created.
 
-**UI shows `State database degraded`**
-A real probe failed (typically another process holds the SQLite write lock past the busy window). Supervision keeps its persisted plan and does not launch continuations while state cannot be written; it recovers automatically. If it persists, run `limitless doctor` and check for a stuck process holding the DB file.
+### `daemon: pid N was recycled`
 
-**Windows installer / SmartScreen warning**
-The desktop installer is unsigned. SmartScreen or endpoint protection may warn or quarantine it. Build/sign release artifacts in CI; do not disable Defender or other endpoint protection.
+The OS reused an old pid. The stale record is discarded; the unrelated process is untouched. Start the daemon normally.
 
-**`limitless ui` fails with `ENOENT ... .limitless-ui-boot`**
-A first-run directory-creation bug; fixed in this build (the control/log directory is created before the boot marker). If you see it on an older build, run `limitless daemon start` once first.
+### `daemon start` did not become ready
 
-**`codex/claude/gemini: NOT FOUND`**
-The CLI is not on PATH. Install it, or set the binary path in config:
+The child was spawned but did not claim identity and readiness. Read:
+
+```
+~/.limitless-resume/logs/daemon.log
+```
+
+Common causes:
+
+- the database is held by a crashed writer;
+- the configured Node binary cannot start;
+- the control port is blocked;
+- antivirus quarantined a freshly built shell.
+
+A daemon is not reported running until its own identity record is verified.
+
+### `limitless ui` opens a browser instead of the desktop shell
+
+`limitless ui` searches:
+
+1. `LIMITLESS_UI_EXE`;
+2. the Cargo release output under `desktop/tauri/src-tauri/target/release/`;
+3. the installed per-user location.
+
+If none exists, it uses the browser fallback. Build the shell or install it. `limitless ui --web` forces the browser intentionally.
+
+### UI says the handoff link expired
+
+The nonce is valid for 60 seconds and is single-use. Run `limitless ui` again. Never reuse or share a nonce URL.
+
+### `State database degraded`
+
+A real probe failed; typically another process holds the SQLite write lock beyond the busy window.
+
+- The existing recovery plan remains durable.
+- Continuations are held until writes recover.
+- Supervision resumes automatically when the lock clears.
+- `limitless doctor` reports the database state.
+
+If it persists, find the process holding `state.db`. Do not run another writer against the same file.
+
+### The UI is stale after an update
+
+Rebuild both assets:
+
+```bash
+npm run ui:build
+cd desktop/tauri && npx --yes @tauri-apps/cli@2 build
+```
+
+The daemon serves `ui/`; an installed shell may still point at an older local server. Restart the desktop shell, not the supervising daemon, unless you intentionally changed the daemon.
+
+## Native terminals
+
+### `codex`, `claude`, `gemini`, `opencode`, `cursor` or `copilot` is not found
+
+The CLI is not on `PATH`. Install it, or configure an explicit binary:
 
 ```json
-{ "providers": { "codex": { "bin": "C:\\path\\to\\codex.exe" } } }
+{
+  "providers": {
+    "codex": { "bin": "C:\\Users\\you\\AppData\\Roaming\\npm\\codex.cmd" }
+  }
+}
 ```
 
-**Session stuck in `WAITING_FOR_USER` with reason "auto-resume not enabled"**
-Automatic resumption needs explicit opt-in: `limitless config init` → set `"autoResume": true`, or rerun with `--auto-resume`. Then `limitless resume <id>`.
+Run `limitless providers` after the change. A probe detects the binary and version but does not test authentication.
 
-**`error: unknown option '--yolo'` (Windows PowerShell)**
-Windows PowerShell 5.1 consumes a bare `--` before it reaches the npm shim. Quote the separator: `limitless codex --auto-resume '--' --yolo`, use `cmd /c "limitless codex --auto-resume -- --yolo"`, or move the flag into config (`providers.codex.adapterArgs: ["--yolo"]`).
+### The native terminal does not open
 
-**Interactive Codex session parked while the TUI is open**
-This is the two-agents guard: the supervisor will not spawn a second agent on a conversation that a live TUI still owns. Exit the TUI (`Ctrl+C` twice or `/quit`); the pending wake then resumes the exact thread (headlessly, or by reopening the TUI when `--reopen-tui` is set), or run `limitless resume <id>`.
+On Windows the launcher prefers Windows Terminal (`wt.exe`) and falls back to PowerShell. Check that the command it reports is valid in your shell. Run the equivalent manually:
 
-**`--reopen-tui` did not reopen the TUI**
-Reattach degrades to the headless resume instead of starting a second hidden/visible agent when any prerequisite is missing: the provider cannot resume by conversation id (Gemini), the session id was not captured, `resume.reopenTui` is not enabled, no PTY is available, or the session was paused/stopped before delivery. The `limitless` process must still be running at wake time — if its terminal was closed, only the headless resume happens. Confirm which path ran with `limitless logs <id>`: `resume-delivered-interactive` means the TUI was reattached; `resume-delivered` means headless. While the reopened TUI is live, `Ctrl+C` goes to the agent; during the wait, `Ctrl+C` stops supervision.
+```bash
+limitless codex --workspace "C:\Projects\my-app"
+```
 
-**"Resume delivery unconfirmed; your confirmation required"**
-The provider never showed proof the continuation reached it (code churned or stream died). The supervisor holds the send. Check the session manually (`limitless logs <id>`), get the agent into the state you want, then `limitless resume <id>`.
+Closing the launcher window is not a cancellation. The daemon keeps the session.
 
-**"workspace changed externally while waiting"**
-Someone (or another agent) edited the project while the supervisor waited. The fingerprint didn't match, so recovery parked. Inspect both changes:
+### `unknown option '--yolo'` in Windows PowerShell
+
+PowerShell 5.1 can consume the bare `--` separator before it reaches the npm shim. Use:
+
+```powershell
+limitless codex --auto-resume '--' --yolo
+```
+
+or:
+
+```powershell
+cmd /c "limitless codex --auto-resume -- --yolo"
+```
+
+or put the flag in `providers.codex.adapterArgs`.
+
+### No agent output under supervision
+
+Without `node-pty`, the pipe fallback still supervises but loses full TUI fidelity.
+
+```bash
+npm rebuild node-pty
+```
+
+`npm install` prints whether the optional dependency built. Do not force a native build in an environment without build tools; the fallback is intentional.
+
+### A multiline prompt is mangled
+
+Native executables receive multiline values as one argv entry. A `.cmd`/`.bat` npm shim can be altered by `cmd.exe` before the provider sees it. Prefer the provider's own stdin prompt or a file reference in `adapterArgs`. This is an OS shim limitation, not a supervisor rewrite.
+
+## Quota recovery
+
+### `WAITING_FOR_USER — auto-resume not enabled`
+
+This is expected. Automatic continuation is opt-in:
+
+```bash
+limitless codex --auto-resume
+```
+
+or set `"autoResume": true` in config, then:
+
+```bash
+limitless resume <id>
+```
+
+### `not armed` even though auto-resume is on
+
+Check the reason in `limitless status <id>`. Possible causes:
+
+- no exact conversation ID was captured;
+- `manualOnly` or `dryRun` is enabled;
+- authentication, billing or approval evidence is present;
+- the retry, usage-window or runtime budget is exhausted;
+- the original TUI still owns the conversation;
+- the workspace fingerprint changed;
+- the database is degraded.
+
+The UI shows the same reason. It does not display "armed" for a plan that cannot execute.
+
+### "Resume delivery unconfirmed; your confirmation required"
+
+The provider never produced proof that the continuation reached the exact conversation. The ledger holds the send and refuses to resend automatically.
+
+1. Inspect `limitless logs <id>`.
+2. Inspect the provider conversation.
+3. Decide whether another continuation is correct.
+4. Run `limitless resume <id>` explicitly, or cancel.
+
+### "workspace changed externally while waiting"
+
+The project changed during the wait. This is a deliberate safety gate.
 
 ```bash
 limitless status <id>
 limitless logs <id>
 ```
 
-Then either `resume` (accept current workspace state) or `cancel`.
+Review the changes. Resume to accept the current workspace, or cancel.
 
-**"retry budget exhausted; manual resumption required"**
-The configured `retry.maxRetriesPerInterruption` or `maxUsageWindows` cap was reached. Menacing loops don't happen here; extend budgets in config if that's really what you want.
+### "retry budget exhausted; manual resumption required"
 
-**Windows: no agent output visible under the supervisor**
-The PTY fallback handles this; if `node-pty` failed to build (`npm i node-pty`), the pipe fallback announces it. Rebuild the optional dependency:
+`retry.maxRetriesPerInterruption` or `retry.maxUsageWindows` was reached, or the unattended runtime cap expired. Extend the budget only if repeated continuation is genuinely intended. Otherwise resume manually.
 
-```bash
-npm rebuild node-pty
-```
+### The provider reset time looks wrong
 
-**ConPTY strips newlines between JSON objects**
-Handled internally by the newline-tolerant stream drainer; if you see raw blob events, file an issue with `limitless logs <id>` output.
+Reset times can be relative, timezone-free, or approximate. `limitless status <id>` records the `resetBasis`. A conservative check is labelled estimated. You can supply a verified reset time from the session detail UI or wait for the next authoritative provider message.
 
-**`database is not open` warnings**
-Late child-exit callbacks after shutdown. These are safety-guarded no-ops in current versions; any appearance in logs is informational.
+### The session is stuck after a previous TUI exit
 
-**Detach didn't survive terminal close**
-Windows: detached processes survive close but not logoff/shutdown. `limitless run --detach` boots a fresh supervisor; check `limitless sessions` and the log files under `~/.limitless-resume/logs/`.
+If the original TUI is still alive, the supervisor will not start a second agent. Exit it; the durable wake then continues. If it is already gone, `limitless resume <id>` re-enters supervision.
 
-**Gemini parks on a workspace trust prompt**
-The adapter intentionally does not pass `--skip-trust` by default. For headless/daemon runs, add it explicitly:
+### A resumed session is `RUNNING` but nothing appears
+
+For headless runs, inspect the log file and `limitless logs <id>`. A provider can hang without producing output. Pause and resume with a known-good provider state rather than starting a duplicate.
+
+## Provider-specific
+
+### Claude: `authentication_failed` or expired OAuth
+
+Run `claude` interactively once and complete login. LIMITLESS does not refresh credentials. Claude's live post-quota completion is not verified in the reference environment, so treat a parked Claude continuation honestly.
+
+### Gemini: workspace trust prompt
+
+The adapter does not silently trust a workspace. For headless/daemon use, explicitly add:
 
 ```json
 { "providers": { "gemini": { "adapterArgs": ["--skip-trust"] } } }
 ```
 
-Alternatively set `GEMINI_CLI_TRUST_WORKSPACE=true` in the daemon environment (live-proven on 0.53.1).
+Only do this in a workspace you trust. Alternatively set `GEMINI_CLI_TRUST_WORKSPACE=true` in the daemon environment.
 
-**Gemini `--list-sessions` hangs, or the session parks instead of resuming**
-Gemini 0.53.1 generates a session summary while listing; with provider 503s that can exceed the adapter's 30-second listing timeout. A session that already carries `memoryScratchpad` metadata is skipped by the summary generator and lists immediately. Retry once the provider recovers; the resolver deliberately refuses to fall back to `latest`.
+### Gemini: `--list-sessions` hangs or the second resume parks
 
-**Gemini session disappeared from `--list-sessions` after a resume**
-0.53.1 re-creates the session JSONL under the same id with a new timestamp and removes the old file; the resumed session may not be listed afterward. The first resume is unaffected (the index is resolved before delivery). For a second continuation, start a fresh session or resume manually while the session is listable.
+Gemini 0.53.1 may generate a summary while listing, and a completed resume can recreate the session file so it disappears from the listing. The adapter resolves by exact UUID→index and refuses `latest`. A second automatic continuation may therefore park. Start a fresh session or resume manually while it is listable. This is an upstream CLI limitation.
 
-**Gemini quota exhausted on the free tier**
-The tested account's free tier allows 20 `generate_content_free_tier_requests` per day for `gemini-3.6-flash`; `--model` overrides did not change the model named in the error. Wait for the provider's retry window or configure a paid/quota-available key. The supervisor parks rather than guessing.
+### Gemini free-tier quota is tiny
 
-**Claude reports `authentication_failed` / OAuth session expired**
-Run `claude` interactively once and complete the login; the stored OAuth tokens in this environment were zero-length/expired, so `claude -p` failed before any turn (cost $0). LIMITLESS cannot refresh provider credentials for you.
+The tested free tier allowed 20 requests/day for one model, and model overrides did not always change the quota bucket. The supervisor parks when exhausted. Use a paid/quota-available key for production.
 
-## Inspecting state
+### OpenCode: not found through a Windows npm shim
+
+The adapter resolves `opencode` and the common `%APPDATA%\npm\opencode.cmd` shim. If both fail, set `providers.opencode.bin`. Identity is available from headless `run --format json`; a fresh TUI does not expose it, so interactive recovery is limited.
+
+### Cursor or Copilot: not verified
+
+The adapters are implemented from official documentation. If the CLI is absent, every capability is reported `NOT VERIFIED`. Installing it and running `limitless providers` only proves the binary/version; live recovery still needs a real quota interruption.
+
+### Aider or Goose
+
+Aider is limited (no stable provider-level session identity or exact-resume interface). Goose is unavailable. Neither should be used for unattended quota recovery.
+
+## Desktop build and installer
+
+### `cargo build` fails with `Access is denied`
+
+The installed desktop shell or its exe is running and the linker cannot replace it. Quit the tray app first. Do not kill the supervising daemon.
+
+### Running the NSIS installer directly from Git Bash hangs
+
+Use PowerShell and wait:
+
+```powershell
+Start-Process -FilePath ".\Limitless Resume UI_0.1.1_x64-setup.exe" -ArgumentList "/S" -Wait -PassThru
+```
+
+The installer is per-user and unsigned. SmartScreen or endpoint protection may warn. Do not disable security software. Release artifacts should be signed in CI.
+
+### Antivirus quarantines a freshly built shell
+
+Expected on some development machines for unsigned, newly compiled binaries. Rebuild in a clean release environment and sign the binary. Never disable antivirus to work around it; do not distribute a quarantined build.
+
+### Installer left an old version
+
+Uninstall through Windows *Settings → Apps*, then install the new build. The per-user install location is under `%LOCALAPPDATA%\Limitless Resume UI\`.
+
+## Configuration and state
+
+### Settings don't seem to apply
+
+UI settings are validated by the daemon schema and written to `config.json`. Some values are read at startup (for example the control-plane port or background log directory) and require a daemon restart. The settings API returns a note when that applies.
+
+### Where do I inspect raw state?
 
 ```bash
 limitless sessions
-limitless status <id-pref>
-limitless logs <id-pref>
+limitless status <id>
+limitless logs <id>
 sqlite3 ~/.limitless-resume/state.db "select id,provider,state,state_reason from sessions"
 sqlite3 ~/.limitless-resume/state.db "select * from resume_ops order by committed_at_ms desc limit 5"
 sqlite3 ~/.limitless-resume/state.db "select * from audit order by id desc limit 20"
 ```
 
-## Clean slate
+On Windows without `sqlite3`, use any SQLite browser against a copy while writers are stopped.
 
-```bash
-rm ~/.limitless-resume/state.db
-```
+### Is it safe to delete the database?
 
-Watched sessions are each independent; removing the DB forgets all of them.
+It is safe only as a deliberate "forget everything" action, and it is not a repair. It removes recovery plans and audit history. It does not delete provider conversations.
 
-## Post-hardening FAQ (2026-10-17)
+If you must preserve evidence:
 
-**`limitless resume <id>` does nothing visible / exits immediately.**
-Manual resume now keeps a supervisor process alive in the foreground until the session reaches a terminal state (Ctrl+C detaches the view; state persists). If you saw "resumed" with nothing else, update your install — old builds wrote state and exited.
+1. Stop the daemon.
+2. Copy `state.db`, `state.db-wal`, and `state.db-shm` together.
+3. Verify the copy with `limitless doctor` only after pointing a test profile at it.
+4. Keep the original until you have completed the investigation.
 
-**Daemon says "not running" right after `daemon start`.**
-Old builds self-exited (all timers unref'd) or crashed on config load. Rebuild (`npm run build`) and check `~/.limitless-resume/logs/daemon.log`. Note: the daemon loads the config the same way as the CLI — pass `--config` / `--state-file` before the subcommand or anywhere (both work).
+## Reporting a security issue
 
-**Detach launched the wrong agent (e.g. real `codex` instead of a configured custom bin).**
-Fixed: `--config`/`--state-file` are honored in any position now. If you still see it, verify the messages in your session log — the launch line prints the exact argv and cwd.
-
-**My prompt contains commas/spaces and arrives mangled.**
-Fixed in the current build (resolved-binary spawn + per-token quoting). Multiline prompts through third-party `.cmd` shims remain an OS-level limitation — see `docs/KNOWN_LIMITATIONS.md`.
-
-**Rate limit telemetry in the stream pauses my session even though quota is available.**
-Fixed: telemetry (`rate_limits` with remaining allowance) is no longer treated as exhaustion; only window-full indicators or explicit usage-limit messages pause a session (docs/TEST_RESULTS.md, Test G).
+Do not open a public issue containing credentials, provider transcript content, personal paths or a control token. Follow [SECURITY.md](SECURITY.md) and use GitHub's private vulnerability reporting.

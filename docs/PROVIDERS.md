@@ -1,80 +1,137 @@
-# Providers and the capability matrix
+# Providers and capabilities
 
-LIMITLESS RESUME never reports a provider as "supported" because its executable exists. Each capability is evaluated and displayed separately. The source of truth is `src/providers/capabilities.ts`; `limitless providers` and the UI render it verbatim.
+LIMITLESS RESUME tracks capabilities separately. An installed executable is never a blanket "supported" claim.
 
 Status meanings:
 
 | Status | Meaning |
 |---|---|
-| `SUPPORTED` | Implemented and verified against the installed CLI in this environment. |
-| `LIMITED` | Works with a documented restriction (for example index-only resume, or no exact id from the TUI). |
-| `EXPERIMENTAL` | Implemented from current documentation; live recovery is not yet proven. |
-| `UNAVAILABLE` | The provider exposes no supported mechanism; nothing is invented. |
-| `NOT VERIFIED` | Implemented from documentation, but the CLI is absent here, so runtime behavior is unproven. |
+| `SUPPORTED` | Implemented and verified against the installed CLI in the reference environment |
+| `LIMITED` | Implemented with a documented restriction |
+| `EXPERIMENTAL` | Implemented from documentation; live behaviour not proven |
+| `UNAVAILABLE` | No supported mechanism; nothing invented |
+| `NOT VERIFIED` | Adapter exists, CLI absent or live path unproven |
 
-## Current matrix (2026-11-19)
+The source of truth is `src/providers/capabilities.ts`. Run `limitless providers` or open **Providers** in the desktop UI.
 
-| Provider | Installed here | Interactive | Headless | Exact id | Exact resume | Auto-resume after exit | TUI stays open | Multi-window | Real recovery evidence |
-|---|---|---|---|---|---|---|---|---|---|
-| Codex CLI | 0.163.0 | SUPPORTED | SUPPORTED | SUPPORTED | SUPPORTED | SUPPORTED | LIMITED | SUPPORTED | Real TUI quota E2E (fake local endpoint), daemon SIGKILL + two-window exact-thread recovery |
-| Claude Code | 2.1.263 | SUPPORTED | SUPPORTED | SUPPORTED | SUPPORTED | NOT VERIFIED | LIMITED | NOT VERIFIED | argv/stream-json probe at zero cost; live post-quota turn not run |
-| Gemini CLI | 0.53.1 | SUPPORTED | SUPPORTED | SUPPORTED | LIMITED (index) | LIMITED | UNAVAILABLE | SUPPORTED | Live post-reset daemon `COMPLETED`; exact index required |
-| OpenCode | 1.19.6 | SUPPORTED | SUPPORTED | SUPPORTED | LIMITED | LIMITED | UNAVAILABLE | LIMITED | Real session listing + argv contract; no paid post-quota turn |
-| Cursor CLI | not installed | NOT VERIFIED | NOT VERIFIED | NOT VERIFIED | NOT VERIFIED | NOT VERIFIED | UNAVAILABLE | NOT VERIFIED | Official docs only |
-| Copilot CLI | not installed | NOT VERIFIED | NOT VERIFIED | NOT VERIFIED | NOT VERIFIED | NOT VERIFIED | UNAVAILABLE | NOT VERIFIED | Official docs only |
-| Aider | not installed | LIMITED | LIMITED | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE | No stable provider session id |
-| Goose | not installed | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE | No verified exact-session contract |
+## Matrix (evidence gathered 2026-11-19)
 
-"Auto-resume after exit" means: the interrupted agent process is gone, the durable wake survives a supervisor restart, and a continuation is delivered to the **same** conversation. It does not mean injecting into a live TUI.
+| Provider | Installed here | Interactive | Headless | Exact ID | Exact resume | Resume after exit | Resume while TUI open | Multi-window |
+|---|---|---|---|---|---|---|---|---|
+| Codex CLI 0.163.0 | Yes | Supported | Supported | Supported | Supported | Supported | Limited | Supported |
+| Claude Code 2.1.263 | Yes | Supported | Supported | Supported | Supported | Not verified | Limited | Not verified |
+| Gemini CLI 0.53.1 | Yes | Supported | Supported | Supported | Limited (index) | Limited | Unavailable | Supported |
+| OpenCode 1.19.6 | Yes | Supported | Supported | Headless only | Limited | Limited | Unavailable | Limited |
+| Cursor CLI | No | Not verified | Not verified | Not verified | Not verified | Not verified | Unavailable | Not verified |
+| Copilot CLI | No | Not verified | Not verified | Not verified | Not verified | Not verified | Unavailable | Not verified |
+| Aider | No | Limited | Limited | Unavailable | Unavailable | Unavailable | Unavailable | Unavailable |
+| Goose | No | Unavailable | — | Unavailable | Unavailable | Unavailable | Unavailable | Unavailable |
 
-## Provider command surfaces
+"Resume after exit" means the interrupted process is gone, the wake survives a supervisor restart, and a continuation reaches the **same** conversation. It does not mean in-process continuation or keystroke injection.
 
-| Provider | Fresh headless | Exact resume | Identity source |
-|---|---|---|---|
-| Codex | `codex exec --json "<task>"` | `codex exec resume <thread-id> "<continuation>"` | `thread.started` / `session_configured` |
-| Claude | `claude -p --output-format=stream-json --verbose "<task>"` | `claude -p --resume <session-id> --output-format=stream-json --verbose "<continuation>"` | `system/init.session_id` |
-| Gemini | `gemini -p "<task>" --session-id <uuid>` | `gemini -r <exact-list-index> -p "<continuation>"` | Injected UUID resolved to a unique listing index |
-| OpenCode | `opencode run --format json "<task>"` | `opencode run --session <ses_…> "<continuation>"` | `sessionID` on every JSONL event |
-| Cursor CLI | `cursor-agent -p --output-format stream-json "<task>"` | `cursor-agent -p --output-format stream-json --resume <chat-id> "<continuation>"` | `session_id` on init/result events |
-| Copilot CLI | `copilot -p "<task>" --session-id <uuid>` | `copilot -p "<continuation>" --resume=<session-id>` | Supervisor-supplied UUID |
+## Evidence, precisely
 
-Rules that apply to every adapter:
+### Codex
 
-- Raw user arguments are appended as separate argv elements; no shell string is constructed.
-- Permission-bypass flags (`--yolo`, `--auto`, `--force`, `--allow-all`, `--dangerously-skip-permissions`) are never injected. If supplied explicitly, the CLI prints a warning.
-- `--continue`, bare `--resume`, and "latest" are never used when an exact id is available.
-- A continuation is never sent while an already-live agent process owns the conversation.
+Verified:
 
-## OpenCode specifics
+- real Codex 0.163.0 TUI run against a **local fake OpenAI-compatible endpoint** (no provider quota): quota park → durable wake → reopen exact thread → continuation;
+- daemon SIGKILL and restart: orphan adoption, exact conversation identity, one continuation per window;
+- headless `codex exec resume <thread-id>` and structured thread identity;
+- argument preservation.
 
-Verified from the installed 1.19.6 CLI:
+Not claimed:
 
-```
-opencode run [message..] --format json --session <id>
-opencode session list --format json
-```
+- a natural live provider quota reset during this productization round;
+- seamless continuation inside a still-open TUI. The default waits for that TUI to exit. An explicit, gated idle handoff can terminate and reopen the exact thread.
 
-`run --format json` writes one JSON object per line. Every envelope carries `sessionID` (`ses_…`); `step_start`, `step_finish`, `text`, `tool_use` are activity, not whole-run completion. A clean process exit remains the completion signal, matching the supervisor's exit handling. Structured `error` envelopes are mapped to quota/rate-limit/auth/context classes; ambiguous errors park for the user.
+### Claude Code
+
+Verified at zero provider cost:
+
+- `--resume <session-id>` flag shape against 2.1.263, rejected before a billable turn;
+- stream-json `session_id` capture and result/usage-limit handling in contract tests;
+- argument preservation.
+
+Not verified:
+
+- a live post-quota continuation and completion. The reference installation's OAuth session was expired. Treat Claude live recovery as unproven here.
+
+### Gemini CLI
+
+Verified live:
+
+- real session listing and exact UUID→index resolution on 0.53.1;
+- a daemon wake delivered an exact-index continuation, exactly one confirmed resume op, and reached `COMPLETED` with exit 0 (2026-11-05).
 
 Limitations:
 
-- A fresh **TUI** does not emit that JSONL envelope, so no exact id is captured from it. The supervisor never lists sessions and guesses "latest".
-- Exact resume is implemented and its argv is contract-tested, but a live post-quota continuation was not run (would consume provider quota).
-- A Windows npm shim can shadow `opencode`; the adapter resolves the first working binary once (`opencode`, then `%APPDATA%\npm\opencode.cmd`) and reuses it.
+- `--resume` accepts an index, not a UUID. `latest` is never used.
+- A completed resume can recreate the session file and remove it from `--list-sessions`, so a later automatic resume may park.
+- Workspace trust is not bypassed automatically. Configure `--skip-trust` explicitly for headless use if appropriate.
+- Free-tier quotas are small and model routing may not match the requested quota bucket.
 
-## Adding another adapter
+### OpenCode
 
-1. Add the provider id to `ProviderId` in `src/detect/rules.ts`.
-2. Implement `ProviderAdapter` in `src/providers/<id>.ts`:
-   - `probe()` (version only, no auth requirement),
-   - `launch()` for interactive/headless,
-   - `resumeExec()` using an exact id,
-   - `parseStreamLine()` if the provider has a documented structured event,
-   - `newSessionId()` only when the provider accepts a supplied id.
-3. Register it in `src/providers/registry.ts`.
-4. Add provider-specific textual rules only where structured events do not exist.
-5. Add a `PROVIDER_MATRIX` entry with **honest** statuses, evidence, and limitations.
-6. Add unit contract tests (argv, identity, classification) and a real-CLI contract test that skips with a reason when the binary is absent.
-7. Never mark `SUPPORTED` until a real interrupt → wait → exact resume → confirmed completion has been observed.
+Verified:
 
-The provider registry is deliberately small and typed; there is no plugin loading of untrusted code. Provider output is data, never a command.
+- installed 1.19.6 help surfaces for `run --format json`, `--session`, and `session list --format json`;
+- a real read-only session listing returned exact `ses_…` IDs;
+- contract tests for launch/resume argv, session-ID capture, error classification and argument forwarding.
+
+Limitations:
+
+- a fresh TUI does not expose the JSONL envelope, so its exact ID is unknown. The supervisor refuses to list-and-guess.
+- exactly one live post-quota continuation was not run, because that would spend provider quota.
+
+### Cursor CLI
+
+The adapter implements documented `cursor-agent -p --output-format stream-json`, exact `--resume <chat-id>`, and `session_id` parsing from init events. The CLI is not installed in the reference environment, so every runtime capability is `NOT VERIFIED`.
+
+GUI automation of the Cursor editor is out of scope.
+
+### Copilot CLI
+
+The adapter uses documented `-p`, `--session-id <uuid>` and `--resume=<session-id>`. The CLI is not installed here; identity and continuation are `NOT VERIFIED`. It does not depend on an undocumented JSON schema.
+
+### Aider and Goose
+
+Aider has no stable provider session identity; `--restore-chat-history` is file-based and does not prove conversation identity. Goose has no verified exact-session contract. Neither is advertised for automatic recovery.
+
+## Command surfaces
+
+| Provider | Fresh headless | Exact resume | Identity source |
+|---|---|---|---|
+| Codex | `codex exec --json "<task>"` | `codex exec resume <thread-id> "<continuation>"` | `thread.started` / structured thread events |
+| Claude | `claude -p --output-format=stream-json --verbose "<task>"` | `claude -p --resume <session-id> --output-format=stream-json --verbose "<continuation>"` | stream-json init `session_id` |
+| Gemini | `gemini -p "<task>" --session-id <uuid>` | `gemini -r <exact-index> -p "<continuation>"` | injected UUID → unique listing index |
+| OpenCode | `opencode run --format json "<task>"` | `opencode run --session <ses_…> "<continuation>"` | `sessionID` on JSONL events |
+| Cursor | `cursor-agent -p --output-format stream-json "<task>"` | `cursor-agent -p --output-format stream-json --resume <chat-id> "<continuation>"` | `session_id` on init/result |
+| Copilot | `copilot -p "<task>" --session-id <uuid>` | `copilot -p "<continuation>" --resume=<session-id>` | supervisor-supplied UUID |
+
+Rules for every adapter:
+
+- arguments are separate argv entries; no shell string is built;
+- `--yolo`, `--auto`, `--force`, `--allow-all` and equivalent bypass flags are never injected by the supervisor;
+- `--continue`, bare `--resume`, and "latest" are never used when an exact identity is available;
+- a continuation is not sent while a live process owns the conversation.
+
+## Native launch
+
+`limitless <provider>` launches the provider's real terminal. On Windows the desktop launcher prefers Windows Terminal and falls back to PowerShell; the CLI runs in the current terminal. Native launch does not imply automatic recovery — policy still applies.
+
+## How to read a provider card
+
+A provider card in the UI separates:
+
+- **Installed**: the binary was found and version-probed.
+- **Authentication**: deliberately not checked.
+- **Capabilities**: the verified matrix above.
+- **Evidence**: what was actually exercised, with dates.
+- **Limitations**: the restrictions that remain.
+
+"Installed" never changes a capability row to supported.
+
+## Adding a provider
+
+See [DEVELOPMENT.md](DEVELOPMENT.md#adding-a-provider). A new adapter must include honest capability rows, contract tests and a real CLI probe that skips with a reason when the binary is absent. `SUPPORTED` requires real interrupt → wait → exact resume → confirmed completion evidence.

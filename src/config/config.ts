@@ -101,6 +101,17 @@ export const ConfigSchema = z.object({
   }).default({ allowPtyInjection: false, requireVerifiedAvailability: true, reopenTui: false, handoffOpenTui: false, handoffIdleMs: 60_000 }),
 
   /**
+   * Desktop launcher defaults. The terminal remains the primary interface;
+   * these values only prefill the New Session screen and never launch work by
+   * themselves.
+   */
+  defaults: z.object({
+    provider: z.enum(["codex", "claude", "gemini", "opencode", "cursor", "copilot"]).default("codex"),
+    workspace: z.string().default(""),
+    mode: z.enum(["native", "unattended"]).default("native"),
+  }).default({ provider: "codex", workspace: "", mode: "native" }),
+
+  /**
    * Desktop UI companion (Phase 5/6):
    * the EXISTING daemon/CLI supervisor stays the one authoritative process;
    * the UI is a viewer over its loopback control interface.
@@ -115,10 +126,8 @@ export const ConfigSchema = z.object({
       /** Open a plain browser as the UI fallback when the desktop shell is absent. */
       webFallback: z.boolean().default(true),
     }).default({ enabled: true, port: 0, webFallback: true }),
-    /** Open the UI window automatically when a CLI session starts supervising. */
-    autoOpenWithCliSession: z.boolean().default(false),
     theme: z.enum(["dark", "light"]).default("dark"),
-  }).default({ controlPlane: { enabled: true, port: 0, webFallback: true }, autoOpenWithCliSession: false, theme: "dark" }),
+  }).default({ controlPlane: { enabled: true, port: 0, webFallback: true }, theme: "dark" }),
 
   providers: z.record(z.string(), ProviderConfigSchema).default({}),
 

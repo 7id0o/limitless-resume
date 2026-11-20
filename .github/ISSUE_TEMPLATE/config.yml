@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/7id0o/limitless-resume/security/advisories/new
+    about: Report vulnerabilities privately. Never post credentials or transcripts publicly.
+  - name: Documentation
+    url: https://github.com/7id0o/limitless-resume/tree/main/docs
+    about: User guide, FAQ, providers, troubleshooting, security and architecture.
+  - name: Provider CLI support
+    url: https://github.com/7id0o/limitless-resume/blob/main/docs/PROVIDERS.md
+    about: Check verified capability status before reporting a provider issue.

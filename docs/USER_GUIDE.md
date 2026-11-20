@@ -1,157 +1,317 @@
-# User Guide
+# User guide
 
-## Scenario 1: Codex hits its limit mid-task
+This guide describes the shipped behaviour. For the raw provider matrix, see [PROVIDERS.md](PROVIDERS.md). For failures, see [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
+
+## 1. Before you start
+
+You need:
+
+- Node.js 22.13 or newer;
+- a supported provider CLI that you have installed and signed into yourself;
+- a project directory.
+
+Check the environment:
 
 ```bash
-cd path/to/project
-limitless run --provider codex --prompt "build the invoice module"
+limitless doctor
+limitless providers
 ```
 
-Work normally in the TUI. When Codex prints *"You've hit your usage limit… limit resets at 4:30 PM"*:
+`doctor` reports Node, the state database, the daemon and each CLI. `providers` reports capabilities one row at a time. An executable is not treated as proof of recovery.
 
-1. LIMITLESS RESUME records the classification (`QUOTA_EXHAUSTED`, confidence ~0.95), the reset time.
-2. The console prints `next attempt at 04:32PM local (in 2h 3m)` (your `resumeSafetyMarginMs` added).
-3. Under supervision, kill the terminal, reboot Windows, or walk away — nothing is sent while waiting; zero quota is consumed.
-4. At the wake time the supervisor verifies the workspace, resumes via `codex exec resume <original-session-id>` and lets Codex continue the *same* conversation.
-5. If the task completes — session marked `COMPLETED`, and the supervisor disengages. No stray "continue" is ever sent to an already-finished agent.
+## 2. Launch a native session
 
-## Scenario 1b: Chat first, continue automatically
+```bash
+cd C:\Projects\my-app
+limitless codex
+```
 
-If you want your normal interactive Codex chat without an initial prompt:
+The provider's real TUI opens. Type in it normally. Approval prompts remain yours.
+
+Supervision is on, but automatic continuation is not. If the provider reports a quota interruption, the session records the evidence and waits for you unless you opted in:
 
 ```bash
 limitless codex --auto-resume
 ```
 
-To pass provider flags such as `--yolo`:
+Provider arguments are passed after `--`:
+
+```bash
+limitless codex --auto-resume -- --model gpt-5.2
+```
+
+Arguments are forwarded as an argv array. LIMITLESS does not construct a shell command.
+
+Windows PowerShell 5.1 can consume a bare `--`. Use one of:
 
 ```powershell
-limitless codex --auto-resume '--' --yolo
+limitless codex --auto-resume '--' --model gpt-5.2
+cmd /c "limitless codex --auto-resume -- --model gpt-5.2"
 ```
 
-On Windows PowerShell 5.1, the npm shim drops a bare `--`; quoting it (`'--'`) or using `cmd /c "..."` preserves it. Alternatively, set `providers.codex.adapterArgs: ["--yolo"]` in config and run `limitless codex --auto-resume`.
+Or place stable flags in `providers.<id>.adapterArgs` and omit the separator.
 
-Chat normally. When the limit message appears, exit the TUI (`Ctrl+C` twice or `/quit`). The supervisor will not start a second agent while the TUI is alive; once it exits, the reset-time wake resumes the same thread with the built-in continuation prompt. By default it resumes headlessly.
+## 3. What happens when the limit hits
 
-## Scenario 1c: Reopen the TUI when the resume fires
+For a supported path:
 
-Pass `--reopen-tui` to bring the provider TUI back at reset time instead of running the continuation headlessly:
+1. The provider's limit message or structured event is classified.
+2. A reset time is extracted only when the provider supplied one, or a check is scheduled under the conservative policy and labelled **estimated**.
+3. The exact conversation ID, workspace, reset evidence and wake plan are persisted.
+4. No provider request is made while waiting.
+5. At wake time, ownership, cancellation, workspace continuity and budgets are checked again.
+6. The exact conversation is resumed.
 
-```powershell
-limitless codex --auto-resume --reopen-tui '--' --yolo
-```
+A normal interactive exit is not completion. Closing a terminal is not cancellation. If the task genuinely finished, the provider's completion evidence or a clean exit in headless mode marks it `COMPLETED`.
 
-Keep the `limitless` process running. When the reset fires, the TUI you exited is replaced by the resumed one, already continuing the same conversation. While the reopened TUI is live, `Ctrl+C` is forwarded to the agent; while the supervisor is waiting, `Ctrl+C` stops it. The same config key is available as `"resume": { "reopenTui": true }`.
+## 4. Understand the states
 
-Reattach needs an identified conversation (Codex/Claude), the opt-in flag/config, and a working PTY. If any is missing — Gemini cannot resume by id here, the session id was not captured, or PTY creation fails — delivery falls back to the normal headless resume and the CLI exits with instructions instead of opening a second agent.
+| State | Meaning |
+|---|---|
+| `INITIALIZING` | The supervisor is creating the child process. |
+| `RUNNING` | The provider process is alive under supervision. |
+| `RATE_LIMITED` | A transient rate-limit signal was classified. |
+| `WAITING_FOR_RESET` | A quota/reset plan is durable; a local timer is armed. |
+| `CHECKING_AVAILABILITY` | Eligibility is being verified before delivery. |
+| `RESUMING` | A continuation is being delivered. |
+| `PAUSED` | Supervision was stopped. The session is resumable. |
+| `WAITING_FOR_USER` | A human decision is required; the reason is recorded. |
+| `COMPLETED` | The agent completed its run. |
+| `FAILED` | The agent or recovery failed. |
+| `CANCELLED` | You explicitly cancelled. The provider conversation is untouched. |
 
-## Scenario 2: The CLI dies when the quota hits
+The desktop UI also shows readiness labels. **Recovery armed** requires a persisted plan, a captured exact conversation ID, an eligible delivery policy, and remaining budgets. An installed binary never produces that label on its own.
 
-The supervisor keeps the persisted session state. After the wait it still resumes by session id — the provider's CLI (not a live process) rebuilds the conversation.
+## 5. Automatic continuations and estimates
 
-## Scenario 3: You want control first
+Automatic operation requires all of:
 
-Leave `autoResume: false` (default). Sessions that hit a limit simply settle into `WAITING_FOR_USER`:
+- `autoResume: true` or `--auto-resume`;
+- `manualOnly: false` and `dryRun: false`;
+- a captured exact conversation identity;
+- no authentication, billing or approval block;
+- remaining retry, usage-window and runtime budgets.
+
+If a provider gives no reset time, `retry.autoResumeWithoutReset=true` permits a bounded check after `retry.noResetTimeDelayMs` (default 30 minutes), then exponential backoff capped by `retry.maxBackoffMs`. This is an estimate. It is never displayed as a provider-confirmed reset.
+
+## 6. Pause, resume, cancel
 
 ```bash
-limitless resume <session-id>     # resume supervision manually
-limitless cancel <session-id>     # abandon
+limitless pause <id>    # stop the supervised child and cancel the current wake
+limitless resume <id>   # resume the same conversation now
+limitless cancel <id>   # explicitly terminate and mark CANCELLED
+limitless stop <id>     # alias of cancel
 ```
 
-## Scenario 4: Overnight autonomous continuation
+`pause` keeps the session recoverable. `cancel` is terminal. The UI distinguishes them in its confirmation dialogs.
+
+Cancellation has a source and an audit row. Ctrl+C inside the provider TUI keeps the provider's own interrupt semantics.
+
+Archive is deliberately not a CLI command. In the desktop UI, history rows can be archived in bulk; an active recovery plan or a live process is refused. Archiving deletes no provider conversation and no local event rows needed by diagnostics.
+
+## 7. Reopen the TUI after a reset
 
 ```bash
-limitless run --provider claude --detach --budget-ms 28800000 --prompt "migrate the ORM layer"
+limitless codex --auto-resume --reopen-tui
 ```
 
-`--budget-ms` caps unattended operation (8h here). You stay notified; the budget expiring pauses the session instead of churning retries.
+Equivalent config:
 
-## Scenario 5: Mixed providers in parallel
+```json
+{
+  "resume": { "reopenTui": true }
+}
+```
 
-Each session carries its own adapter, wake timer, retry budget, and ledger. Combine freely:
+Requirements: an identified conversation, a live supervisor at wake time, and a working PTY. If any is missing, delivery falls back to the documented headless resume. It never starts a second visible agent.
+
+## 8. Idle TUI handoff
+
+Some providers keep a quota-blocked TUI alive. By default LIMITLESS waits: the live process owns the conversation, and a second agent must not race it.
+
+An explicit opt-in handoff exists:
+
+```json
+{
+  "resume": {
+    "reopenTui": true,
+    "handoffOpenTui": true,
+    "handoffIdleMs": 60000
+  }
+}
+```
+
+It requires:
+
+- verified quota/reset evidence;
+- an exact conversation ID;
+- an owned live child;
+- no output for the quiet period (minimum 5 seconds);
+- no approval prompt;
+- explicit configuration.
+
+The supervisor then tree-terminates that process, verifies it is gone, and reopens the exact conversation after the reset. This is a process handoff, not in-process continuation. It is not universal: Gemini's TUI path remains index-limited, and no provider is claimed to support seamless in-place continuation.
+
+## 9. Headless and detached work
 
 ```bash
-limitless run --provider codex  --detach --workspace ~/api    --prompt "…" &
-limitless run --provider claude --detach --workspace ~/web    --prompt "…" &
-limitless run --provider gemini --detach --workspace ~/infra  --prompt "…" &
+limitless run --provider codex --headless --prompt "build the report module"
+limitless codex --detach --prompt "refactor tests"
+```
+
+Headless mode is intentionally different: there is no TUI, the task is supplied up front, stdout is structured where the provider supports it, and completion is tied to process exit plus provider evidence.
+
+`--detach` survives the terminal close on Windows and POSIX. It does not force automatic resume; that remains an explicit policy.
+
+Add a hard runtime cap:
+
+```bash
+limitless run --provider claude --detach --budget-ms 28800000 --prompt "migrate the ORM"
+```
+
+When the budget expires, the session pauses. It does not keep retrying.
+
+## 10. The always-on daemon
+
+```bash
+limitless daemon start
+limitless daemon status
+limitless daemon stop
+limitless daemon restart
+```
+
+Supervision should live in one daemon process. The daemon:
+
+- adopts orphaned persisted sessions after a crash;
+- owns the control plane on loopback;
+- honours wake times from SQLite;
+- refuses to double-own a session;
+- reports its pid, process-start token, instance id and heartbeat.
+
+The pid file is identity-fenced. A recycled PID is reported as stale, never adopted and never killed.
+
+`limitless daemon install` adds login autostart only with explicit consent. The desktop UI's **Settings → Start the daemon at login** toggle performs the same real install/removal after a confirmation prompt. On Windows it uses a per-user mechanism; Linux uses a systemd user unit; macOS uses a LaunchAgent. A supervisor cannot run while the machine is powered off; wake times resume at the next start.
+
+## 11. The desktop control centre
+
+```bash
+limitless ui
+limitless ui --web
+limitless ui --minimized
+```
+
+Opening flow:
+
+1. **New session** selects an installed provider.
+2. Choose a project folder from recent projects or type a path.
+3. Choose **Native terminal** or **Headless task**.
+4. Native mode requires no prompt; it opens the provider TUI outside the dashboard.
+5. Optional recovery policy can be changed in *Advanced provider options*.
+
+The desktop app has five areas:
+
+- **Overview** — counts, search, filters, session rows, runtime identity and first-run checklist.
+- **New session** — provider and project selection, recent projects, native or headless mode, policy summary.
+- **Providers** — per-capability matrix, installed version, evidence, limitations.
+- **Settings** — recovery, interactive handoff, launch defaults, notifications, appearance, advanced safety.
+- **Session detail** — reset evidence, wake plan, events, process identity, audit trail, log tail, folder and reconnect actions.
+
+Theme is remembered per device and mirrored to the daemon config. The UI uses Server-Sent Events for changes; status is not polled. Only the log viewer tails at a two-second interval, and only while it is open.
+
+Closing the desktop window never stops the daemon. The shell supports a tray, close-to-tray and single-instance focus.
+
+## 12. Reading a session
+
+Useful commands:
+
+```bash
+limitless sessions
+limitless status <id-prefix>
+limitless status --watch <id>
+limitless logs <id>
+```
+
+`status` reports the reset basis, next wake, retry count, usage windows, exact conversation reference and the reason automation is or is not armed. `logs` is the structured event history, not a raw transcript dump.
+
+In the UI, **Recovery plan** shows what will happen. **Activity** shows classified events with confidence and source. **Process** shows only OS-verified facts. **Audit trail** records control actions.
+
+## 13. Workspace continuity
+
+At quota time the supervisor records a workspace fingerprint. Before a continuation it compares the workspace. External edits park the session rather than resuming into a changed tree.
+
+Review the change, then either `limitless resume <id>` to accept the current workspace or `limitless cancel <id>`.
+
+## 14. Notifications
+
+Terminal notices are on by default. Native notifications are opt-in:
+
+```json
+{ "notifications": { "native": true } }
+```
+
+Notifications use fixed headlines and a session prefix. They never contain provider output, credentials or transcript text.
+
+## 15. Updating
+
+```bash
+git pull
+npm ci
+npm run build
+npm run ui:build
+```
+
+When adding the desktop shell, rebuild it after UI changes:
+
+```bash
+cd desktop/tauri
+npx --yes @tauri-apps/cli@2 build
+```
+
+Version numbers are synchronized across `package.json`, Tauri config, Cargo and the UI title. See [RELEASE.md](RELEASE.md).
+
+## 16. Uninstall and data
+
+Remove the package:
+
+```bash
+npm uninstall -g limitless-resume
+```
+
+Remove the optional desktop app from Windows *Settings → Apps*. If you installed login autostart:
+
+```bash
+limitless daemon uninstall
+```
+
+Local state lives under `~/.limitless-resume/`:
+
+- `state.db` — sessions, events, resume ledger, audit, ownership;
+- `config.json` — your settings;
+- `logs/` — daemon and session logs;
+- `control-token.txt` and `control-port.txt` — loopback control credentials.
+
+Do not delete `state.db` as a generic repair. Back it up first and read [TROUBLESHOOTING.md](TROUBLESHOOTING.md). Deleting it forgets every recovery plan and session; it does not delete provider conversations.
+
+## 17. Command reference
+
+```text
+limitless [start]                 guided launch
+limitless run                     explicit run
+limitless codex|claude|gemini|opencode|cursor|copilot
+limitless sessions
+limitless status [id] [--watch]
+limitless pause <id>
+limitless resume <id>
+limitless cancel <id>
+limitless stop <id>
+limitless logs <id>
+limitless reconcile
 limitless dashboard
+limitless ui [--web|--minimized]
+limitless doctor
+limitless providers
+limitless config init|show
+limitless daemon start|stop|restart|status|install|uninstall
+limitless setup
+limitless test --mock
 ```
-
-## Provider notes (live-verified 2026-11-05)
-
-- **Codex:** the post-reset daemon path is live-proven through `COMPLETED` (exact-thread `codex exec resume`). Interactive TUI recovery still requires the original TUI process to exit first.
-- **Gemini:** the post-reset daemon path is live-proven through `COMPLETED` (exact-session `--resume <index> -p ...`, one confirmed resume op, agent exit 0). Headless/daemon runs need the workspace trusted: add `"--skip-trust"` to `providers.gemini.adapterArgs` (or set `GEMINI_CLI_TRUST_WORKSPACE=true` in the daemon environment). Free-tier quota is low-volume: default routing hit `gemini-3.1-pro` (0 free-tier requests), and the tested `gemini-3.6-flash` path allows 20 requests/day; the successful 2026-11-05 daemon proof used `--model gemini-2.5-flash`. When exhausted, the supervisor parks honestly. Gemini 0.53.1 can also make a session disappear from `--list-sessions` after a completed resume, so a second automatic resume may ask for you instead of guessing `latest`.
-- **Claude:** argv and `stream-json` parsing are verified, but a live resume requires an authenticated Claude Code login. If `claude -p` reports `authentication_failed`, run `claude` interactively once and complete the login, then retry.
-
-## Notifications
-
-Terminal notices always fire. Native notifications (Windows balloon / macOS notification / Linux `notify-send`) can be enabled via `notifications.native: true`.
-
-## Understanding the dashboard
-
-```
-LIMITLESS RESUME — supervision dashboard
-| # | Agent | Session | Status | Next action | Retries |
-|---|-------|---------|--------|--------------|---------|
-| 1 | OpenAI Codex CLI | a1b2c3d4 | WAITING_FOR_RESET | resume at 04:32PM (in 1h 58m) | 1 |
-```
-
-Keys: `1..9` select session · `p` pause · `r` resume · `c` cancel · `l` logs · `d` diagnostics · `q` quit.
-
-## Choosing a provider
-
-`limitless providers` prints the capability matrix. The short version:
-
-| Provider | Use it for | Caveat |
-|---|---|---|
-| Codex | Full interactive/headless supervision with exact-thread recovery | A live quota-blocked TUI must exit before automatic recovery |
-| Claude Code | Exact `--resume` sessions, headless or TUI | Live post-quota continuation is not verified on this machine (expired login) |
-| Gemini CLI | Headless and TUI, exact session via listing index | UUID resume is unavailable; `latest` is never used |
-| OpenCode | Headless runs with exact `ses_…` identity | A fresh TUI exposes no id; live post-quota run not exercised |
-| Cursor / Copilot | Adapters exist for their documented CLIs | Not installed here: status is NOT VERIFIED, not “supported” |
-
-Provider status is deliberately per capability. An installed binary alone never means automatic recovery is proven.
-
-## Desktop app (optional)
-
-```bash
-limitless ui              # opens the tray shell when built/installed, else the browser
-limitless ui --minimized  # start in the system tray
-limitless ui --web        # always use the browser
-```
-
-Build/install the Windows app:
-
-```bash
-cd desktop/tauri && npx --yes @tauri-apps/cli@2 build
-# installer: src-tauri/target/release/bundle/nsis/Limitless Resume UI_0.1.1_x64-setup.exe
-```
-
-The installer is per-user and unsigned (SmartScreen may warn). Closing the window hides it to the tray; quitting the shell never stops the daemon or its agents. A second launch focuses the existing window — it cannot create a second supervisor.
-
-## Reading session status
-
-The UI reports three separate facts, never conflated:
-
-| Indicator | Meaning |
-|---|---|
-| **process running (pid N)** | A verified agent child process exists right now. |
-| **auto-resume armed** | A wake is scheduled AND auto-resume is enabled (not manual-only/dry-run) AND the provider conversation id is captured. |
-| **needs you** | Manual action required: paused, approval/login prompt, ambiguous delivery, exhausted retry budget, or an interactive TUI that is still open. |
-
-A `WAITING_FOR_RESET` session that lacks a conversation id, or where policy disables automation, shows **NOT armed** with the exact reason. The sidebar also reports state-database health (a degraded DB is explicit, because no continuation launches while state cannot be persisted).
-
-## Safety opt-ins summary
-
-| Control | Effect |
-|---|---|
-| `autoResume` | Required for unattended resumption |
-| `--budget-ms` / `maxUnattendedMs` | Kill switch on unattended operation |
-| `manualOnly` | Stop automatic resumption entirely |
-| `dryRun` | Verify recovery plan without delivering anything |
-| `resume.allowPtyInjection` | Off by default; last-resort keystroke path |
-| Notifications | Terminal + optional native |
-
-## Uninstalling
-
-Delete the project. Session state is local (`~/.limitless-resume/state.db`); remove the directory to forget everything.

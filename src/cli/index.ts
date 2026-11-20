@@ -780,9 +780,6 @@ export function buildProgram(): Command {
     .option("--web", "force the browser UI even if the desktop shell is installed")
     .option("--minimized", "launch the desktop UI minimized (system tray)")
     .action(async (opts: { web?: boolean; minimized?: boolean }) => {
-      const { config } = loadConfig(program.opts().config);
-      // autoOpen behavior: an explicit `limitless ui` is always an open request.
-      void config.ui.autoOpenWithCliSession;
       const r = await (async () => (await import("./ui.ts")).runUi({ web: opts.web, minimized: opts.minimized, configPath: program.opts().config }))();
       console.log(r.message);
       process.exitCode = r.ok ? 0 : 1;

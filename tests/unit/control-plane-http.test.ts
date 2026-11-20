@@ -19,6 +19,7 @@ let deps: ControlPlaneDeps;
 let handle: Awaited<ReturnType<typeof startControlPlane>>;
 let token = "";
 let port = 0;
+const autostartCalls: boolean[] = [];
 const cfgPath = () => join(root, "config.json");
 
 beforeAll(async () => {
@@ -46,6 +47,7 @@ beforeAll(async () => {
     defaultStatePath: join(root, "default-state.db"),
     openTerminal: async spec => ({ ok: true, detail: `terminal mock for ${spec.provider} in ${spec.workspace}` }),
     openFolder: async workspace => ({ ok: true, detail: `folder mock for ${workspace}` }),
+    setLoginAutostart: async enabled => { autostartCalls.push(enabled); return { ok: true, detail: `autostart ${enabled ? "installed" : "removed"}` }; },
   };
   handle = await startControlPlane(deps, { port: 0, log: () => {} });
   port = handle.port;
@@ -275,12 +277,45 @@ describe("api surface", () => {
     expect(cfgGet.config.postResetExtraDelayMs).toBe(90_000);
   });
 
+  it("settings PATCH merges and validates desktop launch defaults", async () => {
+    const r = await fetch(base("/api/settings"), {
+      method: "PATCH", headers: { ...B(), "content-type": "application/json" },
+      body: JSON.stringify({ defaults: { provider: "claude", workspace: "C:/Projects/app", mode: "native" } }),
+    });
+    expect(r.status).toBe(200);
+    const onDisk = JSON.parse((await import("node:fs")).readFileSync(cfgPath(), "utf8")) as AppConfig;
+    expect(onDisk.defaults).toEqual({ provider: "claude", workspace: "C:/Projects/app", mode: "native" });
+
+    const bad = await fetch(base("/api/settings"), {
+      method: "PATCH", headers: { ...B(), "content-type": "application/json" },
+      body: JSON.stringify({ defaults: { provider: "not-a-provider" } }),
+    });
+    expect(bad.status).toBe(400);
+  });
+
   it("settings PATCH rejects bad values by revalidating through the schema", async () => {
     const r = await fetch(base("/api/settings"), {
       method: "PATCH", headers: { ...B(), "content-type": "application/json" },
       body: JSON.stringify({ resumeSafetyMarginMs: -5 }),
     });
     expect(r.status).toBe(400);
+  });
+
+  it("login autostart endpoint validates input and delegates the OS change", async () => {
+    const bad = await fetch(base("/api/autostart"), {
+      method: "POST", headers: { ...B(), "content-type": "application/json" },
+      body: JSON.stringify({ enabled: "yes" }),
+    });
+    expect(bad.status).toBe(400);
+    expect(autostartCalls).toEqual([]);
+
+    const on = await fetch(base("/api/autostart"), {
+      method: "POST", headers: { ...B(), "content-type": "application/json" },
+      body: JSON.stringify({ enabled: true }),
+    });
+    expect(on.status).toBe(200);
+    expect(await on.json()).toMatchObject({ ok: true, detail: "autostart installed" });
+    expect(autostartCalls).toEqual([true]);
   });
 
   it("provider diagnostics are discoverable", async () => {
@@ -332,6 +367,14 @@ describe("applySettings policy", () => {
     expect(out.providers.codex!.adapterArgs).toEqual(["--model", "gpt-5.2"]);
     expect(out.providers.codex!.enabled).toBe(true); // schema defaults applied to the MERGED output
     expect(cfg.providers.codex).toBeUndefined(); // the INPUT config object was never mutated
+  });
+
+  it("defaults entries are per-key merges, never wholesale", () => {
+    const cfg = loadConfig(cfgPath()).config;
+    const out = applySettings(cfg, { defaults: { workspace: "C:/Projects/merged" } });
+    expect(out.defaults.provider).toBe(cfg.defaults.provider);
+    expect(out.defaults.mode).toBe(cfg.defaults.mode);
+    expect(out.defaults.workspace).toBe("C:/Projects/merged");
   });
 
   it("unknown top-level keys are ignored (schema validates the rest)", () => {

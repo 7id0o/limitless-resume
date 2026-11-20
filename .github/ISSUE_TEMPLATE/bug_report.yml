@@ -1,0 +1,62 @@
+name: Bug report
+description: Report reproducible behaviour that is wrong or misleading
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include API keys, OAuth tokens, control tokens, provider transcripts or personal paths. Report security issues through GitHub private vulnerability reporting, not here.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `limitless --version` and, if relevant, the desktop shell version.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Node version, terminal, and provider CLI version.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction
+      description: Exact commands or UI steps, with secrets removed.
+      placeholder: |
+        1. Run ...
+        2. Provider reports ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: Include the session state and the reason shown by `limitless status <id>` if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Sanitised diagnostics
+      description: Relevant `limitless doctor`, `limitless providers`, or log excerpts with credentials and personal paths removed.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I removed credentials, tokens, provider transcripts and personal paths.
+          required: true
+        - label: This is not a security vulnerability.
+          required: true
+        - label: I am not asking for quota bypass or account rotation.
+          required: true

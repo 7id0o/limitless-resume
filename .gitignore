@@ -15,6 +15,14 @@ desktop/tauri/src-tauri/target/
 .env
 .env.*
 
+# Local supervisor state and loopback credentials (never commit)
+*.db
+*.db-wal
+*.db-shm
+control-token.txt
+control-port.txt
+daemon.pid
+
 # Logs
 *.log
 smoke-out.log

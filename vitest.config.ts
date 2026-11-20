@@ -6,6 +6,11 @@ export default defineConfig({
     testTimeout: 60_000,
     hookTimeout: 30_000,
     pool: "forks",
+    // The E2E suites each spawn real PTYs, CLI children, daemons and SQLite
+    // writers. Running one file per core starves timers and produces timeout
+    // flakes unrelated to product behavior; cap concurrency so the gate is
+    // reproducible on large workstations and small CI runners alike.
+    maxWorkers: 4,
     env: { NODE_SQLITE_WARN: "0" },
   },
 });

@@ -63,6 +63,8 @@ export interface ControlPlaneDeps {
   openTerminal?(spec: RunSpecInput): Promise<{ ok: boolean; detail: string }>;
   /** Open an existing session's workspace in the OS file manager (no shell exec). */
   openFolder?(workspace: string): Promise<{ ok: boolean; detail: string }>;
+  /** Install/remove the explicit login-autostart entry (user-initiated). */
+  setLoginAutostart?(enabled: boolean): Promise<{ ok: boolean; detail: string }>;
 }
 
 export interface ControlPlaneHandle {
@@ -276,6 +278,14 @@ export function startControlPlane(
       deps.saveConfigInto(next);
       ssePush("settings-changed", {});
       return json(res, 200, { ok: true, note: "stateFile/background.logDir/controlPlane.port changes need a daemon restart" });
+    }
+
+    if (req.method === "POST" && path === "/api/autostart") {
+      if (!deps.setLoginAutostart) throw new HttpError(501, "login autostart is not available in this host");
+      const input = await body(req) as { enabled?: unknown };
+      if (typeof input.enabled !== "boolean") throw badRequest("enabled must be a boolean");
+      const r = await deps.setLoginAutostart(input.enabled);
+      return json(res, r.ok ? 200 : 409, r);
     }
 
     if (req.method === "GET" && path === "/api/providers") {
@@ -497,7 +507,7 @@ function mergeSettings(current: AppConfig, patch: Record<string, unknown>): Reco
   for (const k of ["autoResume", "manualOnly", "dryRun", "resumeSafetyMarginMs", "postResetExtraDelayMs", "maxUnattendedMs"] as const) {
     if (k in patch) next[k] = patch[k];
   }
-  for (const k of ["retry", "resume", "notifications", "logging", "concurrency", "ui", "providers"] as const) {
+  for (const k of ["retry", "resume", "notifications", "logging", "concurrency", "ui", "defaults", "providers"] as const) {
     if (!(k in patch)) continue;
     const inc = patch[k] as Record<string, unknown> | undefined;
     if (!inc || typeof inc !== "object" || Array.isArray(inc)) throw new HttpError(400, `${k}: expected object`);

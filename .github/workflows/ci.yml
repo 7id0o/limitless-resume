@@ -5,6 +5,13 @@ on:
     branches: [main, master]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     strategy:
@@ -17,18 +24,62 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
       - name: Clean install (lockfile-true)
         run: npm ci
-      - name: Typecheck
-        run: npx tsc -p tsconfig.json --noEmit
-      - name: Build
+      - name: Backend typecheck
+        run: npm run typecheck
+      - name: UI typecheck
+        run: npm run ui:typecheck
+      - name: Build UI bundle
+        run: npm run ui:build
+      - name: Build backend
         run: npm run build
-      - name: Unit + mock e2e tests
+      - name: Unit, mock e2e and integration tests
         run: npm test
-      - name: Database-concurrency repro (multi-process writers, TEST B/C/D)
+      - name: Database-concurrency repro (multi-process writers)
         run: npx vitest run tests/e2e/multi-process-writers.test.ts
-      - name: Pack sanity (package contents build + install)
+      - name: Pack sanity (contents only)
         run: npm pack --dry-run
-      - name: Doctor (provider probing is optional/auth-free)
+      - name: Doctor (provider probes are environment-dependent)
         run: node bin/limitless.mjs doctor
-        continue-on-error: true # environment-dependent findings exit 1 by design
+        continue-on-error: true
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Production dependency audit
+        run: npm audit --omit=dev --audit-level=high
+      - name: Tracked-artifact guard (no state databases, logs, tokens or packages)
+        run: |
+          if git ls-files | grep -E '(^|/)(state\.db|control-token\.txt|control-port\.txt|[^/]+\.tgz)$|\.log$'; then
+            echo "Tracked local state or build artifact found." >&2
+            exit 1
+          fi
+
+  package:
+    runs-on: ubuntu-latest
+    needs: [test, security]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run ui:build
+      - run: npm pack
+      - name: Inspect packed file list
+        run: tar -tzf limitless-resume-*.tgz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-package
+          path: limitless-resume-*.tgz
+          if-no-files-found: error
