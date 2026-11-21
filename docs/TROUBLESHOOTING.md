@@ -68,14 +68,23 @@ If it persists, find the process holding `state.db`. Do not run another writer a
 
 ### The UI is stale after an update
 
-Rebuild both assets:
+The daemon serves `ui/`, so the desktop shell and the UI bundle update independently. Rebuild the bundle and reopen the shell:
 
 ```bash
 npm run ui:build
-cd desktop/tauri && npx --yes @tauri-apps/cli@2 build
 ```
 
-The daemon serves `ui/`; an installed shell may still point at an older local server. Restart the desktop shell, not the supervising daemon, unless you intentionally changed the daemon.
+Quit the tray shell and run `limitless ui` again. Rebuild/reinstall the Tauri shell only when `desktop/tauri` changed. The UI refreshes on its own for native-terminal sessions within about 5 seconds; a manual **Refresh** is only needed if the daemon itself is unreachable.
+
+### The window is blank, unstyled, or some controls do nothing
+
+Check the webview console for `Refused to …` messages. The daemon must serve the Content-Security-Policy header, and the bundle must contain no inline script, inline `style=` attribute or `eval`. Verify the live header:
+
+```bash
+curl -s -D - -o /dev/null http://127.0.0.1:<control-port>/
+```
+
+Do not add `unsafe-inline`, `unsafe-eval` or a wildcard to silence an error; fix the asset or attribute that violates the policy. `tests/unit/ui-shell.test.ts` pins the policy and the absence of inline code.
 
 ## Native terminals
 

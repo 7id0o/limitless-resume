@@ -46,7 +46,12 @@ function App() {
     const off = subscribe(name => { if (name === "sessions-changed" || name === "settings-changed") refresh(); }, setLive);
     const onHash = () => setRoute(routeFromHash());
     window.addEventListener("hashchange", onHash);
-    return () => { off(); window.removeEventListener("hashchange", onHash); };
+    // SSE only reports writes made INSIDE the daemon. A session launched from a
+    // native terminal is written by its own supervisor process (the primary
+    // workflow), so quota state changes never raise a daemon event. Reconcile on
+    // a slow timer as well; SSE still makes daemon-side changes instant.
+    const reconcile = setInterval(refresh, 5_000);
+    return () => { off(); clearInterval(reconcile); window.removeEventListener("hashchange", onHash); };
   }, [refresh]);
 
   const nav = useCallback<Nav>((page, id) => {

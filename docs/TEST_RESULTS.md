@@ -1,6 +1,6 @@
 # Test results
 
-## Release-candidate run — 2026-11-20
+## Release-candidate run — 2026-11-21
 
 Environment:
 
@@ -16,23 +16,31 @@ Environment:
 | Backend typecheck (`npm run typecheck`) | Pass |
 | UI typecheck (`npm run ui:typecheck`) | Pass |
 | Backend build (`npm run build`) | Pass |
-| UI bundle (`npm run ui:build`) | Pass — 87,245 bytes minified |
-| Full suite (`npm test`) | **59 files, 451 passed, 18 skipped, 0 failed** |
-| Suite duration | 163.19 s |
+| UI bundle (`npm run ui:build`) | Pass — 87,356 bytes minified |
+| Full suite (`npm test`, 2 workers) | **59 files: 58 passed, 1 failed; 455 passed, 18 skipped, 1 failed** |
+| Full-suite duration | 402.89 s |
+| Isolated rerun of the failing real-TUI test | Pass — 125.21 s |
 | Production dependency audit (`npm audit --omit=dev`) | **0 vulnerabilities** |
+| Package dry-run (`npm pack --dry-run`) | Pass — 128 files, 2.3 MB unpacked |
 | Database multi-writer repro | Pass (included in full suite, 3 tests) |
 | Desktop shell build | Pass — Rust release |
-| NSIS installer | Pass — 1,946,589 bytes (1.86 MiB), product version 0.1.1, rebuilt after the final UI fix |
+| NSIS installer | Pass — 1,946,456 bytes (1.86 MiB), product version 0.1.1, rebuilt with the final UI bundle |
 | Installer silent install | Pass — exit 0, installed per-user |
-| Installed shell launch | Pass — live window process observed, same daemon |
+| Installed shell launch | Pass — process observed from `%LOCALAPPDATA%\Limitless Resume UI`, same daemon |
 | Silent uninstall | Pass — exit 0, process stopped and install directory removed |
-| Installer SHA-256 | `8230059F4474748775EA9F5762E8D45AE30F37F52EF4DD128C4F345C6549FFB6` |
-| Visual UI inspection | Pass — dark, light, compact, mobile, onboarding, launcher, detail, providers, settings |
-| Focused UI tests | Pass — argv/parser, static shell, control-plane HTTP |
+| State after uninstall | Preserved — 50 session rows, 2 scheduled recoveries still present |
+| Reinstall | Pass — exit 0, product version 0.1.1, shell launches |
+| Installer SHA-256 | `F5D5BAC423A87DD873E735D978CF0D9EC168FDCCA2A0A32B34760833CF0EF5CA` |
+| Installed UI security | Pass — exact CSP header, 0 violations, 0 console errors, HttpOnly cookie not readable |
+| Installed UI navigation | Pass — Overview, Settings, Providers and session detail render; SSE 200 |
+| Provider diagnostics UI | Pass — progress state, then 4 installed / 6 adapters after probing |
+| Focused UI tests | Pass — 17/17 in `tests/unit/ui-shell.test.ts` |
 
-### Test-run concurrency
+### Test-run concurrency and the one remaining flake
 
-Vitest is capped at 4 workers (`vitest.config.ts`). Unbounded one-file-per-core execution spawned too many simultaneous PTYs, CLIs, daemons and SQLite writers on a 12-core workstation and produced three different timeout failures across runs. Every one of those tests passed in isolation, and the capped full run above is green. This is a test-harness resource guard, not a relaxed assertion.
+Vitest is capped at **2** workers (`vitest.config.ts`); it was previously 4. On this 12-core Windows host, a full run at 4 workers produced four `AttachConsole failed` / hook-timeout failures in four different PTY-heavy files (`audit-fixes`, `cli-lifecycle`, `interactive-quota-tail-flush`, `regressions`). All four passed when rerun without parallel PTY pressure. At 2 workers the full run reached 58/59 files with a single failure: `real-codex-quota-e2e` did not see the reopened Codex TUI render within its marker window at 255 s. It passes isolated in 125 s.
+
+The concurrency cap is a resource guard, not a relaxed assertion. The real-TUI test is still a genuine timing-sensitive test, and this round did **not** produce a zero-failure full-suite run; that is recorded here rather than presented as green.
 
 ### Skips
 
@@ -64,9 +72,9 @@ No natural provider quota reset was available during this run. The real Codex TU
 
 | Provider | Evidence | Status |
 |---|---|---|
-| Codex | Controlled real-TUI quota E2E; exact-thread daemon continuations; process/restart tests | Strongest verified path; natural live quota not available this round |
-| Gemini | Live post-reset daemon `COMPLETED` on 2026-11-05; exact listing-index resolution | Live verified, index-limited |
-| Claude | Argv/stream-json at zero cost; live OAuth expired, no post-quota turn | Live post-quota **not verified** |
+| Codex | Controlled real-TUI quota E2E (passes isolated); exact-thread daemon continuations; process/restart tests | Strongest verified path; natural live quota not available this round |
+| Gemini | Live launch with injected UUID; printed provider ID matched the stored `session_ref`; exact listing-index resolution | Live identity verified, resume still index-limited |
+| Claude | Argv/stream-json at zero cost; live OAuth expired, no post-quota turn; fresh folder stops at the trust menu | Live post-quota **not verified** |
 | OpenCode | Real listing and exact `ses_…`; argv contract | Live post-quota **not run** |
 | Cursor / Copilot | Documentation adapters; binaries absent | **NOT VERIFIED** |
 | Aider / Goose | No exact-session contract | Not advertised |
@@ -74,7 +82,7 @@ No natural provider quota reset was available during this run. The real Codex TU
 ## Known benign output
 
 - `node:sqlite` prints an `ExperimentalWarning` on Node 22.19. This is expected and does not indicate a test failure.
-- `node-pty` may print `AttachConsole failed` from its console-list helper after short-lived PTYs exit. No test failed and no supervisor process remained.
+- `node-pty` may print `AttachConsole failed` from its console-list helper during PTY cleanup. In this round it appeared alongside the parallel-PTY hook timeouts; the affected tests passed when rerun without that contention. It is not, by itself, evidence of a product failure.
 - Native notifications printed during mock tests are test fixtures, not provider traffic.
 
 ## Earlier gates

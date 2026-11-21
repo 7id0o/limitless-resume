@@ -35,6 +35,8 @@ LIMITLESS RESUME is a local supervisor around provider CLIs you already installe
 | Notification leakage | Fixed headlines and a session prefix only; no provider content |
 | Unbounded automation | Retry, usage-window and runtime budgets; dry-run and manual-only modes |
 | Shell injection through arguments | argv arrays; no shell evaluation of user/provider strings |
+| Injected script in the desktop webview | Strict daemon-served CSP, no inline code/eval, zero Tauri IPC capabilities, loopback-only navigation |
+| Dashboard replaced by a documentation link | Tauri navigation handler denies non-loopback URLs and opens them in the OS browser |
 
 ## Control-plane authentication
 
@@ -49,6 +51,26 @@ Properties:
 - unreviewed extension pages cannot obtain the cookie through cross-origin reads.
 
 A local process running as the same OS user can read local state and the control token. That is the same trust boundary as a local CLI credential and is not defended against by this tool.
+
+## Content Security Policy and webview confinement
+
+The desktop shell loads the daemon's loopback URL, so the document's effective policy comes from the **response header** the daemon sets, not from the Tauri asset config. Both layers ship the same restrictive policy:
+
+```
+default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:;
+font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none';
+frame-ancestors 'none'; object-src 'none'
+```
+
+Properties:
+
+- no inline script, inline style, event-handler attribute or `eval` in the shipped bundle;
+- no remote origin, wildcard, `unsafe-inline`, `unsafe-eval` or worker source;
+- `connect-src 'self'` covers the JSON API and the SSE stream only;
+- the Tauri config grants zero IPC capabilities (`app.security.capabilities: []`);
+- the shell's navigation handler keeps the window on loopback and opens documentation links in the OS browser, so a link cannot replace the dashboard or inherit its control cookie.
+
+The policy is regression-tested against both the live HTTP response and `tauri.conf.json` ([tests/unit/ui-shell.test.ts](../tests/unit/ui-shell.test.ts)).
 
 ## Idle handoff and PTY injection
 

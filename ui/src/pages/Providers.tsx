@@ -37,15 +37,18 @@ export function Providers() {
   useEffect(load, []);
 
   const installed = list.filter(p => p.installed && p.enabled !== false).length;
+  // Probing four CLIs takes a few seconds. Showing "0 installed" in the meantime
+  // reads as a factual result; show progress instead until the daemon answers.
+  const pending = loading && list.length === 0;
   return (
     <div class="page">
       <PageHeader eyebrow="Compatibility" title="Providers"
         subtitle="Detected from the CLIs installed on this machine. Every capability is reported separately — an executable on PATH is never proof that exact-conversation recovery works."
         actions={<button class="btn" disabled={loading} onClick={load}><Icon name="refresh" size={14} class={loading ? "spin" : undefined} />Refresh</button>} />
 
-      <div class="provider-summary">
-        <div><span class="summary-number">{installed}</span><span>installed here</span></div>
-        <div><span class="summary-number">{list.length}</span><span>adapters</span></div>
+      <div class="provider-summary" aria-busy={pending}>
+        <div><span class="summary-number">{pending ? "…" : installed}</span><span>{pending ? "checking installed CLIs" : "installed here"}</span></div>
+        <div><span class="summary-number">{pending ? "…" : list.length}</span><span>adapters</span></div>
         <div class="provider-summary-note"><Icon name="shield" size={16} /><span><b>Credentials are never read.</b> Authentication is not probed; sign-in belongs to the provider CLI.</span></div>
       </div>
 

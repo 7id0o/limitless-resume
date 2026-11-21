@@ -28,13 +28,19 @@ All notable changes are recorded here. The project follows semantic versioning f
 - Session actions distinguish stopping supervision from terminal cancellation.
 - Archive is available only where it is safe: history rows without a live process or active recovery plan.
 - Settings reject values through the daemon's Zod schema and report when a restart is required.
-- Log viewer is opt-in and bounded; status updates remain SSE-driven.
+- Log viewer is opt-in and bounded; daemon-side status updates remain SSE-driven, with a 5-second reconciliation fetch for sessions supervised outside the daemon.
+- The desktop webview now runs under a restrictive Content-Security-Policy served by the daemon and mirrored in `tauri.conf.json`; Tauri IPC capabilities are explicitly empty and navigation is confined to loopback.
 
 ### Fixed
 
 - Control-plane client `body` typing no longer collides with `RequestInit`.
 - Provider argument display/parse round-trips quoted values.
 - Settings nested `defaults` merge preserves unrelated fields.
+- `limitless providers` probes and prints the actually installed CLI version instead of presenting the verified baseline as installed.
+- Gemini sessions now receive a launch UUID (`--session-id`), so the exact provider conversation id is captured instead of staying empty.
+- A wake that hits a held SQLite write lock no longer becomes an unhandled rejection that terminates the supervisor; the plan survives and the heartbeat watchdog retries.
+- The desktop UI reconciles native-terminal session changes every 5 seconds, so quota parks and cancellations appear without a manual reload.
+- The Providers page shows a checking state instead of a false "0 installed / 0 adapters" while the four CLI probes are still running.
 
 ### Verified
 

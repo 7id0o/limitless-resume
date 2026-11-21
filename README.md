@@ -185,7 +185,7 @@ The UI includes:
 - grouped settings for recovery, handoff, launch defaults, notifications, theme and advanced safety;
 - provider capability detail that distinguishes *installed* from *verified*.
 
-It is served only on `127.0.0.1` by the owning daemon. Authentication is a one-time 60-second nonce exchanged for an HttpOnly cookie; the long-lived token is never placed in a URL. The Preact bundle never polls status — updates arrive over Server-Sent Events.
+It is served only on `127.0.0.1` by the owning daemon. Authentication is a one-time 60-second nonce exchanged for an HttpOnly cookie; the long-lived token is never placed in a URL. Daemon-side changes arrive instantly over Server-Sent Events; a 5-second reconciliation fetch also picks up state written by native-terminal supervisors, which run outside the daemon process.
 
 The Tauri shell lives in [`desktop/tauri`](desktop/tauri). It is single-instance, starts in the tray, and closing it never stops the daemon.
 

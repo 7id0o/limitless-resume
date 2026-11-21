@@ -32,6 +32,23 @@ fn show_main(app: &tauri::AppHandle) {
     }
 }
 
+/// The window may only ever stay on the daemon's loopback origin. Documentation
+/// links found in the UI leave the shell and open in the user's browser instead,
+/// so a link can never replace the dashboard or inherit its control cookie.
+fn loopback_navigation(url: &tauri::Url) -> bool {
+    if url.scheme() == "about" {
+        return true; // initial about:blank when launched without a daemon
+    }
+    let loopback = matches!(url.host_str(), Some("127.0.0.1") | Some("localhost") | Some("::1"));
+    if loopback && (url.scheme() == "http" || url.scheme() == "https") {
+        return true;
+    }
+    if url.scheme() == "http" || url.scheme() == "https" {
+        let _ = tauri_plugin_opener::open_url(url.as_str(), None::<&str>);
+    }
+    false
+}
+
 fn main() {
     // Args BEFORE tauri::Builder consumes them (std::env::args includes program name;
     // tauri passes plugin-injected args through its invoke system — we only need ours).
@@ -62,7 +79,8 @@ fn main() {
             )
             .title("Limitless Resume")
             .inner_size(1080.0, 720.0)
-            .min_inner_size(860.0, 520.0);
+            .min_inner_size(860.0, 520.0)
+            .on_navigation(loopback_navigation);
             if minimized {
                 win = win.visible(false);
             }
