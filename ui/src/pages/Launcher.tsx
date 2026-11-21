@@ -188,7 +188,7 @@ export function Launcher(props: { sessions: SessionRecord[]; nav: Nav }) {
               </div>
             )}
             {mode === "unattended" && (
-              <label class="field" style="margin-top:14px"><span>Task prompt</span>
+              <label class="field task-prompt"><span>Task prompt</span>
                 <textarea rows={4} value={prompt} placeholder="Describe the task the headless agent should complete."
                   onInput={e => setPrompt((e.target as HTMLTextAreaElement).value)} />
               </label>

@@ -90,6 +90,16 @@ describe("Cursor CLI adapter", () => {
   });
 });
 
+describe("Gemini CLI adapter", () => {
+  it("precreates the exact provider session id and injects it at launch", async () => {
+    const a = getAdapter("gemini");
+    const ref = await a.prepareSessionRef!({ workspace: "C:/w", sessionId: "local-1" });
+    expect(ref).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    const spec = a.launch({ workspace: "C:/w", mode: "interactive", sessionRef: ref });
+    expect(spec.argv).toEqual(["gemini", "--session-id", ref]);
+  });
+});
+
 describe("GitHub Copilot CLI adapter", () => {
   it("supplies a UUID and resumes by exact --resume=<id>", () => {
     const a = getAdapter("copilot");

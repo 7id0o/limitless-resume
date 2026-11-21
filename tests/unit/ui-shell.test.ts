@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { Store } from "../../src/persist/store.ts";
-import { startControlPlane, type ControlPlaneDeps } from "../../src/ui/controlPlane.ts";
+import { startControlPlane, UI_CONTENT_SECURITY_POLICY, type ControlPlaneDeps } from "../../src/ui/controlPlane.ts";
 import type { AppConfig } from "../../src/config/config.ts";
 
 let root: string;
@@ -77,6 +77,26 @@ describe("static UI shell", () => {
     const r = await fetch(base("/app.css"));
     expect(r.status).toBe(200);
     expect(r.headers.get("content-type")).toContain("text/css");
+  });
+
+  it("serves a restrictive Content-Security-Policy on the document", async () => {
+    const r = await fetch(base("/"));
+    const csp = r.headers.get("content-security-policy") ?? "";
+    expect(csp).toBe(UI_CONTENT_SECURITY_POLICY);
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("script-src 'self'");
+    expect(csp).toContain("connect-src 'self'");
+    expect(csp).not.toContain("unsafe-inline");
+    expect(csp).not.toContain("unsafe-eval");
+    expect(csp).not.toContain("*");
+    expect(r.headers.get("referrer-policy")).toBe("no-referrer");
+  });
+
+  it("ships no inline script or style that the CSP would block", async () => {
+    const html = readFileSync(join(fileURLToPath(new URL("../../ui/", import.meta.url)), "index.html"), "utf8");
+    expect(html).not.toMatch(/<script(?![^>]*\bsrc=)/i);
+    expect(html).not.toMatch(/\sstyle=/i);
+    expect(html).not.toMatch(/\son[a-z]+=/i);
   });
 
   it("a missing asset 404s instead of masquerading as index.html", async () => {
@@ -172,6 +192,20 @@ describe("shell wiring (limitless ui ⇄ Tauri)", () => {
     expect(manifest).toContain('name = "limitless-resume-ui"');
     const main = readFileSync(fileURLToPath(new URL("../../desktop/tauri/src-tauri/src/main.rs", import.meta.url)), "utf8");
     for (const flag of ["--ctl-port", "--handoff-nonce", "--minimized"]) expect(main).toContain(flag);
+  });
+
+  it("the Tauri config enforces the same CSP and grants no IPC capabilities", () => {
+    const conf = JSON.parse(readFileSync(fileURLToPath(new URL("../../desktop/tauri/src-tauri/tauri.conf.json", import.meta.url)), "utf8")) as {
+      app: { security: { csp: string | null; capabilities?: unknown[] } };
+    };
+    expect(conf.app.security.csp).toBe(UI_CONTENT_SECURITY_POLICY);
+    expect(conf.app.security.capabilities).toEqual([]);
+  });
+
+  it("the desktop shell confines navigation to the loopback daemon", () => {
+    const main = readFileSync(fileURLToPath(new URL("../../desktop/tauri/src-tauri/src/main.rs", import.meta.url)), "utf8");
+    expect(main).toContain("on_navigation(loopback_navigation)");
+    expect(main).toContain("open_url");
   });
 
   it("the built release binary exists for `limitless ui` to find (when not cleaned)", () => {

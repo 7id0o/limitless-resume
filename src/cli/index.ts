@@ -915,11 +915,17 @@ export function buildProgram(): Command {
     if (problems > 0) process.exitCode = 1;
   });
 
-  program.command("providers").description("provider capability matrix (never a single blanket 'supported' badge)").action(() => {
+  program.command("providers").description("provider capability matrix (never a single blanket 'supported' badge)").action(async () => {
+    // Probe the binary that is actually on PATH. The capability matrix records a
+    // verified BASELINE; printing that baseline as "installed" misreports the
+    // machine (e.g. codex 0.170.0 installed while the baseline is 0.163.0).
+    const { config: cfg } = loadConfig(program.opts().config);
     for (const a of listAdapters()) {
       const m = capabilityMatrixFor(a.id);
-      const version = m?.installedVersion ? `installed ${m.installedVersion}` : "not installed here";
+      const p = await a.probe(cfg.providers[a.id]?.bin);
+      const version = p.available ? `installed ${p.version ?? "unknown version"}` : "not installed here";
       console.log(`${a.displayName} [${a.id}] — ${version} (adapter verified against ${a.verifiedAgainstVersion})`);
+      if (!p.available && p.detail) console.log(`  ! ${p.detail}`);
       if (m) {
         for (const k of CAPABILITY_KEYS) {
           console.log(`  ${CAPABILITY_LABELS[k].padEnd(30)} ${m.capabilities[k]}`);

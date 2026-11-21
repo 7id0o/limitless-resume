@@ -102,6 +102,34 @@ $entry = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Unins
 
 Confirm the install directory is gone and no uninstall entry remains. Do not remove user state during an installer test.
 
+## Manual update procedure
+
+There is no auto-updater. Updating is an explicit per-user reinstall:
+
+1. Quit the desktop shell (tray → Quit). Supervision stays in the daemon; do not stop it to replace a viewer.
+2. Verify the new installer's SHA-256 against the published value.
+3. Run the installer silently or interactively. It replaces the binaries in `%LOCALAPPDATA%\Limitless Resume UI`; the state database in `%USERPROFILE%\.limitless-resume` is untouched.
+4. If the daemon build changed, run `limitless daemon restart`. Active wake plans, conversation IDs and history are reloaded from SQLite.
+5. Start `limitless ui`. Confirm the Runtime identity panel shows the same `state.db`, the expected session count, and no recovery plan disappeared.
+
+Rollback: uninstall the current build, then install the previous installer. Uninstalling does not delete `%USERPROFILE%\.limitless-resume`.
+
+## Code signing (not configured)
+
+No certificate is available in this repository and none is invented. The shipped installer is **unsigned**. To sign a future build:
+
+1. Obtain an Authenticode code-signing certificate for the publisher.
+2. Keep the certificate and password in CI secrets; never commit a `.pfx` or its password.
+3. Sign after the bundle is produced:
+
+```powershell
+signtool sign /sha1 <CERT_THUMBPRINT> /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `
+  ".\desktop\tauri\src-tauri\target\release\bundle\nsis\Limitless Resume UI_0.1.1_x64-setup.exe"
+Get-AuthenticodeSignature ".\Limitless Resume UI_0.1.1_x64-setup.exe" | Format-List Status,SignerCertificate
+```
+
+Alternatively configure `bundle.windows.certificateThumbprint` / `bundle.windows.digestAlgorithm` / `bundle.windows.timestampUrl` in `tauri.conf.json` for CI machines that already have the certificate installed. Do not disable SmartScreen, Defender or any endpoint protection to work around an unsigned binary.
+
 ## Checksums
 
 ```powershell

@@ -173,7 +173,7 @@ The UI serves static assets from `ui/`. It does not own a provider process.
 - `pages/Providers.tsx` — capability detail and honest evidence.
 - `pages/Settings.tsx` — grouped live settings.
 
-The UI never polls status. One SSE connection drives invalidation; only an open log viewer tails its file.
+One SSE connection drives instant invalidation for writes made inside the daemon. Native-terminal sessions are written by their own supervisor process, so the shell also performs a 5-second reconciliation fetch; only an open log viewer tails its file. Both paths are read-only.
 
 ### `desktop/tauri`
 

@@ -30,10 +30,12 @@ This document records what the current release does **not** claim. Absence of a 
 
 - A live post-quota continuation and completion were not verified in the reference environment. The installed OAuth session was expired. Exact argv and stream parsing are verified at zero cost.
 - Live recovery requires an authenticated `claude` session owned by the user.
+- **A first run in an untrusted folder stops at Claude's trust-folder menu.** That is correct provider behaviour, but it means automated identity capture cannot complete until a human accepts the folder. Trusted projects do not show it.
+- Interactive TUI identity is captured from Claude's stream output. A plain interactive launch that never emits that stream keeps `sessionRef` empty, so automatic recovery is not armed.
 
 ### Gemini CLI
 
-- Exact resume is listing-index based; UUID resume is not available in 0.53.1.
+- Exact resume is listing-index based; UUID resume is not available in 0.53.1. The adapter injects a launch UUID (`--session-id`) and resolves that UUID to its unique list index before resuming; it never falls back to `latest`.
 - A completed resume can remove the session from `--list-sessions`, so a second automatic resume may park.
 - `--list-sessions` can block on summary generation under provider errors.
 - Workspace trust is not bypassed. Headless use may need an explicit `--skip-trust` or environment setting.
@@ -71,7 +73,7 @@ This document records what the current release does **not** claim. Absence of a 
 - **Installation is per-user.** It does not install a Windows service or require elevation.
 - **The Tauri build fails if the installed UI is running** (`Access is denied` on Windows). Quit the tray app before linking; do not stop the supervising daemon.
 - **Desktop shell and UI assets are built, not shipped from source in this repository.** A clean clone must run `npm run ui:build` and the Tauri build.
-- **No auto-updater.** Update by installing a new build.
+- **No auto-updater.** Update by installing a new build over the existing one; the procedure is in [RELEASE.md](RELEASE.md#manual-update-procedure). User state lives outside the install directory and is preserved.
 
 ## Security boundaries
 

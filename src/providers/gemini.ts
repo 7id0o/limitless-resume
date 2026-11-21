@@ -51,6 +51,16 @@ export class GeminiAdapter implements ProviderAdapter {
 
   newSessionId(): string { return randomUUID(); }
 
+  /**
+   * Gemini only exposes deterministic ids through `--session-id <uuid>` at
+   * launch. Without a precreated ref an interactive session would inherit a
+   * provider-generated id we never learn, so exact-session recovery would be
+   * impossible even though the capability matrix advertises it.
+   */
+  async prepareSessionRef(): Promise<string | undefined> {
+    return this.newSessionId();
+  }
+
   async probe(binOverride?: string): Promise<ProviderProbe> {
     try {
       const r = spawnSync(bin(binOverride), ["--version"], { encoding: "utf8", timeout: 20000, shell: process.platform === "win32" });

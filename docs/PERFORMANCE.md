@@ -28,8 +28,8 @@ Measured on the reference Windows 11 machine on 2026-11-20. These are observatio
 | `GET /api/health` p95 | **3.03 ms** |
 | Health range | 1.10–4.39 ms |
 | Provider diagnostics (4 CLIs) | **5.15 s** |
-| UI JavaScript | **87,245 bytes** minified |
-| UI CSS | **53,420 bytes** |
+| UI JavaScript | **87,356 bytes** minified |
+| UI CSS | **53,461 bytes** |
 | Daemon working set | **59.4 MiB** |
 | Daemon idle CPU | **0.00%** over the sample |
 | Desktop shell exe | **7.91 MiB** |

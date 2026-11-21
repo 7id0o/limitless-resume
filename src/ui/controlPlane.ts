@@ -79,6 +79,27 @@ function badRequest(msg: string): HttpError { return new HttpError(400, msg); }
 function forbidden(msg: string): HttpError { return new HttpError(403, msg); }
 
 const COOKIE = "limitless_ctl";
+/**
+ * Enforced on every static asset, including the document itself. The daemon
+ * serves the UI over plain HTTP to the Tauri webview, so the webview's real
+ * policy comes from THIS header — `tauri.conf.json`'s CSP only covers bundled
+ * assets. Keep both in sync (tests assert it).
+ *
+ * The bundle needs no inline scripts, no eval, no remote origins and no
+ * workers: `connect-src 'self'` covers the JSON API and the SSE stream.
+ */
+export const UI_CONTENT_SECURITY_POLICY = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "img-src 'self' data:",
+  "font-src 'self'",
+  "connect-src 'self'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+  "object-src 'none'",
+].join("; ");
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -413,6 +434,8 @@ export function startControlPlane(
       "content-type": MIME[extname(target)] ?? "application/octet-stream",
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
+      "content-security-policy": UI_CONTENT_SECURITY_POLICY,
+      "referrer-policy": "no-referrer",
     });
     res.end(readFileSync(target));
   }

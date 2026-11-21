@@ -1523,6 +1523,16 @@ export class SessionSupervisor {
     this.wakeInFlight = true;
     try {
       await this.runWakeCheck(reason);
+    } catch (e) {
+      // The scheduler invokes this through `void this.wakeCheck(...)`, so a
+      // rejection here is UNHANDLED and terminates the whole supervisor. That
+      // is exactly what happened when another process held the SQLite write
+      // lock across a wake: the plan survived but nothing was left alive to
+      // honor it. The heartbeat watchdog re-checks an overdue plan every 5s,
+      // so logging and surviving is sufficient — no implicit retry storm.
+      this.log.error("wake check failed; supervisor stays alive and the heartbeat watchdog will retry", {
+        sessionId: this.session.id, reason, error: (e as Error).message,
+      });
     } finally {
       this.wakeInFlight = false;
     }
