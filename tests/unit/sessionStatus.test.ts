@@ -33,6 +33,24 @@ describe("honest session status (Phase 7)", () => {
     expect(s.recoveryNote).toMatch(/no wake time/i);
   });
 
+  it("is NOT armed when the unattended budget expires before the scheduled wake", () => {
+    const wake = Date.now() + 48 * 3_600_000;
+    const s = deriveSessionStatus({ ...base, nextWakeAtMs: wake, budgetExpiresAtMs: wake - 60_000 }, ON, false);
+    expect(s.recoveryArmed).toBe(false);
+    expect(s.readiness).toBe("needs-action");
+    expect(s.needsUser).toBe(true);
+    expect(s.needsKind).toBe("budget");
+    expect(s.recoveryNote).toMatch(/budget expires/i);
+    expect(s.recoveryNote).toMatch(/pause/i);
+  });
+
+  it("is armed again after the budget is explicitly extended beyond the wake", () => {
+    const wake = Date.now() + 48 * 3_600_000;
+    const s = deriveSessionStatus({ ...base, nextWakeAtMs: wake, budgetExpiresAtMs: wake + 60_000 }, ON, false);
+    expect(s.recoveryArmed).toBe(true);
+    expect(s.needsUser).toBe(false);
+  });
+
   it("distinguishes a still-running interactive TUI from armed recovery", () => {
     const s = deriveSessionStatus({
       state: "WAITING_FOR_USER", provider: "codex", sessionRef: "01a1-thread",

@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import os from "node:os";
 import { randomUUID } from "node:crypto";
 import type { EventKind, ResumeOp, ResumeOpState, SessionRecord, SessionState } from "../core/types.ts";
+import { isTerminal } from "../core/stateMachine.ts";
 
 /**
  * Durable state (spec §8). node:sqlite with transactional writes. One active
@@ -209,6 +210,18 @@ CREATE TABLE IF NOT EXISTS control_requests (
 );
 CREATE INDEX IF NOT EXISTS idx_control_pending ON control_requests (session_id, status);
 `;
+
+/** One explicit user-authorized budget extension is bounded. */
+export const MAX_BUDGET_EXTENSION_MS = 30 * 24 * 60 * 60_000;
+
+export interface BudgetExtension {
+  previousDeadlineMs: number;
+  newDeadlineMs: number;
+  state: SessionState;
+  resetAtMs?: number;
+  nextWakeAtMs?: number;
+  sessionRef?: string;
+}
 
 /** Cross-process control-plane request (CLI → owning supervisor, Phase 2). */
 export interface ControlRequest {
@@ -598,6 +611,52 @@ export class Store {
     }, "updateSession");
     this.notifyChange();
     return merged;
+  }
+
+  /**
+   * Explicit user-authorized extension of ONE session's unattended runtime
+   * cap. This is deliberately narrow: it never changes state, reset evidence,
+   * wake time, retry/window counters, or the provider conversation id, and it
+   * never starts a continuation. A PAUSED/WAITING session stays exactly where
+   * it was; the user must still resume explicitly. The conditional UPDATE makes
+   * two concurrent extensions serialize without silently compounding.
+   */
+  extendSessionBudget(id: string, extendMs: number, actor = "user"): BudgetExtension {
+    if (!this.ensureOpen()) throw new Error("store closed");
+    if (!Number.isFinite(extendMs) || extendMs < 60_000 || extendMs > MAX_BUDGET_EXTENSION_MS) {
+      throw new Error(`extension must be between 1 minute and ${MAX_BUDGET_EXTENSION_MS / 3_600_000} days`);
+    }
+    const rec = this.getSession(id);
+    if (!rec) throw new Error(`session not found: ${id}`);
+    if (rec.archivedAtMs) throw new Error("archived sessions cannot be extended; this is history only");
+    if (isTerminal(rec.state)) throw new Error(`session already terminal (${rec.state})`);
+    if (rec.budgetExpiresAtMs === undefined) throw new Error("session has no unattended budget to extend");
+    const previous = rec.budgetExpiresAtMs;
+    const next = previous + extendMs;
+    if (next <= Date.now()) throw new Error("proposed budget deadline is not in the future; choose a larger extension");
+    const now = Date.now();
+    const changed = this.withTransaction(() => {
+      const r = this.db.prepare(
+        `UPDATE sessions SET budget_expires_at_ms = ?, updated_at_ms = ?
+         WHERE id = ? AND budget_expires_at_ms = ?`
+      ).run(next, now, id, previous);
+      return Number(r.changes) === 1;
+    }, "extendSessionBudget");
+    if (!changed) throw new Error("budget changed concurrently; re-read the session and retry (nothing was extended)");
+    this.audit(
+      "budget-extended",
+      `session=${id} actor=${actor} previous=${new Date(previous).toISOString()} proposed=${new Date(next).toISOString()} extensionMs=${extendMs}; state/resetAtMs/nextWakeAtMs/retryCount/usageWindow/sessionRef unchanged`,
+      "user",
+    );
+    this.notifyChange();
+    return {
+      previousDeadlineMs: previous,
+      newDeadlineMs: next,
+      state: rec.state,
+      resetAtMs: rec.resetAtMs,
+      nextWakeAtMs: rec.nextWakeAtMs,
+      sessionRef: rec.sessionRef,
+    };
   }
 
   /**

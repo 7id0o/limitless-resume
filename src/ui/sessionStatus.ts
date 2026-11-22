@@ -25,6 +25,7 @@ export interface SessionStatusInput {
   resetAtMs?: number;
   resetBasis?: string;
   nextWakeAtMs?: number;
+  budgetExpiresAtMs?: number;
   stateReason?: string;
   provider: string;
   archivedAtMs?: number;
@@ -87,6 +88,7 @@ export function deriveSessionStatus(
   // counter (the screenshot's "23 Active" included 20 parked sessions).
   const agentRunning = childAlive;
   const childPid = rec.detachPid && childAlive ? rec.detachPid : undefined;
+  const now = Date.now();
   const estimatedNextCheck = rec.resetBasis === "conservative-policy";
   const nextWakeConfirmed = rec.nextWakeAtMs !== undefined
     && rec.resetAtMs !== undefined
@@ -163,6 +165,19 @@ export function deriveSessionStatus(
         recoveryNote: "Not armed: no provider conversation id was captured, so a continuation would target an unknown conversation. Resume manually after review.",
         needsUser: true,
         needsKind: "identity",
+      };
+    }
+    // A wake after the runtime cap is not an eligible continuation: the
+    // supervisor will pause instead of delivering. Surface that BEFORE the
+    // wake so the UI never calls a doomed plan "armed".
+    if (rec.budgetExpiresAtMs !== undefined && (rec.budgetExpiresAtMs <= now || rec.budgetExpiresAtMs <= rec.nextWakeAtMs!)) {
+      return {
+        ...base,
+        recoveryArmed: false,
+        readiness: "needs-action",
+        needsUser: true,
+        needsKind: "budget",
+        recoveryNote: `Not armed: the unattended budget expires ${new Date(rec.budgetExpiresAtMs).toLocaleString()}, before the scheduled wake. The wake will pause rather than resume; extend this session's budget explicitly (CLI: limitless budget <id> --extend-hours <n>) or resume manually.`,
       };
     }
     if (policy.dryRun) {

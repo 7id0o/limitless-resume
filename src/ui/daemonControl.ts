@@ -139,6 +139,7 @@ export async function startDaemonControlPlane(
       return { sessionId: r.id, detail: `supervised by the daemon (pid ${process.pid})` };
     },
     setSessionResetTime: async (id: string, atMs: number, timezone?: string) => manager.setUserResetTime(id, atMs, timezone),
+    extendSessionBudget: async (id: string, extendMs: number) => manager.extendBudget(id, extendMs),
     archiveSession: (id: string) => {
       try {
         store.archiveSession(id);

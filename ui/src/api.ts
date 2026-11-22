@@ -109,6 +109,10 @@ export const api = {
     method: "POST",
     body: { atMs, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone },
   }),
+  extendBudget: (id: string, extendMs: number) => req<{ ok: boolean; detail: string; previousDeadlineMs: number; newDeadlineMs: number; state: string }>("/api/session/" + id + "/budget", {
+    method: "POST",
+    body: { extendMs },
+  }),
   archive: (id: string) => req<{ ok: boolean; detail: string }>("/api/session/" + id + "/archive", { method: "POST" }),
   archiveMany: (ids: string[]) => req<{ archived: string[]; rejected: Array<{ id: string; detail: string }> }>("/api/sessions/archive", { method: "POST", body: { ids } }),
   launch: (spec: { provider: string; workspace: string; prompt?: string; adapterArgs?: string[]; budgetMs?: number }) =>

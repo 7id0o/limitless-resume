@@ -249,6 +249,30 @@ export class SessionManager {
     return { ok: true, detail: `scheduled at ${new Date(wake).toLocaleString()} — user-provided, not provider-confirmed` };
   }
 
+  /**
+   * Explicit budget-only extension. Never touches the recovery plan or starts
+   * work: a WAITING session keeps its exact reset/wake plan, and a PAUSED
+   * session remains paused until the user resumes it.
+   */
+  async extendBudget(id: string, extendMs: number): Promise<{
+    ok: boolean;
+    detail: string;
+    previousDeadlineMs: number;
+    newDeadlineMs: number;
+    state: string;
+  }> {
+    const rec = this.store.getSession(id);
+    if (!rec) throw new Error(`session not found: ${id}`);
+    const r = this.store.extendSessionBudget(id, extendMs, "user:explicit-budget-extension");
+    return {
+      ok: true,
+      detail: `unattended budget extended for ${id.slice(0, 8)}: ${new Date(r.previousDeadlineMs).toLocaleString()} → ${new Date(r.newDeadlineMs).toLocaleString()}; state ${r.state}, reset time, wake time, retry counters and provider conversation unchanged${r.state === "PAUSED" ? " (still paused; resume explicitly)" : ""}`,
+      previousDeadlineMs: r.previousDeadlineMs,
+      newDeadlineMs: r.newDeadlineMs,
+      state: r.state,
+    };
+  }
+
   async cancel(id: string, opts: { source?: string } = {}): Promise<void> {
     const rec = this.store.getSession(id);
     if (!rec) throw new Error(`session not found: ${id}`);

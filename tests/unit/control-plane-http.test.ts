@@ -36,6 +36,14 @@ beforeAll(async () => {
     launchSession: async spec => ({ sessionId: randomUUID(), detail: `launched: ${spec.provider}/${spec.workspace}` }),
     controlSession: async (id, action) => ({ ok: true, detail: `${action} ok for ${id}` }),
     setSessionResetTime: async (id, atMs, timezone) => ({ ok: true, detail: `reset ${id} at ${atMs} (${timezone ?? "no tz"})` }),
+    extendSessionBudget: async (id, extendMs) => {
+      try {
+        const r = store.extendSessionBudget(id, extendMs, "test-ui");
+        return { ok: true, detail: "extended", ...r, previousDeadlineMs: r.previousDeadlineMs, newDeadlineMs: r.newDeadlineMs, state: r.state };
+      } catch (e) {
+        return { ok: false, detail: e instanceof Error ? e.message : String(e), previousDeadlineMs: 0, newDeadlineMs: 0, state: "" };
+      }
+    },
     archiveSession: (id) => {
       try { store.archiveSession(id); return { ok: true, detail: "archived" }; }
       catch (e) { return { ok: false, detail: e instanceof Error ? e.message : String(e) }; }
@@ -187,6 +195,34 @@ describe("api surface", () => {
     const j = await r.json() as { ok: boolean; detail: string };
     expect(j.ok).toBe(true);
     expect(j.detail).toContain("Asia/Tokyo");
+  });
+
+  it("budget extension changes only the cap and preserves reset, wake and conversation identity", async () => {
+    const id = sess();
+    const deadline = Date.now() + 3600_000;
+    const reset = Date.now() + 48 * 3600_000;
+    const wake = reset + 180_000;
+    store.updateSession(id, {
+      state: "WAITING_FOR_RESET", sessionRef: "thread-exact-1", budgetExpiresAtMs: deadline,
+      resetAtMs: reset, nextWakeAtMs: wake, retryCount: 2, usageWindow: 1,
+    });
+    const r = await fetch(base(`/api/session/${id}/budget`), {
+      method: "POST", headers: { ...B(), "content-type": "application/json" },
+      body: JSON.stringify({ extendMs: 2 * 3600_000 }),
+    });
+    expect(r.status).toBe(200);
+    const j = await r.json() as { ok: boolean; previousDeadlineMs: number; newDeadlineMs: number; state: string };
+    expect(j.ok).toBe(true);
+    expect(j.previousDeadlineMs).toBe(deadline);
+    expect(j.newDeadlineMs).toBe(deadline + 2 * 3600_000);
+    expect(j.state).toBe("WAITING_FOR_RESET");
+    const after = store.getSession(id)!;
+    expect(after.budgetExpiresAtMs).toBe(j.newDeadlineMs);
+    expect(after.resetAtMs).toBe(reset);
+    expect(after.nextWakeAtMs).toBe(wake);
+    expect(after.sessionRef).toBe("thread-exact-1");
+    expect(after.retryCount).toBe(2);
+    expect(after.usageWindow).toBe(1);
   });
 
   it("redacts provider credentials from stored argv in API responses", async () => {

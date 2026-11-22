@@ -17,7 +17,7 @@ import type { SessionRecord } from "../core/types.ts";
 import { daemonStatus, startDaemon, stopDaemon, runDaemonInternal } from "../daemon/daemon.ts";
 import { installLoginAutostart, uninstallLoginAutostart } from "../daemon/autostart.ts";
 import { killTreePid } from "../supervisor/treeKill.ts";
-import { isPidAlive, type Store } from "../persist/store.ts";
+import { isPidAlive, MAX_BUDGET_EXTENSION_MS, type Store } from "../persist/store.ts";
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import type { ProviderId } from "../detect/rules.ts";
@@ -545,6 +545,75 @@ export function buildProgram(): Command {
       process.stdout.write("\x1b[?25l");
       draw();
       timer = setInterval(draw, 1_000);
+    });
+
+  program
+    .command("budget <id>")
+    .description("show or explicitly extend one session's unattended runtime cap (never changes reset/wake time or resumes work)")
+    .option("--extend-hours <n>", "explicit extension in hours (1 minute to 720 hours per request)", Number)
+    .option("--yes", "authorize the exact displayed extension without an interactive prompt (required without a TTY)")
+    .action(async (id: string, cmdOpts: { extendHours?: number; yes?: boolean }) => {
+      const { config } = loadConfig(program.opts().config);
+      // Writable: an explicitly authorized extension is a real control write.
+      const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile);
+      try {
+        const sid = findSessionId(store, id);
+        const rec = store.getSession(sid);
+        if (!rec) { console.error(`session not found: ${id}`); process.exitCode = 1; return; }
+        const show = (at?: number): string => at === undefined ? "none" : `${new Date(at).toLocaleString()} (${new Date(at).toISOString()})`;
+        console.log(`Session ${rec.id} (${rec.provider})`);
+        console.log(`State: ${rec.state}${rec.stateReason ? ` — ${rec.stateReason}` : ""}`);
+        console.log(`Provider conversation: ${rec.sessionRef ?? "(not captured)"}`);
+        console.log(`Current budget deadline: ${show(rec.budgetExpiresAtMs)}`);
+        console.log(`Provider reset (unchanged): ${show(rec.resetAtMs)}`);
+        console.log(`Next wake (unchanged): ${show(rec.nextWakeAtMs)}`);
+        if (cmdOpts.extendHours === undefined) {
+          console.log(`\nTo extend explicitly: limitless budget ${rec.id.slice(0, 8)} --extend-hours 24`);
+          return;
+        }
+        const hours = Number(cmdOpts.extendHours);
+        const extendMs = Math.round(hours * 3_600_000);
+        if (!Number.isFinite(hours) || extendMs < 60_000 || extendMs > MAX_BUDGET_EXTENSION_MS) {
+          console.error(`NOT extended: use --extend-hours between 0.0167 and ${MAX_BUDGET_EXTENSION_MS / 3_600_000}.`);
+          process.exitCode = 1;
+          return;
+        }
+        if (rec.budgetExpiresAtMs === undefined) {
+          console.error("NOT extended: this session has no unattended budget to extend.");
+          process.exitCode = 1;
+          return;
+        }
+        const proposed = rec.budgetExpiresAtMs + extendMs;
+        console.log(`Proposed budget deadline: ${show(proposed)}`);
+        console.log(`  extension: ${hours} hour(s); state, provider reset, wake time, retry counters and conversation id stay unchanged.`);
+        if (rec.nextWakeAtMs !== undefined && proposed <= rec.nextWakeAtMs) {
+          console.log("  WARNING: the proposed deadline is still before the scheduled wake — that wake will pause, not resume. Extend further if recovery should remain eligible.");
+        }
+        if (rec.state === "PAUSED") console.log("  This does NOT resume the session; a paused session remains paused until you run `limitless resume <id>`.");
+        if (!cmdOpts.yes) {
+          if (!process.stdin.isTTY) {
+            console.error("NOT extended: explicit authorization is required; re-run with --yes after reviewing the deadlines above.");
+            process.exitCode = 1;
+            return;
+          }
+          const rl = createReadline();
+          const answer = await new Promise<string>(resolve => rl.question("Extend this session's unattended budget? [y/N] ", resolve));
+          rl.close();
+          if (!/^y(es)?$/i.test(answer.trim())) {
+            console.log("Not extended. The session and its recovery plan are unchanged.");
+            return;
+          }
+        }
+        const mgr = new SessionManager(config, store, new RealClock(), makeLogger(config));
+        const out = await mgr.extendBudget(sid, extendMs);
+        console.log(out.detail);
+        if (!out.ok) process.exitCode = 1;
+      } catch (e) {
+        console.error(`NOT extended: ${e instanceof Error ? e.message : String(e)}`);
+        process.exitCode = 1;
+      } finally {
+        store.close();
+      }
     });
 
   program.command("pause <id>").description("pause supervision (wake timer cancelled; a running agent is stopped and verified)").action(async (id: string) => {

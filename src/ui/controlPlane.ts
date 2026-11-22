@@ -50,6 +50,14 @@ export interface ControlPlaneDeps {
   controlSession(id: string, action: "pause" | "resume" | "cancel"): Promise<{ ok: boolean; detail: string }>;
   /** Explicit user-provided reset deadline (never provider-confirmed). */
   setSessionResetTime(id: string, atMs: number, timezone?: string): Promise<{ ok: boolean; detail: string }>;
+  /** Explicit, budget-only extension; never resumes or changes reset evidence. */
+  extendSessionBudget(id: string, extendMs: number): Promise<{
+    ok: boolean;
+    detail: string;
+    previousDeadlineMs: number;
+    newDeadlineMs: number;
+    state: string;
+  }>;
   /** Safe archive of parked/terminal sessions; never kills or deletes. */
   archiveSession(id: string): { ok: boolean; detail: string };
   /** Provider diagnostics (probed live; never fabricated). */
@@ -365,7 +373,7 @@ export function startControlPlane(
       return json(res, 200, { archived, rejected });
     }
 
-    const sessMatch = /^\/api\/session\/([0-9a-f-]{10,})(?:\/(events|audit|pause|resume|cancel|archive|reset-time))?$/.exec(path);
+    const sessMatch = /^\/api\/session\/([0-9a-f-]{10,})(?:\/(events|audit|pause|resume|cancel|archive|reset-time|budget))?$/.exec(path);
     if (sessMatch) {
       const id = sessMatch[1]!;
       const sub = sessMatch[2];
@@ -391,7 +399,15 @@ export function startControlPlane(
           ssePush("sessions-changed", {});
           return json(res, r.ok ? 200 : 409, r);
         }
-        if (!sub) throw badRequest("POST needs an action: pause|resume|cancel|archive|reset-time");
+        if (sub === "budget") {
+          const bodyIn = await body(req);
+          const extendMs = Number(bodyIn.extendMs);
+          if (!Number.isFinite(extendMs)) throw badRequest("extendMs must be an explicit positive duration");
+          const r = await deps.extendSessionBudget(id, extendMs);
+          ssePush("sessions-changed", {});
+          return json(res, r.ok ? 200 : 409, r);
+        }
+        if (!sub) throw badRequest("POST needs an action: pause|resume|cancel|archive|reset-time|budget");
         const r = await deps.controlSession(id, sub as "pause" | "resume" | "cancel");
         ssePush("sessions-changed", {});
         return json(res, r.ok ? 200 : 409, r);
