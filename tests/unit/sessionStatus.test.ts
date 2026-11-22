@@ -51,6 +51,54 @@ describe("honest session status (Phase 7)", () => {
     expect(s.needsUser).toBe(false);
   });
 
+  it("explains a multi-day plan blocked by the LOCAL budget, not a provider deadline", () => {
+    const now = Date.now();
+    const reset = now + 50 * 3_600_000;
+    const wake = reset + 3 * 60_000;
+    const s = deriveSessionStatus({
+      ...base, nextWakeAtMs: wake, resetAtMs: reset, budgetExpiresAtMs: now + 24 * 3_600_000,
+    }, { ...ON, recoveryWindowMs: 6 * 3_600_000 }, false);
+    expect(s.recoveryArmed).toBe(false);
+    expect(s.needsKind).toBe("budget");
+    expect(s.budgetCoverage).toBe("expires-before-wake");
+    expect(s.providerResetAtMs).toBe(reset);
+    expect(s.providerSafeWakeAtMs).toBe(wake);
+    expect(s.localBudgetDeadlineMs).toBe(now + 24 * 3_600_000);
+    expect(s.requiredBudgetDeadlineMs).toBe(wake + 6 * 3_600_000);
+    expect(s.recoveryNote).toMatch(/LOCAL budget deadline/i);
+    expect(s.recoveryNote).toMatch(/provider quota reset/i);
+    expect(s.recoveryNote).toMatch(/cover-reset/i);
+  });
+
+  it("keeps a plan armed when it covers the wake but warns about a short recovery window", () => {
+    const now = Date.now();
+    const reset = now + 40 * 3_600_000;
+    const wake = reset + 3 * 60_000;
+    const s = deriveSessionStatus({
+      ...base, nextWakeAtMs: wake, resetAtMs: reset, budgetExpiresAtMs: wake + 3_600_000,
+    }, { ...ON, recoveryWindowMs: 6 * 3_600_000 }, false);
+    expect(s.recoveryArmed).toBe(true);
+    expect(s.budgetCoverage).toBe("short-recovery-window");
+    expect(s.needsUser).toBe(true);
+    expect(s.needsKind).toBe("budget");
+    expect(s.recoveryNote).toMatch(/recovery window/i);
+    expect(s.recoveryNote).toMatch(/not.*provider quota|separate.*provider/i);
+  });
+
+  it("explains an expired LOCAL budget on a paused session", () => {
+    const now = Date.now();
+    const reset = now + 50 * 3_600_000;
+    const s = deriveSessionStatus({
+      state: "PAUSED", provider: "codex", sessionRef: "01a1-thread", resetAtMs: reset,
+      nextWakeAtMs: reset + 3 * 60_000, budgetExpiresAtMs: now - 1,
+      stateReason: "unattended budget exhausted",
+    }, { ...ON, recoveryWindowMs: 6 * 3_600_000 }, false);
+    expect(s.recoveryArmed).toBe(false);
+    expect(s.needsKind).toBe("budget");
+    expect(s.recoveryNote).toMatch(/local supervision budget expired/i);
+    expect(s.recoveryNote).toMatch(/separate deadlines/i);
+  });
+
   it("distinguishes a still-running interactive TUI from armed recovery", () => {
     const s = deriveSessionStatus({
       state: "WAITING_FOR_USER", provider: "codex", sessionRef: "01a1-thread",

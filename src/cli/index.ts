@@ -18,6 +18,7 @@ import { daemonStatus, startDaemon, stopDaemon, runDaemonInternal } from "../dae
 import { installLoginAutostart, uninstallLoginAutostart } from "../daemon/autostart.ts";
 import { killTreePid } from "../supervisor/treeKill.ts";
 import { isPidAlive, MAX_BUDGET_EXTENSION_MS, type Store } from "../persist/store.ts";
+import { assessUnattendedBudget, DEFAULT_UNATTENDED_MAX_MS, effectiveUnattendedCapMs } from "../core/unattended.ts";
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import type { ProviderId } from "../detect/rules.ts";
@@ -69,6 +70,22 @@ const BYPASS_FLAGS = new Set([
   // Provider-specific equivalents: OpenCode auto-approval, Cursor force, Copilot allow-all.
   "--auto", "--force", "--allow-all",
 ]);
+function warnOnShortUnattendedBudget(config: AppConfig, budgetMs?: number): void {
+  if (!config.autoResume) return;
+  const capMs = budgetMs ?? effectiveUnattendedCapMs(config);
+  if (capMs >= DEFAULT_UNATTENDED_MAX_MS) return;
+  const source = budgetMs !== undefined ? "This run's --budget-ms" : "The configured local supervision cap";
+  if (capMs <= 0) {
+    console.error("⚠ The local supervision cap is DISABLED (0). Provider quotas, approvals and retry/window limits still apply, but there is no local runtime ceiling. Set a positive cap unless that is deliberate.");
+    return;
+  }
+  console.error(
+    `⚠ ${source} is ${(capMs / 3_600_000).toFixed(1)}h, below the ${DEFAULT_UNATTENDED_MAX_MS / 3_600_000}h standard. ` +
+    "A multi-day provider quota window can outlive it. Limitless will warn at the quota wait and will NOT extend it without your authorization; " +
+    "use `--cover-reset` or the long-running cap in Settings for a deliberately longer policy.",
+  );
+}
+
 function warnOnBypassFlags(adapterArgs: string[]): void {
   if (adapterArgs.some(a => BYPASS_FLAGS.has(a.replace(/=.*$/, "")))) {
     console.error(
@@ -116,6 +133,7 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
     budgetMs: ((cmdOpts.budgetMs as number) || undefined),
   };
   warnOnBypassFlags(spec.adapterArgs);
+  if (!cmdOpts.detachedInternal) warnOnShortUnattendedBudget(config, spec.budgetMs);
 
   if (cmdOpts.detach && !cmdOpts.detachedInternal) {
     // Detached input validation (audit §4): the detached supervisor runs
@@ -378,7 +396,7 @@ export function buildProgram(): Command {
   program
     .name("limitless")
     .description("Automatically resumes AI coding agents after their usage/rate limits reset — legitimately, safely, locally.")
-    .version("0.1.1")
+    .version("0.1.2")
     .option("--state-file <path>", "SQLite state database path (overrides config)")
     .option("--config <path>", "config file to load")
     .option("--auto-resume", "enable automatic resumption for this invocation (explicit opt-in)")
@@ -505,7 +523,7 @@ export function buildProgram(): Command {
       }
       if (!cmdOpts.watch) {
         const now = Date.now();
-        for (const s of rows) console.log(statusBlock(s, now));
+        for (const s of rows) console.log(statusBlock(s, now, config.unattendedRecoveryWindowMs));
         store.close();
         return;
       }
@@ -526,7 +544,7 @@ export function buildProgram(): Command {
         const body = fresh.length === 0
           ? "no matching sessions"
           : fresh.length === 1
-            ? statusBlock(fresh[0], now)
+            ? statusBlock(fresh[0], now, config.unattendedRecoveryWindowMs)
             : fresh.map(s => watchRow(s, now)).join("\n");
         const stamp = new Date(now).toLocaleTimeString();
         process.stdout.write(`\x1b[2J\x1b[H${body}\n\nwatching — 1s refresh · Ctrl+C to stop · ${stamp}\n`);
@@ -549,10 +567,11 @@ export function buildProgram(): Command {
 
   program
     .command("budget <id>")
-    .description("show or explicitly extend one session's unattended runtime cap (never changes reset/wake time or resumes work)")
+    .description("show or explicitly extend one session's LOCAL unattended cap (never changes the provider reset/wake time or resumes work)")
     .option("--extend-hours <n>", "explicit extension in hours (1 minute to 720 hours per request)", Number)
+    .option("--cover-reset", "compute the extension needed to cover the provider-safe wake + local recovery window")
     .option("--yes", "authorize the exact displayed extension without an interactive prompt (required without a TTY)")
-    .action(async (id: string, cmdOpts: { extendHours?: number; yes?: boolean }) => {
+    .action(async (id: string, cmdOpts: { extendHours?: number; coverReset?: boolean; yes?: boolean }) => {
       const { config } = loadConfig(program.opts().config);
       // Writable: an explicitly authorized extension is a real control write.
       const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile);
@@ -560,22 +579,31 @@ export function buildProgram(): Command {
         const sid = findSessionId(store, id);
         const rec = store.getSession(sid);
         if (!rec) { console.error(`session not found: ${id}`); process.exitCode = 1; return; }
+        if (cmdOpts.coverReset && cmdOpts.extendHours !== undefined) {
+          console.error("NOT extended: use either --cover-reset or --extend-hours, not both.");
+          process.exitCode = 1;
+          return;
+        }
         const show = (at?: number): string => at === undefined ? "none" : `${new Date(at).toLocaleString()} (${new Date(at).toISOString()})`;
+        const budget = assessUnattendedBudget({
+          nowMs: Date.now(),
+          budgetExpiresAtMs: rec.budgetExpiresAtMs,
+          resetAtMs: rec.resetAtMs,
+          wakeAtMs: rec.nextWakeAtMs,
+          recoveryWindowMs: config.unattendedRecoveryWindowMs,
+        });
         console.log(`Session ${rec.id} (${rec.provider})`);
         console.log(`State: ${rec.state}${rec.stateReason ? ` — ${rec.stateReason}` : ""}`);
         console.log(`Provider conversation: ${rec.sessionRef ?? "(not captured)"}`);
-        console.log(`Current budget deadline: ${show(rec.budgetExpiresAtMs)}`);
-        console.log(`Provider reset (unchanged): ${show(rec.resetAtMs)}`);
-        console.log(`Next wake (unchanged): ${show(rec.nextWakeAtMs)}`);
-        if (cmdOpts.extendHours === undefined) {
-          console.log(`\nTo extend explicitly: limitless budget ${rec.id.slice(0, 8)} --extend-hours 24`);
-          return;
-        }
-        const hours = Number(cmdOpts.extendHours);
-        const extendMs = Math.round(hours * 3_600_000);
-        if (!Number.isFinite(hours) || extendMs < 60_000 || extendMs > MAX_BUDGET_EXTENSION_MS) {
-          console.error(`NOT extended: use --extend-hours between 0.0167 and ${MAX_BUDGET_EXTENSION_MS / 3_600_000}.`);
-          process.exitCode = 1;
+        console.log(`Provider quota reset (unchanged): ${show(rec.resetAtMs)}`);
+        console.log(`Provider-safe wake (unchanged): ${show(rec.nextWakeAtMs)}`);
+        console.log(`LOCAL supervision budget: ${show(rec.budgetExpiresAtMs)}`);
+        console.log(`Local recovery window: ${config.unattendedRecoveryWindowMs / 60_000} minute(s) after the wake${budget.requiredBudgetDeadlineMs !== undefined ? ` (coverage target ${show(budget.requiredBudgetDeadlineMs)})` : ""}.`);
+        console.log(`Budget coverage: ${budget.coverage}${budget.shortfallMs > 0 ? ` — ${Math.ceil(budget.shortfallMs / 60_000)} minute(s) short` : ""}.`);
+        console.log("  The provider quota reset and the local supervision budget are separate deadlines. No historical budget is changed without your confirmation.");
+        if (cmdOpts.extendHours === undefined && !cmdOpts.coverReset) {
+          console.log(`\nTo cover the reset and recovery window: limitless budget ${rec.id.slice(0, 8)} --cover-reset`);
+          console.log(`To choose a custom extension: limitless budget ${rec.id.slice(0, 8)} --extend-hours 24`);
           return;
         }
         if (rec.budgetExpiresAtMs === undefined) {
@@ -583,11 +611,40 @@ export function buildProgram(): Command {
           process.exitCode = 1;
           return;
         }
+        let extendMs: number;
+        if (cmdOpts.coverReset) {
+          if (budget.requiredBudgetDeadlineMs === undefined) {
+            console.error("NOT extended: no provider-safe wake is scheduled, so there is no reset window to cover.");
+            process.exitCode = 1;
+            return;
+          }
+          if (budget.requiredBudgetDeadlineMs <= rec.budgetExpiresAtMs) {
+            console.log(`Already covered through ${show(budget.requiredBudgetDeadlineMs)}. Nothing was changed.`);
+            return;
+          }
+          extendMs = Math.max(60_000, Math.ceil((budget.requiredBudgetDeadlineMs - rec.budgetExpiresAtMs) / 60_000) * 60_000);
+          if (extendMs > MAX_BUDGET_EXTENSION_MS) {
+            console.error(`NOT extended: covering this window needs more than the ${MAX_BUDGET_EXTENSION_MS / 86_400_000}-day per-request maximum; run a smaller explicit extension first and re-check.`);
+            process.exitCode = 1;
+            return;
+          }
+          console.log(`Coverage extension: ${Math.ceil(extendMs / 60_000)} minute(s) to include the provider-safe wake and recovery window.`);
+        } else {
+          const hours = Number(cmdOpts.extendHours);
+          extendMs = Math.round(hours * 3_600_000);
+          if (!Number.isFinite(hours) || extendMs < 60_000 || extendMs > MAX_BUDGET_EXTENSION_MS) {
+            console.error(`NOT extended: use --extend-hours between 0.0167 and ${MAX_BUDGET_EXTENSION_MS / 3_600_000}.`);
+            process.exitCode = 1;
+            return;
+          }
+        }
         const proposed = rec.budgetExpiresAtMs + extendMs;
-        console.log(`Proposed budget deadline: ${show(proposed)}`);
-        console.log(`  extension: ${hours} hour(s); state, provider reset, wake time, retry counters and conversation id stay unchanged.`);
+        console.log(`Proposed local budget deadline: ${show(proposed)}`);
+        console.log(`  extension: ${Math.ceil(extendMs / 60_000)} minute(s); state, provider reset, wake time, retry counters and conversation id stay unchanged.`);
         if (rec.nextWakeAtMs !== undefined && proposed <= rec.nextWakeAtMs) {
-          console.log("  WARNING: the proposed deadline is still before the scheduled wake — that wake will pause, not resume. Extend further if recovery should remain eligible.");
+          console.log("  WARNING: the proposed LOCAL deadline is still before the provider-safe wake — that wake will pause, not resume. This is a local cap, not a provider reset. Extend further if recovery should remain eligible.");
+        } else if (budget.requiredBudgetDeadlineMs !== undefined && proposed < budget.requiredBudgetDeadlineMs) {
+          console.log("  WARNING: the proposed LOCAL deadline covers the wake but not the full configured recovery window. The continuation may start but have little time afterward.");
         }
         if (rec.state === "PAUSED") console.log("  This does NOT resume the session; a paused session remains paused until you run `limitless resume <id>`.");
         if (!cmdOpts.yes) {
@@ -824,7 +881,7 @@ export function buildProgram(): Command {
       console.log(`state database: ${st.file} (${st.findSessions().length} existing sessions preserved)`);
       st.close();
       console.log("");
-      console.log("Unattended limits (changed defaults only apply per run): max 3 retries, max 5 quota windows, 24h budget — no provider bypass, no auto-approval.");
+      console.log("Unattended limits: max 3 retries, max 5 quota windows, 72h standard local budget (reset-aware when a quota window is scheduled). The local cap is separate from provider quota resets; long-running supervision is explicit opt-in. No provider bypass, no auto-approval.");
       const a1 = await question("Enable automatic resumption after quota resets? [y/N] ");
       const a2 = await question("Install login autostart for the background supervisor? [y/N] ");
       rl.close();

@@ -10,6 +10,7 @@ import type { AppConfig } from "../config/config.ts";
 
 export type NotifyEvent =
   | "quota-exhausted"
+  | "budget-warning"
   | "resume-scheduled"
   | "resume-successful"
   | "repeated-quota"
@@ -23,6 +24,7 @@ export type NotifyEvent =
 
 const HEADLINES: Record<NotifyEvent, string> = {
   "quota-exhausted": "Usage limit reached — supervision maintained",
+  "budget-warning": "Local supervision budget too short for this quota window",
   "resume-scheduled": "Resume scheduled",
   "resume-successful": "Resume successful — task continuing",
   "repeated-quota": "Usage limit hit again after resume",

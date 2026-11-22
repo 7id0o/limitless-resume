@@ -169,7 +169,7 @@ export async function createCodexThread(opts: CodexThreadOptions): Promise<Codex
 
   try {
     await request("initialize", {
-      clientInfo: { name: "limitless-resume", version: "0.1.1" },
+      clientInfo: { name: "limitless-resume", version: "0.1.2" },
       capabilities: { experimentalApi: true },
     });
     notify("initialized");

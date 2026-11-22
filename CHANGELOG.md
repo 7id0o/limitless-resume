@@ -2,6 +2,21 @@
 
 All notable changes are recorded here. The project follows semantic versioning for its public CLI and desktop UI.
 
+## 0.1.2 — 2026-11-22
+
+### Changed
+
+- The default local supervision cap is now 72h, initialized reset-aware at the first quota wait: within the cap it covers the provider-safe wake plus a 6h local recovery window.
+- Provider quota resets and local supervision budgets are displayed as separate deadlines in the CLI, session status and desktop UI.
+- A local cap that ends before the provider-safe wake is reported as not recovery-armed with the exact shortfall; an existing/historical cap is never extended automatically.
+- `limitless budget <id> --cover-reset` computes the explicit extension needed to cover the provider-safe wake and recovery window.
+- Long-running supervision is an explicit opt-in (`unattendedExtendedMaxMs`, up to 30 days) in Settings and has the same bounded retry, quota, approval and usage-window controls.
+
+### Fixed
+
+- Multi-day provider quota windows no longer become ineligible solely because the old 24h default expired first.
+- A manual resume with an expired local cap now refuses before starting an agent and points to the explicit extension command.
+
 ## 0.1.1 — 2026-11-20
 
 ### Added

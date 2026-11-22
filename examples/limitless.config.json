@@ -15,7 +15,9 @@
     "maxBackoffMs": 28800000
   },
 
-  "maxUnattendedMs": 86400000,
+  "maxUnattendedMs": 259200000,
+  "unattendedRecoveryWindowMs": 21600000,
+  "unattendedExtendedMaxMs": 0,
 
   "background": {
     "enabled": false,

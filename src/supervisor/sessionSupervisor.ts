@@ -19,6 +19,7 @@ import { InteractiveEventAccumulator, stableTailKey } from "../detect/interactiv
 import { isPidAlive, type SessionRecordWithMeta } from "../persist/store.ts";
 import { mergeAdapterArgs } from "../providers/argv.ts";
 import { precreateSessionRef } from "./identity.ts";
+import { assessUnattendedBudget, effectiveUnattendedCapMs, initialUnattendedBudgetDeadline } from "../core/unattended.ts";
 
 /**
  * Session supervisor engine (spec §7): owns one agent session. Runs the FSM,
@@ -1370,6 +1371,20 @@ export class SessionSupervisor {
       return { ok: false, detail: `session is actively ${res.state.toLowerCase()}; reset time cannot be changed mid-run` };
     }
     const wake = atMs + this.ctx.config.resumeSafetyMarginMs + this.ctx.config.postResetExtraDelayMs;
+    const now = this.ctx.clock.nowMs();
+    this.ensureWaitBudget(atMs, wake, now);
+    const assessment = assessUnattendedBudget({
+      nowMs: now,
+      budgetExpiresAtMs: this.res.budgetExpiresAtMs,
+      resetAtMs: atMs,
+      wakeAtMs: wake,
+      recoveryWindowMs: this.ctx.config.unattendedRecoveryWindowMs,
+    });
+    const budgetWarning = assessment.coverage === "expires-before-wake"
+      ? " WARNING: the local supervision budget ends before the provider-safe wake; that wake will pause. This is separate from the provider reset and was not extended automatically."
+      : assessment.coverage === "short-recovery-window"
+        ? " WARNING: the local supervision budget ends before the full recovery window after the wake. It was not extended automatically."
+        : "";
     if (!this.apply({
       state: "WAITING_FOR_RESET",
       reason: "user-provided reset time; not provider-confirmed",
@@ -1382,7 +1397,7 @@ export class SessionSupervisor {
     this.ctx.scheduler.schedule(res.id, wake, "quota-reset", () => { void this.wakeCheck("user-provided reset time"); });
     this.ctx.store.audit("reset-time-user-provided", `session=${res.id} at=${new Date(atMs).toISOString()} wake=${new Date(wake).toISOString()}; never provider-confirmed`);
     this.rearmHeartbeat();
-    return { ok: true, detail: `scheduled at ${formatLocal(wake)} — user-provided, not provider-confirmed` };
+    return { ok: true, detail: `scheduled at ${formatLocal(wake)} — user-provided, not provider-confirmed.${budgetWarning}` };
   }
 
   /* ================= waits ================= */
@@ -1393,13 +1408,14 @@ export class SessionSupervisor {
     const cfg = this.ctx.config;
     if (this.stopping || isTerminal(res.state) || res.state === "PAUSED" || res.state === "WAITING_FOR_USER") return;
     // Total unattended duration is a real cap, not a display-only setting.
-    // Anchor it at the first quota wait so a headless task cannot retry forever.
-    if (!res.budgetExpiresAtMs && cfg.maxUnattendedMs > 0) {
-      const started = res.unattendedStartedAtMs ?? now;
-      this.ctx.store.updateSession(res.id, { unattendedStartedAtMs: started, budgetExpiresAtMs: started + cfg.maxUnattendedMs });
-      res = this.res;
-    }
+    // It is anchored at the first quota wait; this path never extends an
+    // existing/historical cap. If it is already exhausted, park before any
+    // provider plan is armed.
     if (res.budgetExpiresAtMs && now > res.budgetExpiresAtMs) {
+      this.ctx.store.audit(
+        "budget-exhausted-before-wait",
+        `session=${res.id} localBudget=${new Date(res.budgetExpiresAtMs).toISOString()} providerReset=${res.resetAtMs ? new Date(res.resetAtMs).toISOString() : "unknown"}; no extension, no agent started`,
+      );
       this.apply({ state: "PAUSED", reason: "unattended budget exhausted before the next recovery check" });
       return;
     }
@@ -1453,6 +1469,11 @@ export class SessionSupervisor {
     // self-imposed safety margin; the extra provider-reset delay doesn't apply — 
     // they already can't fire early by defination.
     const withMargin = basis === "conservative-policy" ? at : at + cfg.resumeSafetyMarginMs + cfg.postResetExtraDelayMs;
+    // Initialize the LOCAL cap from the provider plan (not from the provider
+    // deadline itself), and surface a shortfall before the wake is scheduled.
+    // Existing caps are never changed here; explicit authorization is required.
+    this.ensureWaitBudget(resetForPlan, withMargin, now);
+    res = this.res;
     const applied = this.apply({
       state: "WAITING_FOR_RESET", reason: why,
       resetAtMs: resetForPlan, resetBasis: basis,
@@ -1492,6 +1513,58 @@ export class SessionSupervisor {
         : `next attempt at ${formatLocal(withMargin)} (in ${formatDuration(withMargin - now)})`
     );
     this.ctx.scheduler.schedule(res.id, withMargin, "quota-reset", () => { void this.wakeCheck("quota-reset"); });
+  }
+
+  /**
+   * Create the initial local cap only when this wait has no cap yet. The cap is
+   * reset-aware within the configured ceiling: it covers the provider-safe
+   * wake plus the local recovery window when possible. It never mutates an
+   * existing cap and never extends a historical session.
+   */
+  private ensureWaitBudget(resetAtMs: number | undefined, wakeAtMs: number, now: number): void {
+    const res = this.res;
+    const cfg = this.ctx.config;
+    let budget = res.budgetExpiresAtMs;
+    if (budget === undefined) {
+      const started = res.unattendedStartedAtMs ?? now;
+      const cap = effectiveUnattendedCapMs(cfg);
+      const initial = initialUnattendedBudgetDeadline(started, wakeAtMs, cap, cfg.unattendedRecoveryWindowMs);
+      if (initial === undefined) return;
+      this.ctx.store.updateSession(res.id, { unattendedStartedAtMs: started, budgetExpiresAtMs: initial });
+      budget = initial;
+      this.ctx.store.audit(
+        "budget-initialized",
+        `session=${res.id} localBudget=${new Date(initial).toISOString()} capMs=${cap} extended=${cfg.unattendedExtendedMaxMs > 0 ? "yes" : "no"} providerReset=${resetAtMs ? new Date(resetAtMs).toISOString() : "unknown"} providerSafeWake=${new Date(wakeAtMs).toISOString()} recoveryWindowMs=${cfg.unattendedRecoveryWindowMs}; local cap only, no provider deadline changed`,
+      );
+    }
+
+    const assessment = assessUnattendedBudget({
+      nowMs: now,
+      budgetExpiresAtMs: budget,
+      resetAtMs,
+      wakeAtMs,
+      recoveryWindowMs: cfg.unattendedRecoveryWindowMs,
+    });
+    if (assessment.coverage !== "expires-before-wake" && assessment.coverage !== "short-recovery-window") return;
+    const local = assessment.localBudgetDeadlineMs!;
+    const required = assessment.requiredBudgetDeadlineMs!;
+    const reset = assessment.providerResetAtMs ? new Date(assessment.providerResetAtMs).toISOString() : "not provider-confirmed";
+    const beforeWake = assessment.coverage === "expires-before-wake";
+    const summary = beforeWake
+      ? `LOCAL supervision budget ${new Date(local).toISOString()} expires before the provider-safe wake ${new Date(wakeAtMs).toISOString()}. Provider quota reset: ${reset}. A local budget is not a provider deadline. ${formatDuration(assessment.shortfallMs)} of coverage is missing; no automatic extension was made. Authorize an explicit extension (limitless budget <id> --cover-reset) if this recovery should stay eligible.`
+      : `LOCAL supervision budget ${new Date(local).toISOString()} covers the provider-safe wake ${new Date(wakeAtMs).toISOString()} but leaves less than the configured ${formatDuration(cfg.unattendedRecoveryWindowMs)} recovery window (${formatDuration(assessment.shortfallMs)} short). Provider quota reset: ${reset}. This local cap is separate from the provider deadline and was NOT extended automatically.`;
+    try {
+      this.ctx.store.appendEvent({ sessionId: res.id, kind: "INFO", confidence: 1, source: "inference", summary });
+    } catch (e) {
+      this.log.warn("budget coverage warning could not be persisted; plan kept", { sessionId: res.id, error: (e as Error).message });
+    }
+    this.ctx.store.audit("budget-coverage-warning", `session=${res.id} coverage=${assessment.coverage} localBudget=${new Date(local).toISOString()} providerSafeWake=${new Date(wakeAtMs).toISOString()} required=${new Date(required).toISOString()} shortfallMs=${assessment.shortfallMs}; no automatic extension`);
+    this.ctx.notifier.notify(
+      "budget-warning",
+      beforeWake
+        ? `local budget ends ${formatLocal(local)} before the provider-safe wake ${formatLocal(wakeAtMs)} (${formatDuration(assessment.shortfallMs)} short of wake + recovery window); explicit extension required`
+        : `local budget ends ${formatLocal(local)}, leaving less than the ${formatDuration(cfg.unattendedRecoveryWindowMs)} recovery window after the wake; explicit extension recommended`,
+    );
   }
 
   /**

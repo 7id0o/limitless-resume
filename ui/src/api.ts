@@ -13,6 +13,12 @@ export interface SessionStatus {
   estimatedNextCheck?: boolean;
   nextWakeConfirmed?: boolean;
   archived?: boolean;
+  providerResetAtMs?: number;
+  providerSafeWakeAtMs?: number;
+  localBudgetDeadlineMs?: number;
+  requiredBudgetDeadlineMs?: number;
+  budgetShortfallMs?: number;
+  budgetCoverage?: "no-wake" | "no-budget" | "expires-before-wake" | "short-recovery-window" | "covered";
 }
 
 export interface SessionRecord {

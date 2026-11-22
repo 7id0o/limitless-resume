@@ -26,16 +26,16 @@ The release version must match in:
 - `desktop/tauri/src-tauri/Cargo.toml`;
 - the installer filename and release notes.
 
-For `0.1.1`:
+For `0.1.2`:
 
 ```bash
-npm version 0.1.1 --no-git-tag-version
+npm version 0.1.2 --no-git-tag-version
 ```
 
 Then update the Tauri/Cargo versions manually if they differ. Check:
 
 ```bash
-grep -R "0\\.1\\.1" package.json desktop/tauri/package.json \
+grep -R "0\\.1\\.2" package.json package-lock.json \
   desktop/tauri/src-tauri/tauri.conf.json desktop/tauri/src-tauri/Cargo.toml
 ```
 
@@ -57,7 +57,7 @@ Pack the npm artifact:
 npm pack
 ```
 
-This writes `limitless-resume-0.1.1.tgz`. Inspect its file list before publishing.
+This writes `limitless-resume-0.1.2.tgz`. Inspect its file list before publishing.
 
 ## Desktop build
 
@@ -70,7 +70,7 @@ Outputs:
 
 ```
 src-tauri/target/release/limitless-resume-ui.exe
-src-tauri/target/release/bundle/nsis/Limitless Resume UI_0.1.1_x64-setup.exe
+src-tauri/target/release/bundle/nsis/Limitless Resume UI_0.1.2_x64-setup.exe
 ```
 
 Before rebuilding on Windows, quit the installed shell. Windows holds the executable open and the linker reports `Access is denied`. Do not stop the supervising daemon for this.
@@ -82,7 +82,7 @@ The bundle is per-user and unsigned in this repository. Release builds should be
 Use PowerShell so the installer is waited on:
 
 ```powershell
-$installer = ".\desktop\tauri\src-tauri\target\release\bundle\nsis\Limitless Resume UI_0.1.1_x64-setup.exe"
+$installer = ".\desktop\tauri\src-tauri\target\release\bundle\nsis\Limitless Resume UI_0.1.2_x64-setup.exe"
 $p = Start-Process -FilePath $installer -ArgumentList "/S" -Wait -PassThru
 $p.ExitCode
 
@@ -124,8 +124,8 @@ No certificate is available in this repository and none is invented. The shipped
 
 ```powershell
 signtool sign /sha1 <CERT_THUMBPRINT> /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `
-  ".\desktop\tauri\src-tauri\target\release\bundle\nsis\Limitless Resume UI_0.1.1_x64-setup.exe"
-Get-AuthenticodeSignature ".\Limitless Resume UI_0.1.1_x64-setup.exe" | Format-List Status,SignerCertificate
+  ".\desktop\tauri\src-tauri\target\release\bundle\nsis\Limitless Resume UI_0.1.2_x64-setup.exe"
+Get-AuthenticodeSignature ".\Limitless Resume UI_0.1.2_x64-setup.exe" | Format-List Status,SignerCertificate
 ```
 
 Alternatively configure `bundle.windows.certificateThumbprint` / `bundle.windows.digestAlgorithm` / `bundle.windows.timestampUrl` in `tauri.conf.json` for CI machines that already have the certificate installed. Do not disable SmartScreen, Defender or any endpoint protection to work around an unsigned binary.
@@ -133,7 +133,7 @@ Alternatively configure `bundle.windows.certificateThumbprint` / `bundle.windows
 ## Checksums
 
 ```powershell
-Get-FileHash ".\Limitless Resume UI_0.1.1_x64-setup.exe" -Algorithm SHA256
+Get-FileHash ".\Limitless Resume UI_0.1.2_x64-setup.exe" -Algorithm SHA256
 ```
 
 Publish the SHA-256 beside the artifact. Do not claim a signature that was not produced.

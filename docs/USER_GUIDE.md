@@ -171,13 +171,23 @@ limitless run --provider claude --detach --budget-ms 28800000 --prompt "migrate 
 
 When the budget expires, the session pauses. It does not keep retrying.
 
-To extend one session's cap without changing its provider reset, wake time, retry counters or exact conversation id:
+The local supervision budget and the provider quota reset are different deadlines. The default local cap is 72h and is made reset-aware at the first quota wait: within that cap, it covers the provider-safe wake plus a 6h local recovery window. If the provider's confirmed reset is even later, the session is reported as **not recovery-armed**, with both deadlines and the shortfall shown. The cap is never extended silently.
+
+To show both deadlines and ask Limitless to calculate the extension that covers the provider-safe wake and recovery window:
+
+```bash
+limitless budget <id> --cover-reset
+```
+
+Or authorize a custom extension:
 
 ```bash
 limitless budget <id> --extend-hours 24
 ```
 
-The command shows the current and proposed deadlines and asks for explicit confirmation. In a non-interactive shell, `--yes` is required; without it the command refuses and changes nothing. The session-detail UI shows the same current/proposed deadlines behind an explicit **Extend budget** confirmation. Extending a paused session does **not** resume it.
+The command shows the current and proposed local deadlines and asks for explicit confirmation. In a non-interactive shell, `--yes` is required; without it the command refuses and changes nothing. The session-detail UI shows provider reset, provider-safe wake, local budget, coverage target and any shortfall behind an explicit **Extend local budget** confirmation. Extending a paused session does **not** resume it.
+
+For deliberately longer supervision, enable **Longer-running supervision cap** in Settings (or set `unattendedExtendedMaxMs`), then choose a bounded cap up to 30 days. This does not bypass provider quotas, approvals, retries or usage-window limits.
 
 ## 10. The always-on daemon
 

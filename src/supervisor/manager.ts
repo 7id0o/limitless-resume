@@ -14,6 +14,7 @@ import { isTerminal } from "../core/stateMachine.ts";
 import type { ProviderId } from "../detect/rules.ts";
 import { killTreePid } from "./treeKill.ts";
 import { isPidAlive } from "../persist/store.ts";
+import { assessUnattendedBudget, effectiveUnattendedCapMs, initialUnattendedBudgetDeadline, MAX_UNATTENDED_MS } from "../core/unattended.ts";
 
 /**
  * Multi-agent orchestration (spec §10): many independent sessions, each with its
@@ -86,6 +87,9 @@ export class SessionManager {
     // overrides with clear precedence (mergeAdapterArgs).
     const probeInfo = await adapter.probe(this.config.providers[spec.provider]?.bin);
     const headless = !spec.interactive;
+    if (spec.budgetMs !== undefined && (!Number.isFinite(spec.budgetMs) || spec.budgetMs < 60_000 || spec.budgetMs > MAX_UNATTENDED_MS)) {
+      throw new Error(`--budget-ms must be between 1 minute and ${MAX_UNATTENDED_MS / 86_400_000} days`);
+    }
     // Detached/headless input validation (audit §4): a FRESH launch with NO
     // assignment and NO provider conversation reference must fail loudly
     // before anything is persisted — never silently launch an agent that has
@@ -167,6 +171,9 @@ export class SessionManager {
     if (!rec) throw new Error(`session not found: ${id}`);
     if (isTerminal(rec.state)) throw new Error(`session already terminal (${rec.state})`);
     if (this.supervisors.has(id)) throw new Error("session already supervised in this process");
+    if (rec.budgetExpiresAtMs !== undefined && rec.budgetExpiresAtMs <= this.clock.nowMs()) {
+      throw new Error(`local supervision budget expired at ${new Date(rec.budgetExpiresAtMs).toLocaleString()}; authorize an extension (limitless budget ${id.slice(0, 8)} --cover-reset) before resuming; nothing was started`);
+    }
     if (!this.store.claimSession(id, { heartbeatMs: 15_000 })) {
       const owner = this.store.ownerInfo(id);
       this.store.audit("ownership-conflict", `session=${id} manual resume refused: owned by pid ${owner?.pid} on ${owner?.host ?? "(remote)"}`);
@@ -225,6 +232,24 @@ export class SessionManager {
       throw new Error("session is owned by another live supervisor; it was not touched");
     }
     const wake = atMs + this.config.resumeSafetyMarginMs + this.config.postResetExtraDelayMs;
+    const now = this.clock.nowMs();
+    const started = rec.unattendedStartedAtMs ?? now;
+    let budget = rec.budgetExpiresAtMs;
+    if (budget === undefined) {
+      const cap = effectiveUnattendedCapMs(this.config);
+      const initial = initialUnattendedBudgetDeadline(started, wake, cap, this.config.unattendedRecoveryWindowMs);
+      if (initial !== undefined) {
+        this.store.updateSession(id, { unattendedStartedAtMs: started, budgetExpiresAtMs: initial });
+        budget = initial;
+        this.store.audit("budget-initialized", `session=${id} localBudget=${new Date(initial).toISOString()} providerReset=${new Date(atMs).toISOString()} providerSafeWake=${new Date(wake).toISOString()} recoveryWindowMs=${this.config.unattendedRecoveryWindowMs}; local cap only, no provider deadline changed`);
+      }
+    }
+    const assessment = assessUnattendedBudget({ nowMs: now, budgetExpiresAtMs: budget, resetAtMs: atMs, wakeAtMs: wake, recoveryWindowMs: this.config.unattendedRecoveryWindowMs });
+    const budgetWarning = assessment.coverage === "expires-before-wake"
+      ? ` WARNING: local supervision budget ${budget ? new Date(budget).toLocaleString() : "is unset"} ends before the provider-safe wake; that wake will pause. This is separate from the provider reset and was not extended automatically.`
+      : assessment.coverage === "short-recovery-window"
+        ? ` WARNING: local supervision budget ends before the full recovery window after the wake (${new Date(assessment.requiredBudgetDeadlineMs!).toLocaleString()} recommended). It was not extended automatically.`
+        : "";
     this.store.updateSession(id, {
       state: "WAITING_FOR_RESET",
       stateReason: "user-provided reset time; not provider-confirmed",
@@ -246,7 +271,7 @@ export class SessionManager {
       this.store.releaseSession(id);
       throw e;
     }
-    return { ok: true, detail: `scheduled at ${new Date(wake).toLocaleString()} — user-provided, not provider-confirmed` };
+    return { ok: true, detail: `scheduled at ${new Date(wake).toLocaleString()} — user-provided, not provider-confirmed.${budgetWarning}` };
   }
 
   /**

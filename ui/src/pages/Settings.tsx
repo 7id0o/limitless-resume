@@ -11,6 +11,8 @@ interface SettingsConfig {
   resumeSafetyMarginMs?: number;
   postResetExtraDelayMs?: number;
   maxUnattendedMs?: number;
+  unattendedExtendedMaxMs?: number;
+  unattendedRecoveryWindowMs?: number;
   retry?: {
     maxRetriesPerInterruption?: number; maxUsageWindows?: number; noResetTimeDelayMs?: number;
     backoffMultiplier?: number; maxBackoffMs?: number; autoResumeWithoutReset?: boolean;
@@ -58,6 +60,21 @@ export function Settings(props: { theme: Theme; setTheme: (t: Theme) => void }) 
   };
 
   if (loading || !config) return <div class="page"><div class="detail-skeleton"><span /><span /><span /></div></div>;
+
+  const toggleLongRunning = async (enabled: boolean) => {
+    if (enabled) {
+      const ok = await ui.confirm({
+        title: "Enable longer-running supervision?",
+        body: <><p>This explicitly raises the local supervision budget beyond the standard {((config.maxUnattendedMs ?? 72 * 3_600_000) / 3_600_000).toFixed(0)}h cap.</p><p>It does not bypass provider quotas, approvals, retries, or usage-window limits. The budget remains bounded and is never extended automatically.</p></>,
+        confirmLabel: "Enable long-running cap",
+      });
+      if (!ok) return;
+    }
+    await patch(
+      { unattendedExtendedMaxMs: enabled ? 7 * 24 * 3_600_000 : 0 },
+      enabled ? "Long-running local supervision cap enabled explicitly." : "Long-running cap disabled; the standard cap applies.",
+    );
+  };
 
   const toggleAutostart = async (enabled: boolean) => {
     if (enabled) {
@@ -113,6 +130,7 @@ export function Settings(props: { theme: Theme; setTheme: (t: Theme) => void }) 
             <div class="setting-grid">
               <DurationRow label="Safety margin after reset" note="Extra time after the provider's stated deadline." value={config.resumeSafetyMarginMs ?? 120_000} onSave={v => void patch({ resumeSafetyMarginMs: v })} />
               <DurationRow label="Extra post-reset delay" note="Applied once per interruption. Default one minute." value={config.postResetExtraDelayMs ?? 60_000} onSave={v => void patch({ postResetExtraDelayMs: v })} />
+              <DurationRow label="Local recovery window after wake" note="Local supervision time, not a provider deadline. Used to check whether the cap covers one governed recovery." value={config.unattendedRecoveryWindowMs ?? 6 * 3_600_000} onSave={v => void patch({ unattendedRecoveryWindowMs: v })} />
               <NumberRow label="Retries per interruption" note="Bounds repeated recovery after another quota hit." value={retry.maxRetriesPerInterruption ?? 3} min={1} max={50} onSave={v => void patch({ retry: { ...retry, maxRetriesPerInterruption: v } })} />
               <NumberRow label="Usage windows per session" note="Stops after this many provider quota windows." value={retry.maxUsageWindows ?? 5} min={1} max={50} onSave={v => void patch({ retry: { ...retry, maxUsageWindows: v } })} />
             </div>
@@ -195,13 +213,27 @@ export function Settings(props: { theme: Theme; setTheme: (t: Theme) => void }) 
               <Switch checked={config.dryRun === true} onChange={v => void patch({ dryRun: v })} />
             } />
             <div class="setting-grid">
-              <DurationRow label="Maximum unattended runtime" note="Per-session hard cap." value={config.maxUnattendedMs ?? 86_400_000} onSave={v => void patch({ maxUnattendedMs: v })} />
+              <DurationRow label="Standard unattended cap" note="Local per-session hard cap (default 72h). It is reset-aware within this limit, but never extended silently." value={config.maxUnattendedMs ?? 72 * 3_600_000} onSave={v => void patch({ maxUnattendedMs: v })} />
               <label class="field"><span>Logging level</span>
                 <select value={config.logging?.level ?? "info"} onChange={e => void patch({ logging: { ...config.logging, level: (e.target as HTMLSelectElement).value } })}>
                   <option value="debug">Debug</option><option value="info">Info</option><option value="warn">Warn</option><option value="error">Error</option>
                 </select>
               </label>
             </div>
+            {(config.maxUnattendedMs ?? 72 * 3_600_000) === 0 ? (
+              <div class="banner banner-error compact"><Icon name="alert" size={15} /><div><b>The local supervision cap is disabled (0).</b> This is an explicit unlimited local policy; provider reset limits, retry limits and usage-window limits still apply. Set a positive cap unless you deliberately want this.</div></div>
+            ) : (config.maxUnattendedMs ?? 72 * 3_600_000) < 72 * 3_600_000 ? (
+              <div class="banner banner-warn compact"><Icon name="alert" size={15} /><div><b>The standard local cap is shorter than 72h.</b> A multi-day provider quota window may outlive it. Limitless will warn at the quota wait and will not extend the cap unless you explicitly authorize it.</div></div>
+            ) : null}
+            <div class="setting-divider" />
+            <SettingRow title="Longer-running supervision cap" note="Explicit opt-in. Keeps the same bounded retries, provider quota checks, and approval rules; allows a local cap beyond the standard 72h." control={
+              <Switch checked={(config.unattendedExtendedMaxMs ?? 0) > 0} onChange={v => void toggleLongRunning(v)} />
+            } />
+            {(config.unattendedExtendedMaxMs ?? 0) > 0 && (
+              <div class="setting-grid">
+                <DurationRow label="Long-running cap" note="Explicit extended local cap. Maximum 30 days; no automatic extension." value={config.unattendedExtendedMaxMs ?? 7 * 24 * 3_600_000} onSave={v => void patch({ unattendedExtendedMaxMs: v })} minMs={60_000} />
+              </div>
+            )}
             <div class="fact-box">
               <div><span>Log directory</span><code>{config.logging?.fileDir ?? "~/.limitless-resume/logs"}</code></div>
               <div><span>State database</span><code>{health?.statePath ?? "—"}</code></div>

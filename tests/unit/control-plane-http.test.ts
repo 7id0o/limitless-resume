@@ -314,7 +314,7 @@ describe("api surface", () => {
   it("settings PATCH merges validated values and persists", async () => {
     const r = await fetch(base("/api/settings"), {
       method: "PATCH", headers: { ...B(), "content-type": "application/json" },
-      body: JSON.stringify({ autoResume: true, postResetExtraDelayMs: 90_000, retry: { maxRetriesPerInterruption: 5 } }),
+      body: JSON.stringify({ autoResume: true, postResetExtraDelayMs: 90_000, retry: { maxRetriesPerInterruption: 5 }, maxUnattendedMs: 72 * 3_600_000, unattendedRecoveryWindowMs: 8 * 3_600_000, unattendedExtendedMaxMs: 7 * 24 * 3_600_000 }),
     });
     expect(r.status).toBe(200);
     const j = (await r.json()) as { ok: boolean; note: string };
@@ -323,10 +323,15 @@ describe("api surface", () => {
     expect(onDisk.autoResume).toBe(true);
     expect(onDisk.postResetExtraDelayMs).toBe(90_000);
     expect(onDisk.retry.maxRetriesPerInterruption).toBe(5);
+    expect(onDisk.maxUnattendedMs).toBe(72 * 3_600_000);
+    expect(onDisk.unattendedRecoveryWindowMs).toBe(8 * 3_600_000);
+    expect(onDisk.unattendedExtendedMaxMs).toBe(7 * 24 * 3_600_000);
     // unrelated nested defaults stay intact
     expect(onDisk.retry.maxUsageWindows).toBeGreaterThanOrEqual(1);
     const cfgGet = await (await fetch(base("/api/settings"), { headers: B() })).json() as { config: AppConfig };
     expect(cfgGet.config.postResetExtraDelayMs).toBe(90_000);
+    expect(cfgGet.config.unattendedRecoveryWindowMs).toBe(8 * 3_600_000);
+    expect(cfgGet.config.unattendedExtendedMaxMs).toBe(7 * 24 * 3_600_000);
   });
 
   it("settings PATCH merges and validates desktop launch defaults", async () => {
@@ -351,6 +356,11 @@ describe("api surface", () => {
       body: JSON.stringify({ resumeSafetyMarginMs: -5 }),
     });
     expect(r.status).toBe(400);
+    const unbounded = await fetch(base("/api/settings"), {
+      method: "PATCH", headers: { ...B(), "content-type": "application/json" },
+      body: JSON.stringify({ unattendedExtendedMaxMs: 31 * 24 * 3_600_000 }),
+    });
+    expect(unbounded.status).toBe(400);
   });
 
   it("login autostart endpoint validates input and delegates the OS change", async () => {
