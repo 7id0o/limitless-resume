@@ -105,7 +105,7 @@ Or install the packed package:
 
 ```bash
 npm pack
-npm install -g ./limitless-resume-0.1.1.tgz
+npm install -g ./limitless-resume-0.1.2.tgz
 ```
 
 ## Start supervising
@@ -200,7 +200,7 @@ Outputs:
 
 ```
 desktop/tauri/src-tauri/target/release/limitless-resume-ui.exe
-desktop/tauri/src-tauri/target/release/bundle/nsis/Limitless Resume UI_0.1.1_x64-setup.exe
+desktop/tauri/src-tauri/target/release/bundle/nsis/Limitless Resume UI_0.1.2_x64-setup.exe
 ```
 
 The installer is per-user and **unsigned** in this repository. SmartScreen or endpoint protection may warn. Release builds should be signed in CI; never disable security software to work around a warning.
@@ -225,7 +225,9 @@ The file lives at `~/.limitless-resume/config.json`. Important defaults:
 | `postResetExtraDelayMs` | `60000` | One-time delay after the margin |
 | `retry.maxRetriesPerInterruption` | `3` | Continuations allowed per interruption |
 | `retry.maxUsageWindows` | `5` | Quota windows allowed per session |
-| `maxUnattendedMs` | `86400000` | Per-session unattended runtime cap |
+| `maxUnattendedMs` | `259200000` | Standard per-session local supervision cap (72h). Reset-aware within the cap at the first quota wait; never extended silently. |
+| `unattendedRecoveryWindowMs` | `21600000` | Local time reserved after the provider-safe wake for one governed recovery (6h). Not a provider deadline. |
+| `unattendedExtendedMaxMs` | `0` | Explicit opt-in long-running local cap (0 = disabled; maximum 30 days) |
 | `retry.autoResumeWithoutReset` | `true` | Permit bounded estimated checks when no timestamp exists |
 | `resume.reopenTui` | `false` | Reopen the provider TUI after a reset |
 | `resume.handoffOpenTui` | `false` | Opt-in safe handoff for a verified idle, quota-blocked TUI |

@@ -194,15 +194,21 @@ Review the changes. Resume to accept the current workspace, or cancel.
 
 ### "retry budget exhausted; manual resumption required"
 
-`retry.maxRetriesPerInterruption` or `retry.maxUsageWindows` was reached, or the unattended runtime cap expired. Extend the budget only if repeated continuation is genuinely intended. Otherwise resume manually.
+`retry.maxRetriesPerInterruption` or `retry.maxUsageWindows` was reached, or the local supervision budget expired. The local budget is separate from the provider quota reset; a wake after the cap will pause instead of resume. Extend it only if repeated continuation is genuinely intended. Otherwise resume manually.
 
-To extend only the runtime cap, review the current and proposed deadlines first, then authorize explicitly:
+To cover the provider-safe wake and the configured local recovery window, review the displayed provider reset, wake, local deadline and shortfall, then authorize explicitly:
+
+```bash
+limitless budget <id> --cover-reset
+```
+
+A custom local extension is also available:
 
 ```bash
 limitless budget <id> --extend-hours 24
 ```
 
-Non-interactive use requires `--yes`. The extension preserves the provider reset time, wake time, retry counters, state and exact conversation id; it never starts a continuation. A paused session remains paused.
+Non-interactive use requires `--yes`. The extension preserves the provider reset time, wake time, retry counters, state and exact conversation id; it never starts a continuation. A paused session remains paused. If the provider's reset is beyond the standard cap, enable the explicit longer-running supervision cap in Settings; it remains bounded at 30 days and never bypasses quotas or approvals.
 
 ### The provider reset time looks wrong
 

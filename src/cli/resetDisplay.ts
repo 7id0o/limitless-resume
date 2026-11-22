@@ -7,6 +7,7 @@
  * provider; callers pass the latest persisted SessionRecord and `Date.now()`.
  */
 import type { SessionRecord } from "../core/types.ts";
+import { assessUnattendedBudget, DEFAULT_UNATTENDED_RECOVERY_WINDOW_MS } from "../core/unattended.ts";
 import { formatDuration, formatLocal } from "../time/resetTime.ts";
 
 /** "2:32PM" (local) — short enough for a console title. */
@@ -121,20 +122,29 @@ export function watchRow(s: SessionRecord, now: number): string {
 }
 
 /** Full status block for one session (shared by `status` and `status --watch`). */
-export function statusBlock(s: SessionRecord, now: number): string {
+export function statusBlock(s: SessionRecord, now: number, recoveryWindowMs = DEFAULT_UNATTENDED_RECOVERY_WINDOW_MS): string {
   const reset = s.resetAtMs
     ? `${new Date(s.resetAtMs).toISOString()}${s.resetBasis ? ` (${s.resetBasis})` : ""} · ${formatLocal(s.resetAtMs)} · ${countdownDetail(s.resetAtMs, now)}`
     : s.resetBasis === "conservative-policy" ? "no provider timestamp — bounded ESTIMATED checks authorized" : "—";
   const wake = s.nextWakeAtMs
     ? `${new Date(s.nextWakeAtMs).toISOString()}${s.resetBasis === "conservative-policy" ? " (estimated)" : s.resetBasis === "user-provided" ? " (user-provided)" : ""} · ${formatLocal(s.nextWakeAtMs)} · ${countdownDetail(s.nextWakeAtMs, now)}`
     : "—";
+  const budget = assessUnattendedBudget({ nowMs: now, budgetExpiresAtMs: s.budgetExpiresAtMs, resetAtMs: s.resetAtMs, wakeAtMs: s.nextWakeAtMs, recoveryWindowMs });
+  const local = s.budgetExpiresAtMs
+    ? `${new Date(s.budgetExpiresAtMs).toISOString()} · ${formatLocal(s.budgetExpiresAtMs)} · local supervision cap, NOT the provider quota deadline`
+    : "No local supervision budget";
+  const coverage = budget.requiredBudgetDeadlineMs === undefined
+    ? budget.coverage
+    : `${budget.coverage}${budget.shortfallMs > 0 ? ` (${formatDuration(budget.shortfallMs)} short of wake + ${formatDuration(recoveryWindowMs)} recovery window)` : ""}`;
   return `${s.id}
   provider:    ${s.displayName} (${s.provider}${s.providerVersion ? ` ${s.providerVersion}` : ""})
   workspace:   ${s.workspace}
   state:       ${s.state}${s.stateReason ? ` — ${s.stateReason}` : ""}
   session ref: ${s.sessionRef ?? "(none yet)"}
-  reset:       ${reset}
-  next wake:   ${wake}
+  provider quota reset: ${reset}
+  provider-safe wake:   ${wake}
+  local budget:         ${local}
+  budget coverage:      ${coverage}
   retries:     ${s.retryCount} (windows used: ${s.usageWindow})
   last error:  ${s.lastError ?? "—"}
   resume op:   ${s.resumeOpId ? `${s.resumeOpId} (${s.resumeOpState})` : "—"}`;

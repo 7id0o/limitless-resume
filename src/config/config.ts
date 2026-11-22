@@ -2,6 +2,7 @@ import { z } from "zod";
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import os from "node:os";
+import { DEFAULT_UNATTENDED_MAX_MS, DEFAULT_UNATTENDED_RECOVERY_WINDOW_MS, MAX_UNATTENDED_MS } from "../core/unattended.ts";
 
 /**
  * Configuration (spec §13). Defaults are conservative:
@@ -54,8 +55,24 @@ export const ConfigSchema = z.object({
     autoResumeWithoutReset: z.boolean().default(true),
   }).default({ maxRetriesPerInterruption: 3, maxUsageWindows: 5, noResetTimeDelayMs: 30 * 60_000, backoffMultiplier: 2, maxBackoffMs: 8 * 60 * 60_000, autoResumeWithoutReset: true }),
 
-  /** Hard cap on unattended operation per session. */
-  maxUnattendedMs: z.number().int().min(0).default(24 * 60 * 60_000),
+  /**
+   * Standard hard cap on unattended operation per session, anchored at the
+   * first quota wait. The default covers common multi-day provider windows;
+   * the cap is still bounded and is never extended implicitly.
+   */
+  maxUnattendedMs: z.number().int().min(0).max(MAX_UNATTENDED_MS).default(DEFAULT_UNATTENDED_MAX_MS),
+  /**
+   * Explicit opt-in for longer-running supervision. Zero disables the
+   * extended policy. A positive value raises the effective cap (never beyond
+   * MAX_UNATTENDED_MS); setting it is a deliberate configuration action.
+   */
+  unattendedExtendedMaxMs: z.number().int().min(0).max(MAX_UNATTENDED_MS).default(0),
+  /**
+   * Extra local supervision time beyond the provider-safe wake, so one
+   * governed continuation and its bounded retries have room to complete.
+   * This is NOT a provider quota deadline and is never added to the reset time.
+   */
+  unattendedRecoveryWindowMs: z.number().int().min(0).max(24 * 60 * 60_000).default(DEFAULT_UNATTENDED_RECOVERY_WINDOW_MS),
 
   background: z.object({
     enabled: z.boolean().default(false),

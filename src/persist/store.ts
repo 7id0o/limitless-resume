@@ -5,6 +5,7 @@ import os from "node:os";
 import { randomUUID } from "node:crypto";
 import type { EventKind, ResumeOp, ResumeOpState, SessionRecord, SessionState } from "../core/types.ts";
 import { isTerminal } from "../core/stateMachine.ts";
+import { MAX_UNATTENDED_MS } from "../core/unattended.ts";
 
 /**
  * Durable state (spec §8). node:sqlite with transactional writes. One active
@@ -212,7 +213,7 @@ CREATE INDEX IF NOT EXISTS idx_control_pending ON control_requests (session_id, 
 `;
 
 /** One explicit user-authorized budget extension is bounded. */
-export const MAX_BUDGET_EXTENSION_MS = 30 * 24 * 60 * 60_000;
+export const MAX_BUDGET_EXTENSION_MS = MAX_UNATTENDED_MS;
 
 export interface BudgetExtension {
   previousDeadlineMs: number;

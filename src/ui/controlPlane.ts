@@ -234,6 +234,7 @@ export function startControlPlane(
         dryRun: cfg.dryRun,
         noResetAutomatic: cfg.retry.autoResumeWithoutReset,
         handoffOpenTui: cfg.resume.handoffOpenTui,
+        recoveryWindowMs: cfg.unattendedRecoveryWindowMs,
       }, childAlive),
     };
   }
@@ -547,7 +548,7 @@ export function applySettings(current: AppConfig, patch: Record<string, unknown>
 
 function mergeSettings(current: AppConfig, patch: Record<string, unknown>): Record<string, unknown> {
   const next = structuredClone(current) as unknown as Record<string, unknown>;
-  for (const k of ["autoResume", "manualOnly", "dryRun", "resumeSafetyMarginMs", "postResetExtraDelayMs", "maxUnattendedMs"] as const) {
+  for (const k of ["autoResume", "manualOnly", "dryRun", "resumeSafetyMarginMs", "postResetExtraDelayMs", "maxUnattendedMs", "unattendedExtendedMaxMs", "unattendedRecoveryWindowMs"] as const) {
     if (k in patch) next[k] = patch[k];
   }
   for (const k of ["retry", "resume", "notifications", "logging", "concurrency", "ui", "defaults", "providers"] as const) {

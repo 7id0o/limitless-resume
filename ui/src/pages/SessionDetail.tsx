@@ -40,7 +40,8 @@ export function SessionDetail(props: { id: string; now: number; nav: Nav; onChan
 
   const terminal = TERMINAL.has(s.state);
   const status = s.status;
-  const canResume = !terminal && !status?.agentRunning && s.state !== "RESUMING" && status?.readiness !== "waiting-original-tui";
+  const budgetBlocked = status?.budgetCoverage === "expires-before-wake";
+  const canResume = !terminal && !status?.agentRunning && s.state !== "RESUMING" && status?.readiness !== "waiting-original-tui" && !budgetBlocked;
   const canStop = !terminal && s.state !== "PAUSED";
   const canArchive = !s.status?.agentRunning && !s.archivedAtMs && !["INITIALIZING", "RUNNING", "RESUMING", "CHECKING_AVAILABILITY", "RATE_LIMITED", "WAITING_FOR_RESET"].includes(s.state);
   const reconnect = `limitless resume ${s.id}`;
@@ -84,6 +85,25 @@ export function SessionDetail(props: { id: string; now: number; nav: Nav; onChan
     } catch (e) { ui.notify("err", errorText(e)); }
   };
 
+  const requiredCoverage = status?.requiredBudgetDeadlineMs
+    ?? (s.nextWakeAtMs !== undefined ? s.nextWakeAtMs + 6 * 3_600_000 : undefined);
+  const shortfallMs = s.budgetExpiresAtMs !== undefined && requiredCoverage !== undefined
+    ? Math.max(0, requiredCoverage - s.budgetExpiresAtMs)
+    : status?.budgetShortfallMs ?? 0;
+  const suggestedHours = shortfallMs > 0 ? Math.max(1, Math.ceil(shortfallMs / 3_600_000)) : 24;
+  const proposedDeadline = s.budgetExpiresAtMs !== undefined && Number.isFinite(Number(budgetHours)) && Number(budgetHours) > 0
+    ? s.budgetExpiresAtMs + Math.round(Number(budgetHours) * 3_600_000)
+    : undefined;
+  const stillBeforeWake = proposedDeadline !== undefined && s.nextWakeAtMs !== undefined && proposedDeadline <= s.nextWakeAtMs;
+  const stillShortOfRecovery = proposedDeadline !== undefined && requiredCoverage !== undefined && proposedDeadline < requiredCoverage;
+
+  const openBudget = () => {
+    setShowBudget(v => {
+      if (!v) setBudgetHours(String(suggestedHours));
+      return !v;
+    });
+  };
+
   const saveBudget = async () => {
     if (!s.budgetExpiresAtMs) return;
     const hours = Number(budgetHours);
@@ -93,11 +113,10 @@ export function SessionDetail(props: { id: string; now: number; nav: Nav; onChan
       return;
     }
     const proposed = s.budgetExpiresAtMs + extendMs;
-    const stillBeforeWake = s.nextWakeAtMs !== undefined && proposed <= s.nextWakeAtMs;
     const ok = await ui.confirm({
-      title: "Extend this session's unattended budget?",
-      body: <><p>Current deadline: <b>{fmtDateTime(s.budgetExpiresAtMs)}</b></p><p>Proposed deadline: <b>{fmtDateTime(proposed)}</b></p>{stillBeforeWake && <p class="text-warn"><b>The proposed deadline is still before the scheduled wake; that wake will pause rather than resume.</b></p>}<p>The provider conversation, reset time, wake time and retry counters are unchanged. This does not start or resume work{s.state === "PAUSED" ? "; the session stays paused until you resume it" : ""}.</p></>,
-      confirmLabel: "Extend budget",
+      title: "Extend this session's LOCAL supervision budget?",
+      body: <><p>Provider quota reset: <b>{fmtDateTime(status?.providerResetAtMs ?? s.resetAtMs)}</b> (provider schedule, unchanged)</p><p>Provider-safe wake: <b>{fmtDateTime(status?.providerSafeWakeAtMs ?? s.nextWakeAtMs)}</b></p><p>Current local budget: <b>{fmtDateTime(s.budgetExpiresAtMs)}</b></p><p>Proposed local budget: <b>{fmtDateTime(proposed)}</b></p>{stillBeforeWake && <p class="text-warn"><b>The proposed LOCAL deadline is still before the provider-safe wake; that wake will pause rather than resume. This is not a provider reset.</b></p>}{!stillBeforeWake && stillShortOfRecovery && <p class="text-warn"><b>This covers the wake but not the full recovery window ({fmtDateTime(requiredCoverage)} recommended). The continuation may have little time after waking.</b></p>}<p>The provider conversation, provider reset time, wake time and retry counters are unchanged. This does not start or resume work{s.state === "PAUSED" ? "; the session stays paused until you resume it" : ""}.</p></>,
+      confirmLabel: "Extend local budget",
     });
     if (!ok) return;
     setBusy("budget");
@@ -160,6 +179,13 @@ export function SessionDetail(props: { id: string; now: number; nav: Nav; onChan
           <button class="btn sm" onClick={() => setShowReset(v => !v)}>Set verified time</button>
         </div>
       )}
+      {status?.budgetCoverage === "expires-before-wake" && !terminal && (
+        <div class="banner banner-warn">
+          <Icon name="alert" size={17} />
+          <div><b>Local supervision budget does not reach the provider-safe wake.</b> Provider quota reset {fmtDateTime(status.providerResetAtMs ?? s.resetAtMs)} · provider-safe wake {fmtDateTime(status.providerSafeWakeAtMs ?? s.nextWakeAtMs)} · local budget {fmtDateTime(s.budgetExpiresAtMs)}. These are separate deadlines; no automatic extension was made.</div>
+          <button class="btn sm" onClick={openBudget}>Cover reset + recovery</button>
+        </div>
+      )}
       {showReset && (
         <div class="card inline-form">
           <label class="field"><span>Verified reset time in {Intl.DateTimeFormat().resolvedOptions().timeZone}</span>
@@ -185,15 +211,17 @@ export function SessionDetail(props: { id: string; now: number; nav: Nav; onChan
             <dl class="facts">
               <dt>Automatic recovery</dt><dd class={status?.recoveryArmed ? "text-ok" : ""}>{status?.recoveryNote ?? "Status unavailable"}</dd>
               <dt>Next eligible continuation</dt><dd>{status?.recoveryArmed && s.nextWakeAtMs ? `${fmtDateTime(s.nextWakeAtMs)} · in ${fmtDuration(s.nextWakeAtMs - props.now)}` : "Not armed"}</dd>
-              <dt>Reset evidence</dt><dd>{s.resetAtMs ? `${fmtDateTime(s.resetAtMs)} (${s.resetBasis ?? "provider"})` : s.resetBasis === "conservative-policy" ? "No timestamp — bounded estimate only" : "None recorded"}</dd>
+              <dt>Provider quota reset</dt><dd>{s.resetAtMs ? `${fmtDateTime(s.resetAtMs)} (${s.resetBasis ?? "provider"})` : s.resetBasis === "conservative-policy" ? "No timestamp — bounded estimate only" : "None recorded"}</dd>
+              <dt>Provider-safe wake</dt><dd>{fmtDateTime(status?.providerSafeWakeAtMs ?? s.nextWakeAtMs)}</dd>
               <dt>Wake reason</dt><dd>{s.wakeReason ?? "—"}</dd>
-              <dt>Budget expires</dt><dd>{s.budgetExpiresAtMs ? fmtDateTime(s.budgetExpiresAtMs) : "No session budget"}</dd>
+              <dt>Local supervision budget</dt><dd>{s.budgetExpiresAtMs ? `${fmtDateTime(s.budgetExpiresAtMs)} — local cap, not the provider quota deadline` : "No local cap configured"}</dd>
+              <dt>Budget coverage</dt><dd class={status?.budgetCoverage === "expires-before-wake" ? "text-warn" : status?.budgetCoverage === "short-recovery-window" ? "text-warn" : ""}>{status?.budgetCoverage === "covered" ? `Covered through ${fmtDateTime(status.requiredBudgetDeadlineMs)}` : status?.budgetCoverage === "expires-before-wake" ? `Short ${fmtDuration(shortfallMs)} before the wake` : status?.budgetCoverage === "short-recovery-window" ? `Covers the wake; ${fmtDuration(shortfallMs)} short of the recovery window` : status?.budgetCoverage === "no-budget" ? "No local cap recorded (legacy/unlimited policy)" : "Not scheduled"}</dd>
               <dt>Exact conversation ID</dt><dd>{s.sessionRef ?? <span class="text-warn">Not captured. Automatic continuation cannot be armed without it.</span>}</dd>
             </dl>
             {!terminal && s.budgetExpiresAtMs && (
               <div class="budget-actions">
-                <button class="btn sm" disabled={!!busy} onClick={() => setShowBudget(v => !v)}>
-                  {showBudget ? "Hide budget extension" : "Extend budget"}
+                <button class="btn sm" disabled={!!busy} onClick={openBudget}>
+                  {showBudget ? "Hide budget extension" : "Extend local budget"}
                 </button>
               </div>
             )}
@@ -203,13 +231,21 @@ export function SessionDetail(props: { id: string; now: number; nav: Nav; onChan
                   <input type="number" min="0.0167" max="720" step="1" value={budgetHours} onInput={e => setBudgetHours((e.target as HTMLInputElement).value)} />
                 </label>
                 <div class="budget-preview">
-                  <span>Current: <b>{fmtDateTime(s.budgetExpiresAtMs)}</b></span>
-                  <span>Proposed: <b>{Number.isFinite(Number(budgetHours)) && Number(budgetHours) > 0 ? fmtDateTime(s.budgetExpiresAtMs + Math.round(Number(budgetHours) * 3_600_000)) : "—"}</b></span>
+                  <span>Provider reset: <b>{fmtDateTime(status?.providerResetAtMs ?? s.resetAtMs)}</b></span>
+                  <span>Provider-safe wake: <b>{fmtDateTime(status?.providerSafeWakeAtMs ?? s.nextWakeAtMs)}</b></span>
+                  <span>Current local: <b>{fmtDateTime(s.budgetExpiresAtMs)}</b></span>
+                  <span>Proposed local: <b>{fmtDateTime(proposedDeadline)}</b></span>
+                  <span>Coverage target: <b>{fmtDateTime(requiredCoverage)}</b></span>
+                  {shortfallMs > 0 && <span>Shortfall: <b>{fmtDuration(shortfallMs)}</b></span>}
                 </div>
-                {Number.isFinite(Number(budgetHours)) && Number(budgetHours) > 0 && s.nextWakeAtMs !== undefined && s.budgetExpiresAtMs + Math.round(Number(budgetHours) * 3_600_000) <= s.nextWakeAtMs && (
-                  <p class="text-warn">The proposed deadline is still before the scheduled wake; that wake will pause rather than resume.</p>
+                {shortfallMs > 0 && <button class="btn sm" disabled={!!busy} onClick={() => setBudgetHours(String(suggestedHours))}>Use coverage target ({suggestedHours}h)</button>}
+                {stillBeforeWake && (
+                  <p class="text-warn">The proposed LOCAL deadline is still before the provider-safe wake; that wake will pause rather than resume.</p>
                 )}
-                <p class="hint">Explicit authorization is required. This changes only the runtime cap; provider reset, wake time, conversation ID and retry state stay unchanged. A paused session stays paused.</p>
+                {!stillBeforeWake && stillShortOfRecovery && (
+                  <p class="text-warn">The proposed LOCAL deadline covers the wake but not the full recovery window.</p>
+                )}
+                <p class="hint">Explicit authorization is required. This changes only the local runtime cap; the provider quota reset, wake time, conversation ID and retry state stay unchanged. A paused session stays paused.</p>
                 <button class="btn primary" disabled={!!busy} onClick={() => void saveBudget()}>Review and extend</button>
                 <button class="btn" disabled={!!busy} onClick={() => setShowBudget(false)}>Cancel</button>
               </div>

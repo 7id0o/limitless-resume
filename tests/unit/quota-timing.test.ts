@@ -52,12 +52,15 @@ afterEach(async () => {
 });
 
 interface RunSup { session: SessionRecord; sup: SessionSupervisor; mgr: SessionManager; ws: string }
-async function startSup(provider: ProviderId, scenario: string, overrides?: { marginMs?: number; extraMs?: number }): Promise<RunSup> {
+async function startSup(provider: ProviderId, scenario: string, overrides?: { marginMs?: number; extraMs?: number; maxUnattendedMs?: number; extendedMaxMs?: number; recoveryWindowMs?: number }): Promise<RunSup> {
   const ws = mkdtempSync(join(root, "ws-"));
   const bin = writeMockLauncher(ws, provider, scenario);
   const cfg = testConfig(root, provider, bin); // autoResume: true, margin 100, extra: default 60s
   if (overrides?.marginMs !== undefined) cfg.resumeSafetyMarginMs = overrides.marginMs;
   if (overrides?.extraMs !== undefined) cfg.postResetExtraDelayMs = overrides.extraMs;
+  if (overrides?.maxUnattendedMs !== undefined) cfg.maxUnattendedMs = overrides.maxUnattendedMs;
+  if (overrides?.extendedMaxMs !== undefined) cfg.unattendedExtendedMaxMs = overrides.extendedMaxMs;
+  if (overrides?.recoveryWindowMs !== undefined) cfg.unattendedRecoveryWindowMs = overrides.recoveryWindowMs;
   const mgr = new SessionManager(cfg, store, clock, log);
   const session = store.createSession({
     provider, providerVersion: "mock 1.0.0", displayName: getAdapter(provider).displayName,
@@ -182,6 +185,69 @@ describe("quota timing — postResetExtraDelayMs", () => {
     // mock quota-with-reset resumes straight to completion.
     expect(after.state).toBe("COMPLETED");
     expect(after.resumeCount).toBe(1);
+  });
+
+  it("a multi-day provider reset is covered by a reset-aware local cap instead of the old 24h default", async () => {
+    process.env.LIMITLESS_MOCK_RESET_SECONDS = String(50 * 3_600);
+    const startedAt = clock.nowMs();
+    const { session } = await startSup("codex", "quota-with-reset");
+    const rec = await waitForState(session.id, "WAITING_FOR_RESET");
+    expect(rec.resetAtMs! - startedAt).toBeGreaterThan(48 * 3_600_000);
+    expect(rec.budgetExpiresAtMs).toBeDefined();
+    expect(rec.budgetExpiresAtMs!).toBeGreaterThanOrEqual(rec.nextWakeAtMs! + 6 * 3_600_000);
+    expect(rec.budgetExpiresAtMs!).toBeLessThanOrEqual(startedAt + 72 * 3_600_000);
+    expect(store.tailAudit(20).some(a => a.action === "budget-initialized" && (a.detail ?? "").includes(session.id))).toBe(true);
+  });
+
+  it("a configured 24h cap is not silently extended and explicitly reports a multi-day shortfall", async () => {
+    process.env.LIMITLESS_MOCK_RESET_SECONDS = String(50 * 3_600);
+    const startedAt = clock.nowMs();
+    const { session } = await startSup("codex", "quota-with-reset", { maxUnattendedMs: 24 * 3_600_000, recoveryWindowMs: 6 * 3_600_000 });
+    const rec = await waitForState(session.id, "WAITING_FOR_RESET");
+    expect(rec.budgetExpiresAtMs).toBe(startedAt + 24 * 3_600_000);
+    expect(rec.budgetExpiresAtMs!).toBeLessThan(rec.nextWakeAtMs!);
+    expect(store.tailAudit(20).some(a => a.action === "budget-coverage-warning" && (a.detail ?? "").includes("coverage=expires-before-wake"))).toBe(true);
+    expect(store.eventsFor(session.id).some(e => /LOCAL supervision budget .* expires before/i.test(e.summary))).toBe(true);
+  });
+
+  it("never rewrites a pre-existing or historical local budget; it only reports the shortfall", async () => {
+    process.env.LIMITLESS_MOCK_RESET_SECONDS = String(50 * 3_600);
+    const ws = mkdtempSync(join(root, "ws-existing-budget-"));
+    const bin = writeMockLauncher(ws, "codex", "quota-with-reset");
+    const cfg = testConfig(root, "codex", bin);
+    const startedAt = clock.nowMs();
+    const existingBudget = startedAt + 30 * 3_600_000;
+    const session = store.createSession({ provider: "codex", displayName: "codex", workspace: ws, taskPrompt: "existing cap" });
+    store.updateSession(session.id, { budgetExpiresAtMs: existingBudget, unattendedStartedAtMs: startedAt });
+    const mgr = new SessionManager(cfg, store, clock, log);
+    const sup = new SessionSupervisor(mgr.ctxFor("codex", false), session);
+    sup.taskPrompt = "existing cap";
+    sups.push(sup);
+    await sup.start();
+    const rec = await waitForState(session.id, "WAITING_FOR_RESET");
+    expect(rec.budgetExpiresAtMs).toBe(existingBudget);
+    expect(store.tailAudit(20).some(a => a.action === "budget-coverage-warning" && (a.detail ?? "").includes(session.id))).toBe(true);
+    expect(store.tailAudit(20).some(a => a.action === "budget-initialized" && (a.detail ?? "").includes(session.id))).toBe(false);
+  });
+
+  it("an explicit extended cap covers the same multi-day window without loops or auto-approval", async () => {
+    process.env.LIMITLESS_MOCK_RESET_SECONDS = String(50 * 3_600);
+    const startedAt = clock.nowMs();
+    const { session } = await startSup("codex", "quota-with-reset", { maxUnattendedMs: 24 * 3_600_000, extendedMaxMs: 96 * 3_600_000, recoveryWindowMs: 6 * 3_600_000 });
+    const rec = await waitForState(session.id, "WAITING_FOR_RESET");
+    expect(rec.budgetExpiresAtMs).toBeGreaterThanOrEqual(rec.nextWakeAtMs! + 6 * 3_600_000);
+    expect(rec.budgetExpiresAtMs!).toBeLessThanOrEqual(startedAt + 96 * 3_600_000);
+    expect(rec.retryCount).toBe(0);
+    expect(rec.usageWindow).toBe(1);
+  });
+
+  it("manual resume refuses an expired local cap before starting any agent", async () => {
+    const session = store.createSession({ provider: "codex", displayName: "codex", workspace: root });
+    store.updateSession(session.id, { budgetExpiresAtMs: clock.nowMs() - 1 });
+    const mgr = new SessionManager(testConfig(root, "codex", "mock"), store, clock, log);
+    await expect(mgr.resumeManual(session.id)).rejects.toThrow(/local supervision budget expired/i);
+    expect(store.getSession(session.id)!.state).toBe("INITIALIZING");
+    expect(store.countResumeOps(session.id)).toBe(0);
   });
 
   it("an explicit MANUAL wake bypasses the deadline gate (never blocked, exactly one authorized attempt)", async () => {

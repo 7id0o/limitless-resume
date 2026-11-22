@@ -7,6 +7,8 @@
  * cannot actually auto-resume can never look armed.
  */
 
+import { assessUnattendedBudget, type BudgetCoverage } from "../core/unattended.ts";
+
 export type InterventionKind =
   | "quota-time"
   | "live-child"
@@ -39,6 +41,8 @@ export interface SupervisionPolicy {
   noResetAutomatic?: boolean;
   /** Explicit opt-in idle quota-blocked TUI handoff/reopen. */
   handoffOpenTui?: boolean;
+  /** Local recovery window after the provider-safe wake (not a provider deadline). */
+  recoveryWindowMs?: number;
 }
 
 export interface SessionStatus {
@@ -60,6 +64,16 @@ export interface SessionStatus {
   /** The provider (or user) supplied an explicit deadline. */
   nextWakeConfirmed?: boolean;
   archived?: boolean;
+  /** Provider quota deadline, shown separately from the local supervision cap. */
+  providerResetAtMs?: number;
+  /** Provider reset + safety margin + post-reset delay: when auto-resume may wake. */
+  providerSafeWakeAtMs?: number;
+  /** Local unattended cap: a supervision deadline, NOT a provider quota deadline. */
+  localBudgetDeadlineMs?: number;
+  /** Local deadline required to cover the wake plus the configured recovery window. */
+  requiredBudgetDeadlineMs?: number;
+  budgetShortfallMs?: number;
+  budgetCoverage?: BudgetCoverage;
 }
 
 const RUNNING_STATES = new Set(["RUNNING", "RESUMING", "CHECKING_AVAILABILITY"]);
@@ -93,9 +107,25 @@ export function deriveSessionStatus(
   const nextWakeConfirmed = rec.nextWakeAtMs !== undefined
     && rec.resetAtMs !== undefined
     && rec.resetBasis !== "conservative-policy";
+  const budget = assessUnattendedBudget({
+    nowMs: now,
+    budgetExpiresAtMs: rec.budgetExpiresAtMs,
+    resetAtMs: rec.resetAtMs,
+    wakeAtMs: rec.nextWakeAtMs,
+    recoveryWindowMs: policy.recoveryWindowMs ?? 0,
+  });
+  const budgetFields = {
+    providerResetAtMs: budget.providerResetAtMs,
+    providerSafeWakeAtMs: budget.providerSafeWakeAtMs,
+    localBudgetDeadlineMs: budget.localBudgetDeadlineMs,
+    requiredBudgetDeadlineMs: budget.requiredBudgetDeadlineMs,
+    budgetShortfallMs: budget.shortfallMs,
+    budgetCoverage: budget.coverage,
+  };
 
   if (rec.archivedAtMs) {
     return {
+      ...budgetFields,
       agentRunning: false,
       recoveryArmed: false,
       recoveryNote: "Archived history — no recovery is scheduled. Archiving does not delete the provider conversation.",
@@ -108,7 +138,8 @@ export function deriveSessionStatus(
     const classified = classifyIntervention(rec.stateReason);
     // A verified live child is the stronger blocker: even if the reason text is
     // about a missing quota timestamp, no recovery may run until it closes.
-    const kind: InterventionKind = childAlive ? "live-child" : classified;
+    const expiredBudget = budget.localBudgetDeadlineMs !== undefined && budget.localBudgetDeadlineMs <= now;
+    const kind: InterventionKind = childAlive ? "live-child" : expiredBudget ? "budget" : classified;
     let note: string;
     switch (kind) {
       case "live-child":
@@ -132,12 +163,18 @@ export function deriveSessionStatus(
       case "workspace":
         note = "Not armed: the workspace changed while this conversation was paused, so continuity cannot be guaranteed. Review it and resume manually.";
         break;
+      case "budget":
+        note = budget.localBudgetDeadlineMs !== undefined
+          ? `Not armed: the local supervision budget expired ${new Date(budget.localBudgetDeadlineMs).toLocaleString()}${budget.providerResetAtMs !== undefined ? `; the provider quota reset is ${new Date(budget.providerResetAtMs).toLocaleString()}` : ""}. These are separate deadlines. Extend the local budget explicitly or resume manually.`
+          : "Not armed: the local supervision budget is exhausted. This is separate from the provider quota deadline. Extend it explicitly or resume manually.";
+        break;
       default:
         note = rec.state === "PAUSED"
           ? "Not armed: supervision is paused. Use Resume now for one authorized attempt."
           : `Not armed: manual action required${rec.stateReason ? ` — ${rec.stateReason}` : ""}.`;
     }
     return {
+      ...budgetFields,
       agentRunning,
       childPid,
       recoveryArmed: false,
@@ -151,7 +188,7 @@ export function deriveSessionStatus(
   }
 
   if (WAITING_STATES.has(rec.state)) {
-    const base = { agentRunning, childPid, needsUser: false, estimatedNextCheck, nextWakeConfirmed };
+    const base = { ...budgetFields, agentRunning, childPid, needsUser: false, estimatedNextCheck, nextWakeConfirmed };
     if (rec.state === "RATE_LIMITED") {
       return { ...base, recoveryArmed: false, recoveryNote: "Quota wait is being planned; no continuation is eligible yet." };
     }
@@ -170,14 +207,17 @@ export function deriveSessionStatus(
     // A wake after the runtime cap is not an eligible continuation: the
     // supervisor will pause instead of delivering. Surface that BEFORE the
     // wake so the UI never calls a doomed plan "armed".
-    if (rec.budgetExpiresAtMs !== undefined && (rec.budgetExpiresAtMs <= now || rec.budgetExpiresAtMs <= rec.nextWakeAtMs!)) {
+    if (budget.coverage === "expires-before-wake") {
+      const local = budget.localBudgetDeadlineMs!;
+      const wake = budget.providerSafeWakeAtMs!;
+      const reset = budget.providerResetAtMs;
       return {
         ...base,
         recoveryArmed: false,
         readiness: "needs-action",
         needsUser: true,
         needsKind: "budget",
-        recoveryNote: `Not armed: the unattended budget expires ${new Date(rec.budgetExpiresAtMs).toLocaleString()}, before the scheduled wake. The wake will pause rather than resume; extend this session's budget explicitly (CLI: limitless budget <id> --extend-hours <n>) or resume manually.`,
+        recoveryNote: `Not armed: the local supervision budget expires ${new Date(local).toLocaleString()}, before the provider-safe wake ${new Date(wake).toLocaleString()}${reset !== undefined ? ` (provider quota reset ${new Date(reset).toLocaleString()})` : ""}. This is a LOCAL budget deadline, not the provider quota deadline. The wake will pause rather than resume; extend this session's budget explicitly (CLI: limitless budget <id> --cover-reset) or resume manually.`,
       };
     }
     if (policy.dryRun) {
@@ -208,22 +248,28 @@ export function deriveSessionStatus(
           : "Quota plan is scheduled, but the original TUI is still running. No duplicate agent will start. Close that TUI when safe for automatic resume; enable the explicit idle handoff option if you want the supervisor to replace a verified quota-blocked TUI.",
       };
     }
+    const budgetWarning = budget.coverage === "short-recovery-window"
+      ? ` The local supervision budget expires ${new Date(budget.localBudgetDeadlineMs!).toLocaleString()}, before the full recovery window after the provider-safe wake. This local cap is separate from the provider quota deadline; extend it explicitly if the continuation may need more time after waking.`
+      : "";
     return {
       ...base,
       recoveryArmed: true,
       readiness: "armed",
-      recoveryNote: estimatedNextCheck
+      needsUser: budget.coverage === "short-recovery-window",
+      needsKind: budget.coverage === "short-recovery-window" ? "budget" : undefined,
+      recoveryNote: (estimatedNextCheck
         ? "Armed with an ESTIMATED next check: the provider did not state a reset time. This is conservative, bounded, and will be replaced by any authoritative reset discovered later."
         : rec.resetBasis === "user-provided"
           ? "Armed at the reset time you entered. This is user-provided, not provider-confirmed."
           : rec.provider === "gemini"
             ? "Armed: continuation is scheduled, but Gemini requires the session to be exactly listable at wake time; otherwise it parks instead of guessing."
-            : "Armed: the exact provider conversation will be resumed at the scheduled time.",
+            : "Armed: the exact provider conversation will be resumed at the scheduled time.") + budgetWarning,
     };
   }
 
   if (RUNNING_STATES.has(rec.state)) {
     return {
+      ...budgetFields,
       agentRunning,
       childPid,
       recoveryArmed: false,
