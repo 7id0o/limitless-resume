@@ -7,7 +7,7 @@ import type { SessionRecord } from "../core/types.ts";
 import { deriveSessionStatus } from "./sessionStatus.ts";
 import { summarizeSessions } from "./sessionCounts.ts";
 import { ConfigSchema, type AppConfig } from "../config/config.ts";
-import { redactSecretShapes } from "../logging/logger.ts";
+import { redactArgvSecrets, redactSecretShapes } from "../logging/logger.ts";
 
 /**
  * Control plane (release spec Part 4.2) — ONE authoritative supervisor:
@@ -216,6 +216,10 @@ export function startControlPlane(
     const childAlive = rec.detachPid ? isPidAlive(rec.detachPid) : false;
     return {
       ...rec,
+      // Persisted argv must stay exact for relaunch, but the API/UI never need
+      // the credential entries the user supplied to the provider.
+      masterArgv: rec.masterArgv ? redactSecretShapes(rec.masterArgv) : rec.masterArgv,
+      adapterArgs: rec.adapterArgs ? redactArgvSecrets(rec.adapterArgs) : rec.adapterArgs,
       status: deriveSessionStatus(rec, {
         autoResume: cfg.autoResume,
         manualOnly: cfg.manualOnly,

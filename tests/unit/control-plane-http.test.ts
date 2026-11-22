@@ -189,6 +189,22 @@ describe("api surface", () => {
     expect(j.detail).toContain("Asia/Tokyo");
   });
 
+  it("redacts provider credentials from stored argv in API responses", async () => {
+    const id = sess();
+    store.updateSession(id, {
+      adapterArgs: ["--token", "TOK-CLI-ONLY", "--api-key=plainApiValue123", "--model", "gpt-5"],
+      masterArgv: "codex --token TOK-CLI-ONLY --api-key plainApiValue123 --model gpt-5",
+    });
+    const list = await (await fetch(base("/api/sessions"), { headers: B() })).json() as {
+      sessions: Array<{ id: string; adapterArgs?: string[]; masterArgv?: string }>;
+    };
+    const row = list.sessions.find(s => s.id === id)!;
+    expect(row.adapterArgs).toEqual(["--token", "***redacted***", "--api-key=***redacted***", "--model", "gpt-5"]);
+    expect(row.masterArgv).not.toContain("TOK-CLI-ONLY");
+    expect(row.masterArgv).not.toContain("plainApiValue123");
+    expect(row.masterArgv).toContain("--model gpt-5");
+  });
+
   it("sessions list and detail round-trip", async () => {
     const id = sess();
     store.updateSession(id, { state: "WAITING_FOR_RESET", resetAtMs: Date.now() + 60_000, nextWakeAtMs: Date.now() + 75_000 });

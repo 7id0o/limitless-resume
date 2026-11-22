@@ -25,8 +25,16 @@ const SECRET_VALUE_PATTERNS: RegExp[] = [
   /\b(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|client[_-]?secret)\b\s*[:=]\s*\S+/gi,
 ];
 
+/**
+ * Provider CLIs accept secrets as `--token VALUE` / `--api-key=VALUE`, which
+ * the `key: value` pattern above does not cover. Keep the flag so the command
+ * remains diagnosable, but never emit the following argv entry.
+ */
+const CLI_SECRET_FLAG = /(^|[\s"'=])(--?[A-Za-z0-9_-]*(?:api[-_]?key|access[-_]?token|refresh[-_]?token|token|secret|password|passwd|auth|authorization)(?![A-Za-z0-9]))(\s+|=)(?:"[^"]*"|'[^']*'|[^\s,}]+)/gi;
+const SECRET_FLAG_NAME = /(?:api[-_]?key|access[-_]?token|refresh[-_]?token|token|secret|password|passwd|auth|authorization)$/i;
+
 function redactSecrets(s: string): string {
-  let out = s;
+  let out = s.replace(CLI_SECRET_FLAG, (_m, lead: string, flag: string, sep: string) => `${lead}${flag}${sep}***redacted***`);
   for (const re of SECRET_VALUE_PATTERNS) {
     out = out.replace(re, m => m.slice(0, 6) + "***redacted***");
   }
@@ -39,6 +47,32 @@ function redactSecrets(s: string): string {
  */
 export function redactSecretShapes(s: string): string {
   return redactSecrets(s);
+}
+
+/**
+ * Array-form counterpart for stored provider args. The value may be a separate
+ * argv entry (`["--token", "…"]`), so redacting each string independently is
+ * not sufficient.
+ */
+export function redactArgvSecrets(args: readonly string[]): string[] {
+  const out: string[] = [];
+  let redactNext = false;
+  for (const arg of args) {
+    if (redactNext) {
+      out.push("***redacted***");
+      redactNext = false;
+      continue;
+    }
+    const eq = arg.indexOf("=");
+    const flag = eq >= 0 ? arg.slice(0, eq) : arg;
+    if (/^--?/.test(flag) && SECRET_FLAG_NAME.test(flag.replace(/^--?/, ""))) {
+      if (eq >= 0) out.push(`${arg.slice(0, eq + 1)}***redacted***`);
+      else { out.push(arg); redactNext = true; }
+      continue;
+    }
+    out.push(redactSecretShapes(arg));
+  }
+  return out;
 }
 
 export class StructuredLogger implements Logger {
