@@ -110,7 +110,11 @@ const server = http.createServer((req, res) => {
   req.on("end", () => {
     requestCount += 1;
     const isModelCall = req.method === "POST" && req.url.startsWith("/v1/responses");
-    log(`#${requestCount} ${req.method} ${req.url} bytes=${body.length} modelCall=${isModelCall} body=${body.slice(0, 600)}`);
+    // The resumed TUI must SEND the supervisor's continuation prompt. Recording
+    // this is the protocol-level proof; screen text can be redrawn away by the
+    // real TUI and is not a reliable completion signal.
+    const continuation = body.includes("Continue the original unfinished task");
+    log(`#${requestCount} ${req.method} ${req.url} bytes=${body.length} modelCall=${isModelCall} continuation=${continuation} body=${body.slice(0, 600)}`);
 
     if (req.method === "GET" && req.url.startsWith("/v1/models")) {
       log(`#${requestCount} -> 200 models`);

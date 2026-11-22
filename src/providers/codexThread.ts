@@ -188,19 +188,18 @@ export async function createCodexThread(opts: CodexThreadOptions): Promise<Codex
     }
 
     const name = opts.name.trim();
-    if (!name) throw new CodexThreadError("codex thread name is required to persist the rollout");
-    // codex-cli 0.163.0 can leave this RPC unanswered for many seconds even
-    // though the server has already started persisting the rollout. Do not
-    // make thread identity depend on the response; wait for the rollout file.
-    const nameRequest = request("thread/name/set", { threadId, name }, NAME_SET_TIMEOUT_MS);
-    void nameRequest.catch(() => {});
+    // The app-server's thread id IS the exact conversation identity. Naming and
+    // the rollout file are persistence aids, not identity: a loaded machine can
+    // delay either past its timeout. Never discard a valid thread id because a
+    // cosmetic RPC/file was slow — that made the first interactive TUI launch
+    // without a saved id and become unrecoverable at the quota wake.
+    if (name) {
+      const nameRequest = request("thread/name/set", { threadId, name }, NAME_SET_TIMEOUT_MS);
+      void nameRequest.catch(() => {});
+    }
 
     const rolloutPath = typeof started?.thread?.path === "string" ? started.thread.path : undefined;
-    if (rolloutPath) {
-      await waitForRollout(rolloutPath);
-    } else {
-      await nameRequest;
-    }
+    if (rolloutPath) await waitForRollout(rolloutPath);
 
     return { threadId, rolloutPath };
   } finally {
@@ -209,6 +208,8 @@ export async function createCodexThread(opts: CodexThreadOptions): Promise<Codex
 }
 
 async function waitForRollout(path: string): Promise<void> {
+  // Best-effort: give Codex a moment to write the rollout, but return the
+  // already-valid thread id if the file is slow. Resume uses the id.
   const deadline = Date.now() + ROLLOUT_WAIT_MS;
   while (Date.now() < deadline) {
     try {
@@ -217,5 +218,4 @@ async function waitForRollout(path: string): Promise<void> {
     }
     await delay(50);
   }
-  throw new CodexThreadError(`codex thread rollout was not persisted at ${path}`);
 }

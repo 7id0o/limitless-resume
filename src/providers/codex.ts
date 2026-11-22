@@ -8,7 +8,8 @@ import { createCodexThread, type CodexApprovalPolicy, type CodexSandboxMode } fr
  * OpenAI Codex CLI adapter.
  * Verified against codex-cli 0.161.0 (2026-10); `exec resume --help` flag
  * surface and the `exec resume <id> <prompt> --json --skip-git-repo-check`
- * argv shape re-probed live against codex-cli 0.163.0 (2026-10-18): the
+ * argv shape re-probed live against codex-cli 0.170.0 (2026-11-21) and
+ * originally against 0.163.0 (2026-10-18): the
  * launcher reaches thread resolution and fails cleanly ("no rollout found")
  * for a nonexistent id, i.e. parse/flag validation provably precedes billing.
  *   codex exec [PROMPT]          — non-interactive, `--json` emits JSONL events
@@ -91,7 +92,7 @@ function codexThreadOptions(args: string[]): {
 export class CodexAdapter implements ProviderAdapter {
   id = "codex" as const;
   displayName = "OpenAI Codex CLI";
-  verifiedAgainstVersion = "0.163.0";
+  verifiedAgainstVersion = "0.170.0";
   capabilities: ProviderCapabilities = {
     nonInteractive: true,
     interactivePty: true,

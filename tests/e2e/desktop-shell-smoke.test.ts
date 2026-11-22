@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Store, isPidAlive } from "../../src/persist/store.ts";
+import { readPidFile } from "../../src/daemon/processIdentity.ts";
 import { killTreePid } from "../../src/supervisor/treeKill.ts";
 import { findDesktopShell } from "../../src/cli/ui.ts";
 import { writeMockLauncher, testConfig, waitFor, rmRfRetry, ensureDistBuilt } from "./helpers.ts";
@@ -57,7 +58,17 @@ beforeEach(() => {
 
 afterEach(async () => {
   spawnSync(process.execPath, [BIN, "--config", fx.cfgPath, "--state-file", fx.statePath, "daemon", "stop"],
-    { cwd: projectRoot, encoding: "utf8", timeout: 30_000 });
+    { cwd: projectRoot, encoding: "utf8", timeout: 60_000 });
+  // Stop can return before a loaded daemon has released SQLite handles. Wait
+  // for the recorded fixture process to be gone, then remove the tree; never
+  // let cleanup turn a passing assertion into a Windows EBUSY flake.
+  const pidFile = join(fx.root, "logs", "daemon.pid");
+  const rec = readPidFile(pidFile);
+  if (rec.kind === "record" && isPidAlive(rec.record.pid)) {
+    try { process.kill(rec.record.pid, "SIGTERM"); } catch { /* gone */ }
+    await waitFor(() => !isPidAlive(rec.record.pid), 10_000).catch(() => undefined);
+    if (isPidAlive(rec.record.pid)) await killTreePid(rec.record.pid, 5_000).catch(() => undefined);
+  }
   for (const pid of shellPids()) {
     await killTreePid(pid, 3_000).catch(() => undefined);
     try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }

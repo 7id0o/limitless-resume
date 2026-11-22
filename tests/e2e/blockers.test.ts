@@ -151,15 +151,17 @@ describe("B1 — cross-process takeover of a live owner is refused", () => {
 
     const foreign = new Store(statePath);
     try {
-      // Wait until the detached supervisor actually CLAIMED the session. This
-      // spawn is genuinely slow under a saturated full-suite run (observed
-      // 28s); a 20s window flaked even though isolation always passed. The
-      // assertion is unchanged — only the observation window is realistic.
-      const claimed = await waitFor(() => (foreign.findOrphanable().length === 0) &&
-        foreign.findSessions().some(s => !s.id.startsWith("00") && s.state === "RUNNING"), 45_000).
-        then(() => true).catch(() => false);
+      // Observe the OWNERSHIP CLAIM itself, not a later RUNNING transition.
+      // Under a saturated suite the detached supervisor can spend tens of
+      // seconds before the mock agent reaches RUNNING; the takeover guarantee
+      // is already in force as soon as the live owner row is written.
+      const detachedPid = Number(pidMatch![1]);
+      const claimed = await waitFor(() => {
+        const candidate = foreign.findSessions().find(s => !s.id.startsWith("00"));
+        return !!candidate && foreign.ownerInfo(candidate.id)?.pid === detachedPid;
+      }, 45_000).then(() => true).catch(() => false);
       expect(claimed, "detached supervisor did not claim the session within 45s").toBe(true);
-      const owned = foreign.findSessions().find(s => s.state === "RUNNING");
+      const owned = foreign.findSessions().find(s => !s.id.startsWith("00"));
       expect(owned).toBeDefined();
       const owner = foreign.ownerInfo(owned!.id)!;
       expect(owner.pid).not.toBe(process.pid); // a REAL separate supervisor process

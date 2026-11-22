@@ -87,8 +87,8 @@ export const PROVIDER_MATRIX: Record<string, ProviderMatrixEntry> = {
     id: "codex",
     displayName: "OpenAI Codex CLI",
     tier: 1,
-    installedVersion: "0.163.0",
-    verifiedAt: "2026-11-19",
+    installedVersion: "0.170.0",
+    verifiedAt: "2026-11-21",
     capabilities: {
       ...all("SUPPORTED"),
       autoResumeWhileTuiOpen: "LIMITED",
@@ -97,7 +97,7 @@ export const PROVIDER_MATRIX: Record<string, ProviderMatrixEntry> = {
       "A live full-screen TUI is never injected into. By default the same thread resumes after that TUI exits; the explicit `resume.handoffOpenTui` opt-in can tree-kill a verified idle quota-blocked TUI and reopen the exact thread.",
     ],
     evidence: [
-      "Real Codex 0.163.0 TUI E2E: quota park -> wake -> reopen exact thread -> continuation against a local fake endpoint (no billing).",
+      "Real Codex 0.170.0 TUI E2E: quota park -> wake -> reopen exact thread -> continuation against a local fake endpoint (no billing).",
       "Real SIGKILL daemon restart and two-window recovery: same conversation id, exactly one continuation per window, arguments preserved.",
       "Headless exact-session resume (`codex exec resume <id>`) and thread identity from structured JSONL.",
     ],
@@ -130,8 +130,8 @@ export const PROVIDER_MATRIX: Record<string, ProviderMatrixEntry> = {
     id: "gemini",
     displayName: "Google Gemini CLI",
     tier: 1,
-    installedVersion: "0.53.1",
-    verifiedAt: "2026-11-19",
+    installedVersion: "0.70.0",
+    verifiedAt: "2026-11-21",
     capabilities: {
       ...all("LIMITED"),
       exactSessionResume: "LIMITED",
@@ -148,11 +148,11 @@ export const PROVIDER_MATRIX: Record<string, ProviderMatrixEntry> = {
     limitations: [
       "`--resume` accepts an exact list index, not a UUID; the supervisor resolves the injected UUID to a unique index and refuses `latest`.",
       "A completed resume can remove/rename the session in `--list-sessions`, so a later automatic resume parks instead of guessing.",
-      "`--session-file` exists in 0.53.1 but its file contract is undocumented and was not adopted.",
+      "`--session-file` exists in 0.53.1 and 0.70.0 but its file contract is undocumented and was not adopted.",
     ],
     evidence: [
       "Live post-reset daemon proof: wake -> exact-index resume -> COMPLETED with one confirmed resume operation.",
-      "Real installed 0.53.1 session listing parsed by uuid; exact index required.",
+      "Real installed 0.53.1 session listing parsed by uuid; exact index required. 0.70.0 documents the same flags, but exact-index live recovery was not re-proven on 0.70.0.",
     ],
     docsUrl: "https://geminicli.com/docs/cli/tutorials/session-management/",
   },

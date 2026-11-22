@@ -186,6 +186,11 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
     if (config.autoResume) {
       console.error("Interactive TUI note: if this TUI reports a quota while it stays open, no second agent will be started. Close the TUI when safe and the saved exact-session plan resumes automatically; for fully unattended recovery, use --headless.");
     }
+    if (provider === "claude") {
+      // First-run onboarding stays interactive and human-controlled: LIMITLESS
+      // never accepts a workspace-trust or login prompt on the user's behalf.
+      console.error("Claude Code note: if this is the first run in this folder, approve Claude's folder-trust prompt here; if it asks you to sign in, complete /login here. Supervision and exact session-id capture continue after you approve. LIMITLESS never bypasses these prompts.");
+    }
     // Live title/clock from the very first moment (the TUI takes a while to
     // paint). Starts attached: while a child owns the terminal only the window
     // title is touched, never the screen.

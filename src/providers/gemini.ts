@@ -6,7 +6,8 @@ import { exactIndexFromListing } from "../resume/coordinator.ts";
 
 /**
  * Google Gemini CLI adapter.
- * Verified against @google/gemini-cli 0.53.1 (2026-10):
+ * Interface verified against @google/gemini-cli 0.53.1 (2026-10) and
+ * re-checked against the installed 0.70.0 help (2026-11-21):
  *   gemini -p "<prompt>"        — headless mode
  *   gemini --session-id <uuid>  — start with a manually provided UUID (deterministic ids)
  *   gemini --list-sessions      — list sessions for the current project

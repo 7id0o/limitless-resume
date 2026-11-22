@@ -1171,6 +1171,20 @@ export class SessionSupervisor {
   private applyEvent(ev: ClassifiedEvent): void {
     const res = this.res;
     this.log.debug("event", { sessionId: res.id, kind: ev.kind, confidence: ev.confidence, summary: ev.summary });
+    // A repeated repaint (live parse + exit-tail flush) of the SAME quota
+    // interruption must not persist a second QUOTA_EXHAUSTED row. The plan is
+    // already armed, and the duplicate is ignored below for scheduling; skip
+    // the audit row too so one interruption is one event. A later, materially
+    // different reset still falls through and is persisted as an update.
+    if (
+      ev.kind === "QUOTA_EXHAUSTED" && res.state === "WAITING_FOR_RESET" && res.nextWakeAtMs &&
+      (!ev.resetAtMs || !res.resetAtMs || Math.abs(ev.resetAtMs - res.resetAtMs) <= 60_000)
+    ) {
+      this.log.debug("duplicate quota event while a recovery plan is already scheduled — not persisted", {
+        sessionId: res.id, plannedWake: res.nextWakeAtMs,
+      });
+      return;
+    }
     if (ev.kind !== "INFO") {
       this.ctx.store.appendEvent({
         sessionId: res.id, kind: ev.kind, confidence: ev.confidence, source: ev.source,

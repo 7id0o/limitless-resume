@@ -10,8 +10,9 @@ import { Store } from "../../src/persist/store.ts";
 import type { SessionRecord } from "../../src/core/types.ts";
 import { isPtyAvailable } from "../../src/supervisor/process.ts";
 import { ensureDistBuilt, testConfig, killFixtureProcs, rmRfRetry } from "./helpers.ts";
+import { acquireConsoleLease, releaseConsoleLease } from "./console-lease.ts";
 
-// Real-binary E2E: drives the actual Codex 0.163.0 TUI against a LOCAL fake
+// Real-binary E2E: drives the actual installed Codex TUI against a LOCAL fake
 // OpenAI-compatible endpoint (no traffic ever reaches api.openai.com). It
 // proves the documented quota flow: 429 -> park WAITING_FOR_RESET -> durable
 // wake -> interactive TUI reopened on the same thread -> continuation streams.
@@ -72,6 +73,7 @@ describe.skipIf(SKIP)("real Codex quota park -> interactive reopen (fake OpenAI 
   let server: ChildProcess | undefined;
 
   beforeAll(async () => {
+    await acquireConsoleLease("real-codex-quota-e2e");
     await ensureDistBuilt();
     root = mkdtempSync(join(tmpdir(), "limitless-real-codex-"));
     ws = join(root, "ws");
@@ -141,29 +143,34 @@ describe.skipIf(SKIP)("real Codex quota park -> interactive reopen (fake OpenAI 
   afterAll(async () => {
     const mark = (step: string) => console.warn(`[e2e-cleanup] ${step} at ${new Date().toISOString()}`);
     mark("start");
-    try { server?.kill(); } catch {}
-    await sleep(300);
-    try { killFixtureProcs(root); } catch {}
-    mark("fixture processes killed");
-    // Codex spawns a managed app-server daemon that outlives the TUI and keeps
-    // files (and their locks) inside CODEX_HOME; without this the temp
-    // directory cannot be removed.
-    try { killProcsMentioning(root); } catch {}
-    mark("processes mentioning root killed");
-    if (KEEP_ROOT) {
-      console.warn(`[e2e-cleanup] LIMITLESS_E2E_KEEP_ROOT=1; keeping ${root}`);
-      mark("done");
-      return;
-    }
-    await sleep(500);
     try {
-      await rmRfRetry(root);
-      mark("root removed");
-    } catch (err) {
-      // Cleanup is best-effort: a locked leftover must not fail the run.
-      console.warn(`warning: could not remove ${root}: ${(err as Error).message}`);
+      try { server?.kill(); } catch {}
+      await sleep(300);
+      try { killFixtureProcs(root); } catch {}
+      mark("fixture processes killed");
+      // Codex spawns a managed app-server daemon that outlives the TUI and keeps
+      // files (and their locks) inside CODEX_HOME; without this the temp
+      // directory cannot be removed.
+      try { killProcsMentioning(root); } catch {}
+      mark("processes mentioning root killed");
+      if (KEEP_ROOT) {
+        console.warn(`[e2e-cleanup] LIMITLESS_E2E_KEEP_ROOT=1; keeping ${root}`);
+        mark("done");
+        return;
+      }
+      await sleep(500);
+      try {
+        await rmRfRetry(root);
+        mark("root removed");
+      } catch (err) {
+        // Cleanup is best-effort: a locked leftover must not fail the run.
+        console.warn(`warning: could not remove ${root}: ${(err as Error).message}`);
+      }
+      mark("done");
+    } finally {
+      // Release only after every PTY/process handle from this file is gone.
+      releaseConsoleLease();
     }
-    mark("done");
   }, 240_000);
 
   it("parks on quota, wakes, reopens the real TUI, resumes, and shuts down cleanly", async () => {
@@ -394,20 +401,67 @@ describe.skipIf(SKIP)("real Codex quota park -> interactive reopen (fake OpenAI 
           fail("the first TUI did not exit after /quit");
         }
       }
-      diag("first TUI exited; waiting for the wake");
+      diag("first TUI exited; waiting for the observable wake delivery");
 
       // The documented wake: at reset the supervisor reopens the TUI on the
       // same thread and types/submits the continuation prompt itself. Do not
       // touch the keyboard here: a stray ESC lands in the live resumed turn
       // and aborts it (observed as turn_aborted reason "interrupted" right
       // before the fake endpoint streamed the marker), so wait passively.
-      const markerDeadline = Math.min(Date.now() + 240_000, testDeadlineMs);
-      while (Date.now() < markerDeadline) {
+      //
+      // The supervisor writes `resume-delivered-interactive` only after the
+      // replacement TUI is spawned and wired; fallbacks write their own audit
+      // row. Waiting for that event turns a silent 240s stall into the real
+      // cause (failed ConPTY attach, abandoned op, refusal, ...).
+      const wakeDeadline = Math.min((parked.nextWakeAtMs ?? Date.now()) + 180_000, testDeadlineMs);
+      let delivered = false;
+      while (Date.now() < wakeDeadline) {
         if (exited) fail(`CLI exited before the reopened TUI resumed (code=${exitInfo?.exitCode})`);
-        if (clean().includes(RESUMED)) break;
-        await sleep(150);
+        const actions = auditActionsSince(parkedAtMs);
+        if (actions.includes("resume-delivered-interactive")) { delivered = true; break; }
+        const failure = actions.find(a =>
+          a === "resume-abandoned" || a === "resume-refused-live-child" ||
+          a === "open-tui-handoff-failed" || a === "open-tui-handoff-fallback");
+        if (failure) {
+          fail(`the wake did not reopen the TUI (${failure}); audit=${actions.join(",") || "(none)"}`);
+        }
+        await sleep(250);
       }
-      if (!clean().includes(RESUMED)) fail("the reopened TUI never rendered the resumed continuation");
+      if (!delivered) {
+        fail(`the supervisor never recorded an interactive delivery (audit=${auditActionsSince(parkedAtMs).join(",") || "(none)"}, session=${readSession()?.state ?? "(none)"})`);
+      }
+      diag("interactive delivery recorded; waiting for the resumed continuation");
+
+      // Protocol-level evidence is authoritative: the reopened TUI must SEND a
+      // SECOND model request carrying the supervisor's continuation prompt, and
+      // the endpoint must answer it 200. A real TUI repaint can scroll earlier
+      // screen text away (observed: the marker was served but no longer present
+      // in the ConPTY buffer), so the screen marker alone is not a delivery
+      // signal. Require the request/response pair first; the marker below is
+      // retained as display evidence with a short grace period.
+      const continuationServed = (): boolean => {
+        const lines = logText().split("\n");
+        for (let i = lines.length - 1; i >= 0; i--) {
+          const m = /#(\d+) .*modelCall=true continuation=true/.exec(lines[i] ?? "");
+          if (!m) continue;
+          return lines.some(l => l.includes(`#${m[1]} -> 200 SSE`));
+        }
+        return false;
+      };
+      const servedDeadline = Math.min(Date.now() + 180_000, testDeadlineMs);
+      while (Date.now() < servedDeadline && !continuationServed()) {
+        if (exited) fail(`CLI exited before the resumed continuation request was served (code=${exitInfo?.exitCode})`);
+        await sleep(250);
+      }
+      if (!continuationServed()) {
+        fail(`the reopened TUI never sent the continuation to the endpoint (modelCalls=${modelCalls()}); audit=${auditActionsSince(parkedAtMs).join(",") || "(none)"}`);
+      }
+      diag(`resumed continuation request served; modelCalls=${modelCalls()}`);
+      const markerGrace = Math.min(Date.now() + 15_000, testDeadlineMs);
+      while (Date.now() < markerGrace && !clean().includes(RESUMED) && !exited) await sleep(250);
+      if (!clean().includes(RESUMED)) {
+        diag("resumed marker not present in the ConPTY scrollback; request/response evidence is authoritative");
+      }
 
       // Regression proof for the prompt-box overwrite bug: the hand-off banner
       // must be printed BEFORE the reopened TUI paints (no child owns the
@@ -469,6 +523,9 @@ describe.skipIf(SKIP)("real Codex quota park -> interactive reopen (fake OpenAI 
     } finally {
       if (!exited) {
         try { child.kill(); } catch {}
+        // Wait for the ConPTY exit event before the next suite can own the
+        // console lane; force-kill only if the PTY does not report exit.
+        try { await waitUntil(() => exited, 10_000); } catch {}
         try { execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", timeout: 10_000 }); } catch {}
       }
     }

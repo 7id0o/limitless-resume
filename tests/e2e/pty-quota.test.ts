@@ -1,9 +1,10 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { AgentProcessFactory, isPtyAvailable } from "../../src/supervisor/process.ts";
 import { InteractiveEventAccumulator } from "../../src/detect/interactiveAccumulator.ts";
 import type { ProviderId } from "../../src/detect/rules.ts";
 import { StructuredLogger } from "../../src/logging/logger.ts";
 import { waitFor } from "./helpers.ts";
+import { acquireConsoleLease, releaseConsoleLease } from "./console-lease.ts";
 
 const log = new StructuredLogger({ level: "error", quiet: true });
 
@@ -27,6 +28,9 @@ function nextResetLabel(now: number): { label: string; atMs: number } {
 }
 
 describe("authentic ConPTY quota output", () => {
+  beforeAll(async () => { await acquireConsoleLease("pty-quota"); }, 20 * 60_000);
+  afterAll(() => { releaseConsoleLease(); });
+
   it.skipIf(!isPtyAvailable())("chunked ANSI quota text through a real PTY yields one reset-aware event", async () => {
     const { label, atMs } = nextResetLabel(Date.now());
     const esc = "\\x1b";
