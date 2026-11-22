@@ -7,16 +7,20 @@
  *  - live resize propagation updates the child's view (Codex menus must
  *    re-wrap when the user changes the window).
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { EventEmitter } from "node:events";
 import { AgentProcessFactory, isPtyAvailable } from "../../src/supervisor/process.ts";
 import { forwardResizes } from "../../src/supervisor/terminal.ts";
 import { StructuredLogger } from "../../src/logging/logger.ts";
 import { waitFor } from "./helpers.ts";
+import { acquireConsoleLease, releaseConsoleLease } from "./console-lease.ts";
 
 const log = new StructuredLogger({ level: "error", quiet: true });
 
 describe("native ConPTY terminal fidelity", () => {
+  beforeAll(async () => { await acquireConsoleLease("pty-fidelity"); }, 20 * 60_000);
+  afterAll(() => { releaseConsoleLease(); });
+
   it.skipIf(!isPtyAvailable())("the child PTY starts at the ACTUAL requested dimensions and outputs raw UTF-8", async () => {
     const factory = new AgentProcessFactory(log);
     const childCode = "console.log('SIZE='+process.stdout.columns+'x'+process.stdout.rows); setInterval(()=>{},1e9);";

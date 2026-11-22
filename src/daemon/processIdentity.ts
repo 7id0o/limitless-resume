@@ -70,15 +70,19 @@ export function newInstanceId(): string {
 
 /* ------------------------------------------------------------- OS probing */
 
-const startTimeCache = new Map<number, { at: number; value: number | undefined }>();
-const START_CACHE_MS = 1_500;
+const startTimeCache = new Map<number, { at: number; value: number }>();
 
 /** OS-reported process start (epoch ms), or undefined when unobtainable. */
 export function queryProcessStartMs(pid: number): number | undefined {
   if (!Number.isInteger(pid) || pid <= 0) return undefined;
   const hit = startTimeCache.get(pid);
   const now = Date.now();
-  if (hit && now - hit.at < START_CACHE_MS) return hit.value;
+  // A process start time never changes during its life, so a successful probe
+  // is cached indefinitely. A FAILED probe is never cached: PowerShell cold
+  // start can exceed the probe window while the machine is loaded, and caching
+  // that transient undefined made the next status call misclassify a healthy
+  // daemon (and refuse to stop it).
+  if (hit && hit.value !== undefined) return hit.value;
   let value: number | undefined;
   try {
     value = readStartTime(pid);
@@ -86,7 +90,7 @@ export function queryProcessStartMs(pid: number): number | undefined {
     value = undefined;
   }
   if (value !== undefined && (!Number.isFinite(value) || value <= 0)) value = undefined;
-  startTimeCache.set(pid, { at: now, value });
+  if (value !== undefined) startTimeCache.set(pid, { at: now, value });
   return value;
 }
 
@@ -98,8 +102,11 @@ function readStartTime(pid: number): number | undefined {
     const script =
       `$p=Get-Process -Id ${pid} -ErrorAction Stop; ` +
       `([DateTimeOffset]$p.StartTime).ToUnixTimeMilliseconds()`;
+    // 15s, not 4s: a cold PowerShell start is normally ~1s, but AV + a loaded
+    // two-worker test run can starve it past 4s. This is a probe bound, not a
+    // test timeout: a successful result is immutable and cached above.
     const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
-      encoding: "utf8", timeout: 4_000, windowsHide: true,
+      encoding: "utf8", timeout: 15_000, windowsHide: true,
     });
     if (r.status !== 0 || !r.stdout) return undefined;
     const n = Number(r.stdout.trim());

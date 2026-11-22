@@ -18,9 +18,9 @@ The source of truth is `src/providers/capabilities.ts`. Run `limitless providers
 
 | Provider | Installed here | Interactive | Headless | Exact ID | Exact resume | Resume after exit | Resume while TUI open | Multi-window |
 |---|---|---|---|---|---|---|---|---|
-| Codex CLI 0.163.0 | Yes | Supported | Supported | Supported | Supported | Supported | Limited | Supported |
+| Codex CLI 0.170.0 | Yes | Supported | Supported | Supported | Supported | Supported | Limited | Supported |
 | Claude Code 2.1.263 | Yes | Supported | Supported | Supported | Supported | Not verified | Limited | Not verified |
-| Gemini CLI 0.53.1 | Yes | Supported | Supported | Supported | Limited (index) | Limited | Unavailable | Supported |
+| Gemini CLI 0.70.0 | Yes | Supported | Supported | Supported | Limited (index) | Limited | Unavailable | Supported |
 | OpenCode 1.19.6 | Yes | Supported | Supported | Headless only | Limited | Limited | Unavailable | Limited |
 | Cursor CLI | No | Not verified | Not verified | Not verified | Not verified | Not verified | Unavailable | Not verified |
 | Copilot CLI | No | Not verified | Not verified | Not verified | Not verified | Not verified | Unavailable | Not verified |
@@ -35,7 +35,7 @@ The source of truth is `src/providers/capabilities.ts`. Run `limitless providers
 
 Verified:
 
-- real Codex 0.163.0 TUI run against a **local fake OpenAI-compatible endpoint** (no provider quota): quota park → durable wake → reopen exact thread → continuation;
+- real Codex 0.170.0 TUI run against a **local fake OpenAI-compatible endpoint** (no provider quota): quota park → durable wake → reopen exact thread → continuation;
 - daemon SIGKILL and restart: orphan adoption, exact conversation identity, one continuation per window;
 - headless `codex exec resume <thread-id>` and structured thread identity;
 - argument preservation.
@@ -59,14 +59,17 @@ Not verified:
 
 ### Gemini CLI
 
-Verified live:
+Installed version at this gate: 0.70.0. Its documented interface still exposes `--session-id <uuid>`, `--list-sessions`, and `-r <index|latest>`; direct resume by UUID is still not offered, so exact-index resolution remains the supported path.
 
-- real session listing and exact UUID→index resolution on 0.53.1;
+Verified live on 0.53.1:
+
+- real session listing and exact UUID→index resolution;
 - a daemon wake delivered an exact-index continuation, exactly one confirmed resume op, and reached `COMPLETED` with exit 0 (2026-11-05).
 
 Limitations:
 
-- `--resume` accepts an index, not a UUID. `latest` is never used.
+- `--resume` accepts an index, not a UUID on both 0.53.1 and 0.70.0. `latest` is never used.
+- Exact-index live recovery was proven on 0.53.1; it was not re-proven on 0.70.0 during this gate, so treat 0.70.0 live recovery as interface-compatible but pending evidence.
 - A completed resume can recreate the session file and remove it from `--list-sessions`, so a later automatic resume may park.
 - Workspace trust is not bypassed automatically. Configure `--skip-trust` explicitly for headless use if appropriate.
 - Free-tier quotas are small and model routing may not match the requested quota bucket.

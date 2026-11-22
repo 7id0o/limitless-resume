@@ -210,6 +210,17 @@ For headless runs, inspect the log file and `limitless logs <id>`. A provider ca
 
 ## Provider-specific
 
+### Claude: first-run folder trust
+
+On the first run in an untrusted folder, Claude Code shows a trust-folder menu before it starts a conversation. LIMITLESS deliberately does not accept it for you.
+
+1. Run `limitless claude -w <absolute-folder>` in a real terminal (not headless/detached).
+2. Choose the trust option for that folder in Claude's menu.
+3. If Claude asks you to sign in, complete `/login` in the same terminal.
+4. Leave the TUI running normally. Once it accepts input, the supervisor captures Claude's exact `session_id`; identity and recovery work from then on.
+
+For unattended runs, the folder and credentials must already be trusted and authenticated. Do not add `--skip-trust` unless you intend to trust that workspace.
+
 ### Claude: `authentication_failed` or expired OAuth
 
 Run `claude` interactively once and complete login. LIMITLESS does not refresh credentials. Claude's live post-quota completion is not verified in the reference environment, so treat a parked Claude continuation honestly.
@@ -226,7 +237,7 @@ Only do this in a workspace you trust. Alternatively set `GEMINI_CLI_TRUST_WORKS
 
 ### Gemini: `--list-sessions` hangs or the second resume parks
 
-Gemini 0.53.1 may generate a summary while listing, and a completed resume can recreate the session file so it disappears from the listing. The adapter resolves by exact UUID→index and refuses `latest`. A second automatic continuation may therefore park. Start a fresh session or resume manually while it is listable. This is an upstream CLI limitation.
+Gemini CLI may generate a summary while listing, and a completed resume can recreate the session file so it disappears from the listing. The adapter resolves by exact UUID→index and refuses `latest`. A second automatic continuation may therefore park. Start a fresh session or resume manually while it is listable. This is an upstream CLI limitation; it was observed on 0.53.1 and the same `--session-id`/`--list-sessions`/`-r <index>` interface is still documented by 0.70.0.
 
 ### Gemini free-tier quota is tiny
 

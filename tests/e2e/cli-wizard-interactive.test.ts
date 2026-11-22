@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { Store } from "../../src/persist/store.ts";
 import { isPtyAvailable } from "../../src/supervisor/process.ts";
 import { ensureDistBuilt, writeMockLauncher, testConfig, killFixtureProcs, rmRfRetry } from "./helpers.ts";
+import { acquireConsoleLease, releaseConsoleLease } from "./console-lease.ts";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const BIN = join(ROOT, "bin", "limitless.mjs");
@@ -27,6 +28,7 @@ describe.skipIf(!isPtyAvailable())("guided launcher (bare `limitless`)", () => {
   let statePath = "";
 
   beforeAll(async () => {
+    await acquireConsoleLease("cli-wizard-interactive");
     await ensureDistBuilt();
     root = mkdtempSync(join(tmpdir(), "limitless-wizard-"));
     ws = join(root, "ws");
@@ -35,11 +37,15 @@ describe.skipIf(!isPtyAvailable())("guided launcher (bare `limitless`)", () => {
     cfgPath = join(root, "config.json");
     statePath = join(root, "state.db");
     writeFileSync(cfgPath, JSON.stringify(testConfig(root, "codex", launcher), null, 2), "utf8");
-  });
+  }, 20 * 60_000);
 
   afterAll(async () => {
-    killFixtureProcs(root);
-    await rmRfRetry(root);
+    try {
+      killFixtureProcs(root);
+      await rmRfRetry(root);
+    } finally {
+      releaseConsoleLease();
+    }
   });
 
   it("asks the options, launches the run path, and filters the TUI title", async () => {

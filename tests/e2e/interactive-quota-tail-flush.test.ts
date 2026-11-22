@@ -16,7 +16,7 @@
  *
  * Time is virtualized with FakeClock; only the PTY children run in real time.
  */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -31,6 +31,7 @@ import { getAdapter } from "../../src/providers/registry.ts";
 import { isPtyAvailable } from "../../src/supervisor/process.ts";
 import type { LaunchSpec } from "../../src/providers/types.ts";
 import { MOCK_AGENT, writeMockLauncher, testConfig, waitFor, rmRfRetry, killFixtureProcs } from "./helpers.ts";
+import { acquireConsoleLease, releaseConsoleLease } from "./console-lease.ts";
 
 const require_ = createRequire(import.meta.url);
 
@@ -154,6 +155,12 @@ describe.skipIf(!isPtyAvailable())("interactive TUI quota tail-flush → cooldow
   let clock: FakeClock;
   let mgr: SessionManager | undefined;
   const attaches: PtyAttach[] = [];
+
+  // The lease is file-level: the console lane belongs to this suite until
+  // every PTY it created is gone. Acquisition may legitimately wait behind a
+  // long real-TUI suite, so it is an explicit bounded wait, not a hook timeout.
+  beforeAll(async () => { await acquireConsoleLease("interactive-quota-tail-flush"); }, 20 * 60_000);
+  afterAll(() => { releaseConsoleLease(); });
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "limitless-tail-flush-"));

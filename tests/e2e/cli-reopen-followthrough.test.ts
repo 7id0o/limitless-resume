@@ -8,6 +8,7 @@ import { Store } from "../../src/persist/store.ts";
 import { isPtyAvailable } from "../../src/supervisor/process.ts";
 import { getAdapter } from "../../src/providers/registry.ts";
 import { ensureDistBuilt, writeMockLauncher, testConfig, killFixtureProcs, rmRfRetry } from "./helpers.ts";
+import { acquireConsoleLease, releaseConsoleLease } from "./console-lease.ts";
 
 const projectRoot = fileURLToPath(new URL("../..", import.meta.url));
 const BIN = join(projectRoot, "bin", "limitless.mjs");
@@ -32,6 +33,7 @@ describe.skipIf(!isPtyAvailable())("CLI --reopen-tui after a refused live TUI", 
   let statePath = "";
 
   beforeAll(async () => {
+    await acquireConsoleLease("cli-reopen-followthrough");
     await ensureDistBuilt();
     root = mkdtempSync(join(tmpdir(), "limitless-cli-reopen-"));
     ws = join(root, "ws");
@@ -44,11 +46,15 @@ describe.skipIf(!isPtyAvailable())("CLI --reopen-tui after a refused live TUI", 
     cfgPath = join(root, "config.json");
     statePath = join(root, "state.db");
     writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), "utf8");
-  }, 180_000);
+  }, 20 * 60_000);
 
   afterAll(async () => {
-    killFixtureProcs(root);
-    await rmRfRetry(root);
+    try {
+      killFixtureProcs(root);
+      await rmRfRetry(root);
+    } finally {
+      releaseConsoleLease();
+    }
   });
 
   it("reopens the TUI after the live one is closed and resumes the same conversation", async () => {

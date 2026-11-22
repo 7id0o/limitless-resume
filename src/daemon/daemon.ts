@@ -102,7 +102,7 @@ export function daemonStatus(config: AppConfig): DaemonStatus {
 /* ---------------------------------------------------------------- starting */
 
 const START_LOCK_WAIT_MS = 5_000;
-const START_READY_TIMEOUT_MS = 12_000;
+const START_READY_TIMEOUT_MS = 30_000;
 
 function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -206,11 +206,17 @@ export function startDaemon(
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       const cur = readPidFile(pidFile);
-      if (cur.kind === "record" && cur.record.pid === child.pid) {
-        const verdict = classifyDaemonRecord(cur.record, {
-          now: Date.now(), host: hostname(), alive: isPidAlive(child.pid), startMs: queryProcessStartMs(child.pid),
-        });
-        if (verdict.verdict === "running" && verdict.ready) return { pid: child.pid, logFile, ready: true };
+      // Readiness is the child's own observable lifecycle: it writes this pid
+      // record and flips it to "running" after recovery + the control plane are
+      // up. Do NOT synchronously probe OS start time in this loop: a slow
+      // PowerShell probe can consume the whole readiness window and make a
+      // healthy daemon look like a failed start (the parent then leaves a live
+      // daemon holding the DB). Identity is verified by `daemon status`/`stop`.
+      if (
+        cur.kind === "record" && cur.record.pid === child.pid &&
+        cur.record.phase === "running" && isPidAlive(child.pid)
+      ) {
+        return { pid: child.pid, logFile, ready: true };
       }
       if (!isPidAlive(child.pid)) {
         return {
@@ -266,13 +272,16 @@ export async function stopDaemon(config: AppConfig): Promise<{ stopped: boolean;
   }
 
   if (isPidAlive(st.pid)) {
-    // Re-verify immediately before a forceful kill: if identity changed during
-    // the wait (impossible for a live process, but cheap to prove), don't kill.
+    // Re-verify immediately before a forceful kill from the RECORD we already
+    // verified (pid + instance + start token), NOT another OS probe: a slow
+    // probe here would make stop refuse to stop its own daemon and leave the
+    // state DB locked. A successor rewrites instanceId/startMs, so this still
+    // cannot kill a process that took over the pid file.
     const cur = readPidFile(file);
-    const stillOurs = cur.kind === "record" && cur.record.pid === st.pid &&
-      classifyDaemonRecord(cur.record, {
-        now: Date.now(), host: hostname(), alive: true, startMs: queryProcessStartMs(st.pid),
-      }).verdict === "running";
+    const stillOurs = cur.kind === "record" && verified !== undefined &&
+      cur.record.pid === st.pid &&
+      cur.record.instanceId === verified.instanceId &&
+      cur.record.startMs === verified.startMs;
     if (!stillOurs) {
       return { stopped: false, pid: st.pid, detail: "daemon identity changed during shutdown; refusing to kill an unverified process" };
     }
