@@ -196,6 +196,14 @@ Review the changes. Resume to accept the current workspace, or cancel.
 
 `retry.maxRetriesPerInterruption` or `retry.maxUsageWindows` was reached, or the unattended runtime cap expired. Extend the budget only if repeated continuation is genuinely intended. Otherwise resume manually.
 
+To extend only the runtime cap, review the current and proposed deadlines first, then authorize explicitly:
+
+```bash
+limitless budget <id> --extend-hours 24
+```
+
+Non-interactive use requires `--yes`. The extension preserves the provider reset time, wake time, retry counters, state and exact conversation id; it never starts a continuation. A paused session remains paused.
+
 ### The provider reset time looks wrong
 
 Reset times can be relative, timezone-free, or approximate. `limitless status <id>` records the `resetBasis`. A conservative check is labelled estimated. You can supply a verified reset time from the session detail UI or wait for the next authoritative provider message.

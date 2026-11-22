@@ -88,7 +88,7 @@ export const PROVIDER_MATRIX: Record<string, ProviderMatrixEntry> = {
     displayName: "OpenAI Codex CLI",
     tier: 1,
     installedVersion: "0.170.0",
-    verifiedAt: "2026-11-21",
+    verifiedAt: "2026-11-22",
     capabilities: {
       ...all("SUPPORTED"),
       autoResumeWhileTuiOpen: "LIMITED",
@@ -97,7 +97,7 @@ export const PROVIDER_MATRIX: Record<string, ProviderMatrixEntry> = {
       "A live full-screen TUI is never injected into. By default the same thread resumes after that TUI exits; the explicit `resume.handoffOpenTui` opt-in can tree-kill a verified idle quota-blocked TUI and reopen the exact thread.",
     ],
     evidence: [
-      "Real Codex 0.170.0 TUI E2E: quota park -> wake -> reopen exact thread -> continuation against a local fake endpoint (no billing).",
+      "Real Codex 0.170.0 TUI E2E re-run 2026-11-22: quota park -> wake -> reopen exact thread -> continuation against a local fake endpoint (no billing).",
       "Real SIGKILL daemon restart and two-window recovery: same conversation id, exactly one continuation per window, arguments preserved.",
       "Headless exact-session resume (`codex exec resume <id>`) and thread identity from structured JSONL.",
     ],

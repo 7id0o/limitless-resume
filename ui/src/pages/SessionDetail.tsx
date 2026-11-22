@@ -18,6 +18,8 @@ export function SessionDetail(props: { id: string; now: number; nav: Nav; onChan
   const [showLogs, setShowLogs] = useState(false);
   const [showReset, setShowReset] = useState(false);
   const [resetLocal, setResetLocal] = useState("");
+  const [showBudget, setShowBudget] = useState(false);
+  const [budgetHours, setBudgetHours] = useState("24");
   const [busy, setBusy] = useState<string | null>(null);
   const ui = useUI();
 
@@ -80,6 +82,33 @@ export function SessionDetail(props: { id: string; now: number; nav: Nav; onChan
       setShowReset(false);
       load();
     } catch (e) { ui.notify("err", errorText(e)); }
+  };
+
+  const saveBudget = async () => {
+    if (!s.budgetExpiresAtMs) return;
+    const hours = Number(budgetHours);
+    const extendMs = Math.round(hours * 3_600_000);
+    if (!Number.isFinite(hours) || extendMs < 60_000 || extendMs > 30 * 24 * 3_600_000) {
+      ui.notify("err", "Choose an extension between 1 minute and 720 hours.");
+      return;
+    }
+    const proposed = s.budgetExpiresAtMs + extendMs;
+    const stillBeforeWake = s.nextWakeAtMs !== undefined && proposed <= s.nextWakeAtMs;
+    const ok = await ui.confirm({
+      title: "Extend this session's unattended budget?",
+      body: <><p>Current deadline: <b>{fmtDateTime(s.budgetExpiresAtMs)}</b></p><p>Proposed deadline: <b>{fmtDateTime(proposed)}</b></p>{stillBeforeWake && <p class="text-warn"><b>The proposed deadline is still before the scheduled wake; that wake will pause rather than resume.</b></p>}<p>The provider conversation, reset time, wake time and retry counters are unchanged. This does not start or resume work{s.state === "PAUSED" ? "; the session stays paused until you resume it" : ""}.</p></>,
+      confirmLabel: "Extend budget",
+    });
+    if (!ok) return;
+    setBusy("budget");
+    try {
+      const r = await api.extendBudget(s.id, extendMs);
+      ui.notify("ok", r.detail);
+      setShowBudget(false);
+      load();
+      props.onChange();
+    } catch (e) { ui.notify("err", errorText(e)); }
+    finally { setBusy(null); }
   };
 
   const copy = async (text: string, label: string) => {
@@ -161,6 +190,30 @@ export function SessionDetail(props: { id: string; now: number; nav: Nav; onChan
               <dt>Budget expires</dt><dd>{s.budgetExpiresAtMs ? fmtDateTime(s.budgetExpiresAtMs) : "No session budget"}</dd>
               <dt>Exact conversation ID</dt><dd>{s.sessionRef ?? <span class="text-warn">Not captured. Automatic continuation cannot be armed without it.</span>}</dd>
             </dl>
+            {!terminal && s.budgetExpiresAtMs && (
+              <div class="budget-actions">
+                <button class="btn sm" disabled={!!busy} onClick={() => setShowBudget(v => !v)}>
+                  {showBudget ? "Hide budget extension" : "Extend budget"}
+                </button>
+              </div>
+            )}
+            {showBudget && s.budgetExpiresAtMs && (
+              <div class="inline-form budget-form">
+                <label class="field"><span>Extension in hours</span>
+                  <input type="number" min="0.0167" max="720" step="1" value={budgetHours} onInput={e => setBudgetHours((e.target as HTMLInputElement).value)} />
+                </label>
+                <div class="budget-preview">
+                  <span>Current: <b>{fmtDateTime(s.budgetExpiresAtMs)}</b></span>
+                  <span>Proposed: <b>{Number.isFinite(Number(budgetHours)) && Number(budgetHours) > 0 ? fmtDateTime(s.budgetExpiresAtMs + Math.round(Number(budgetHours) * 3_600_000)) : "—"}</b></span>
+                </div>
+                {Number.isFinite(Number(budgetHours)) && Number(budgetHours) > 0 && s.nextWakeAtMs !== undefined && s.budgetExpiresAtMs + Math.round(Number(budgetHours) * 3_600_000) <= s.nextWakeAtMs && (
+                  <p class="text-warn">The proposed deadline is still before the scheduled wake; that wake will pause rather than resume.</p>
+                )}
+                <p class="hint">Explicit authorization is required. This changes only the runtime cap; provider reset, wake time, conversation ID and retry state stay unchanged. A paused session stays paused.</p>
+                <button class="btn primary" disabled={!!busy} onClick={() => void saveBudget()}>Review and extend</button>
+                <button class="btn" disabled={!!busy} onClick={() => setShowBudget(false)}>Cancel</button>
+              </div>
+            )}
           </section>
 
           <section class="card">

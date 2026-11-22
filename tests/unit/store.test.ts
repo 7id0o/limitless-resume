@@ -47,6 +47,39 @@ describe("store", () => {
     expect(store.claimSession(s.id, { heartbeatMs: 1000 })).toBe(true);
   });
 
+  it("budget extension is explicit, monotonic, and preserves recovery identity", () => {
+    const s = store.createSession({ provider: "codex", displayName: "a", workspace: "/budget" });
+    const deadline = Date.now() + 60 * 60_000;
+    const reset = Date.now() + 48 * 60 * 60_000;
+    const wake = reset + 180_000;
+    store.updateSession(s.id, {
+      state: "WAITING_FOR_RESET",
+      sessionRef: "01a1fd2e-7cac-7772-b677-98e2d065e538",
+      budgetExpiresAtMs: deadline,
+      unattendedStartedAtMs: deadline - 24 * 60 * 60_000,
+      resetAtMs: reset,
+      nextWakeAtMs: wake,
+      retryCount: 2,
+      usageWindow: 1,
+    });
+    const before = store.getSession(s.id)!;
+    const extension = store.extendSessionBudget(s.id, 24 * 60 * 60_000, "test-user");
+    expect(extension.previousDeadlineMs).toBe(deadline);
+    expect(extension.newDeadlineMs).toBe(deadline + 24 * 60 * 60_000);
+    const after = store.getSession(s.id)!;
+    expect(after.budgetExpiresAtMs).toBe(extension.newDeadlineMs);
+    expect(after.state).toBe(before.state);
+    expect(after.sessionRef).toBe(before.sessionRef);
+    expect(after.resetAtMs).toBe(before.resetAtMs);
+    expect(after.nextWakeAtMs).toBe(before.nextWakeAtMs);
+    expect(after.retryCount).toBe(before.retryCount);
+    expect(after.usageWindow).toBe(before.usageWindow);
+    expect(store.tailAudit(10).some(a => a.action === "budget-extended" && (a.detail ?? "").includes(s.id))).toBe(true);
+    expect(() => store.extendSessionBudget(s.id, 0)).toThrow(/between 1 minute/);
+    store.updateSession(s.id, { state: "CANCELLED" });
+    expect(() => store.extendSessionBudget(s.id, 60_000)).toThrow(/terminal/);
+  });
+
   it("findSessions filters by provider and state", () => {
     const a = store.createSession({ provider: "codex", displayName: "a", workspace: "/c" });
     store.createSession({ provider: "claude", displayName: "b", workspace: "/d" });

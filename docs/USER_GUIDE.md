@@ -171,6 +171,14 @@ limitless run --provider claude --detach --budget-ms 28800000 --prompt "migrate 
 
 When the budget expires, the session pauses. It does not keep retrying.
 
+To extend one session's cap without changing its provider reset, wake time, retry counters or exact conversation id:
+
+```bash
+limitless budget <id> --extend-hours 24
+```
+
+The command shows the current and proposed deadlines and asks for explicit confirmation. In a non-interactive shell, `--yes` is required; without it the command refuses and changes nothing. The session-detail UI shows the same current/proposed deadlines behind an explicit **Extend budget** confirmation. Extending a paused session does **not** resume it.
+
 ## 10. The always-on daemon
 
 ```bash
