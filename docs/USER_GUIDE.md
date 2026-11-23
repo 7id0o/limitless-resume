@@ -232,15 +232,26 @@ Opening flow:
 4. Native mode requires no prompt; it opens the provider TUI outside the dashboard.
 5. Optional recovery policy can be changed in *Advanced provider options*.
 
-The desktop app has five areas:
+The desktop app has these areas:
 
-- **Overview** — counts, search, filters, session rows, runtime identity and first-run checklist.
-- **New session** — provider and project selection, recent projects, native or headless mode, policy summary.
+- **Overview** — command centre with verified counts, next recovery, attention queue, live agents, recent work, runtime identity and first-run checklist.
+- **Sessions** — every supervised conversation, with live/history filters, search, readiness, recovery controls and multi-select archive.
+- **Launch agent** — provider and project selection, recent projects, native or headless mode, policy summary.
 - **Providers** — per-capability matrix, installed version, evidence, limitations.
+- **Activity** — durable audit timeline with category filters and search.
+- **Diagnostics** — sanitized support bundle, checks, recovery counts, copy and download.
 - **Settings** — recovery, interactive handoff, launch defaults, notifications, appearance, advanced safety.
 - **Session detail** — reset evidence, wake plan, events, process identity, audit trail, log tail, folder and reconnect actions.
 
-Theme is remembered per device and mirrored to the daemon config. The UI uses Server-Sent Events for changes; status is not polled. Only the log viewer tails at a two-second interval, and only while it is open.
+Alt+1…7 moves between the seven primary surfaces. Theme is remembered per device and mirrored to the daemon config. The UI uses Server-Sent Events for changes and reconciles sessions every five seconds for supervisors outside the daemon. Only the log viewer tails at a two-second interval, and only while it is open.
+
+Need a support artifact without the UI?
+
+```bash
+limitless diagnostics --out support.json
+```
+
+The bundle is sanitized: no prompts, transcripts, provider argv, workspace paths, log contents or full conversation identifiers.
 
 Closing the desktop window never stops the daemon. The shell supports a tray, close-to-tray and single-instance focus.
 
@@ -332,6 +343,7 @@ limitless logs <id>
 limitless reconcile
 limitless dashboard
 limitless ui [--web|--minimized]
+limitless diagnostics [--out <path>]
 limitless doctor
 limitless providers
 limitless config init|show

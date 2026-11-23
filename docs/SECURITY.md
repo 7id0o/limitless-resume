@@ -35,12 +35,12 @@ LIMITLESS RESUME is a local supervisor around provider CLIs you already installe
 | Notification leakage | Fixed headlines and a session prefix only; no provider content |
 | Unbounded automation | Retry, usage-window and runtime budgets; dry-run and manual-only modes |
 | Shell injection through arguments | argv arrays; no shell evaluation of user/provider strings |
-| Injected script in the desktop webview | Strict daemon-served CSP, no inline code/eval, zero Tauri IPC capabilities, loopback-only navigation |
+| Injected script in the desktop webview | Strict daemon-served CSP, no inline code/eval in the UI bundle, zero Tauri IPC capabilities, loopback-only navigation |
 | Dashboard replaced by a documentation link | Tauri navigation handler denies non-loopback URLs and opens them in the OS browser |
 
 ## Control-plane authentication
 
-`limitless ui` obtains a short-lived nonce over the loopback control API using the bearer token from the per-user control directory. The desktop webview exchanges the nonce at `/auth?t=…` for an HttpOnly session cookie, then loads the static UI.
+`limitless ui` obtains a short-lived nonce over the loopback control API using the bearer token from the per-user control directory. The desktop webview exchanges the nonce at `/auth?t=…` for an HttpOnly session cookie. The exchange serves a small handoff document that polls `/api/health` until the new cookie is accepted, then replaces itself with the UI. This closes a Chromium first-load race where the app's initial API and SSE requests could arrive before the redirect's `Set-Cookie` was visible, leaving an empty dashboard until the next reconcile.
 
 Properties:
 
@@ -48,6 +48,7 @@ Properties:
 - nonce use: exactly once;
 - cookie scope: loopback UI;
 - long-lived token: never in a URL, command line, browser history or screenshot;
+- the handoff document contains no token, no provider data and no user data;
 - unreviewed extension pages cannot obtain the cookie through cross-origin reads.
 
 A local process running as the same OS user can read local state and the control token. That is the same trust boundary as a local CLI credential and is not defended against by this tool.
@@ -64,8 +65,9 @@ frame-ancestors 'none'; object-src 'none'
 
 Properties:
 
-- no inline script, inline style, event-handler attribute or `eval` in the shipped bundle;
-- no remote origin, wildcard, `unsafe-inline`, `unsafe-eval` or worker source;
+- no inline script, inline style, event-handler attribute or `eval` in the shipped UI bundle;
+- the only inline script is the nonce-authorized auth handoff, which has no ambient data, runs once and can only fetch `/api/health` before leaving for `/`;
+- no remote origin, wildcard, `unsafe-inline`, `unsafe-eval` or worker source in the UI bundle;
 - `connect-src 'self'` covers the JSON API and the SSE stream only;
 - the Tauri config grants zero IPC capabilities (`app.security.capabilities: []`);
 - the shell's navigation handler keeps the window on loopback and opens documentation links in the OS browser, so a link cannot replace the dashboard or inherit its control cookie.

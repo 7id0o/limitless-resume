@@ -5,6 +5,15 @@ import type { AsyncHandle, Clock, Logger } from "../core/types.ts";
  * session waits for a quota reset, the scheduler performs no network or model
  * requests — zero quota consumption.
  */
+/**
+ * Node's setTimeout stores its delay in a signed 32-bit integer. Values above
+ * 2^31-1 ms (~24.8 days) overflow and fire immediately. The product permits a
+ * 30-day local supervision cap, so long waits are armed in safe chunks and
+ * re-armed against the wall clock. This also makes sleep/clock changes
+ * self-correcting: a chunk never delivers early, it only re-checks the target.
+ */
+export const MAX_TIMER_DELAY_MS = 2_147_000_000;
+
 export class Scheduler {
   /** Keyed by `<session>:<reason>`: a heartbeat never replaces a pending
    * quota-reset wake and vice versa (spec §1.8). */
@@ -16,10 +25,8 @@ export class Scheduler {
 
   schedule(sessionId: string, atMs: number, reason: string, fn: (sessionId: string, reason: string) => void): void {
     this.cancelReason(sessionId, reason);
-    const delay = Math.max(0, atMs - this.clock.nowMs());
     const key = this.key(sessionId, reason);
-    const handle = this.clock.setTimeoutCancellable(() => {
-      this.timers.delete(key);
+    const invoke = (): void => {
       // Timer-callback exception safety (§2): a synchronous throw or a rejected
       // promise inside a wake callback must NEVER become an unhandled rejection
       // and terminate the whole supervisor process. The failure is logged; the
@@ -33,9 +40,27 @@ export class Scheduler {
       } catch (e) {
         this.log.error("scheduled wake callback failed", { sessionId, reason, error: (e as Error).message });
       }
-    }, delay);
-    this.timers.set(key, { handle, at: atMs, reason, sessionId });
-    this.log.debug("scheduled wake", { sessionId, atMs: new Date(atMs).toISOString(), delay, reason });
+    };
+    const arm = (): void => {
+      const remaining = Math.max(0, atMs - this.clock.nowMs());
+      if (remaining === 0) {
+        this.timers.delete(key);
+        this.log.debug("scheduled wake fired", { sessionId, atMs: new Date(atMs).toISOString(), reason });
+        invoke();
+        return;
+      }
+      const delay = Math.min(remaining, MAX_TIMER_DELAY_MS);
+      const handle = this.clock.setTimeoutCancellable(() => {
+        // A chunk boundary is not the wake. Re-arm until the wall clock reaches
+        // the exact target; never deliver early because a timer was truncated.
+        if (this.clock.nowMs() < atMs) { arm(); return; }
+        this.timers.delete(key);
+        invoke();
+      }, delay);
+      this.timers.set(key, { handle, at: atMs, reason, sessionId });
+      this.log.debug("scheduled wake armed", { sessionId, atMs: new Date(atMs).toISOString(), delay, reason });
+    };
+    arm();
   }
 
   cancelReason(sessionId: string, reason: string): void {

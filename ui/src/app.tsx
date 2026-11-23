@@ -4,12 +4,15 @@ import { api, subscribe, type Health, type SessionRecord } from "./api";
 import { Icon, Kbd, UIContext, type ConfirmOptions, type NotifyKind, type UIControls } from "./shared";
 import { useTheme, type Theme } from "./theme";
 import { Overview } from "./pages/Overview.tsx";
+import { Sessions } from "./pages/Sessions.tsx";
 import { SessionDetail } from "./pages/SessionDetail.tsx";
 import { Launcher } from "./pages/Launcher.tsx";
 import { Providers } from "./pages/Providers.tsx";
+import { Activity } from "./pages/Activity.tsx";
+import { Diagnostics } from "./pages/Diagnostics.tsx";
 import { Settings } from "./pages/Settings.tsx";
 
-export type Page = "overview" | "session" | "launcher" | "settings" | "providers";
+export type Page = "overview" | "sessions" | "session" | "launcher" | "providers" | "activity" | "diagnostics" | "settings";
 export interface AppRoute { page: Page; sessionId?: string }
 export type Nav = (page: Page, id?: string) => void;
 
@@ -17,7 +20,7 @@ function routeFromHash(): AppRoute {
   const hash = location.hash.replace(/^#/, "");
   const [page, id] = hash.split("/");
   if (page === "session" && id) return { page: "session", sessionId: decodeURIComponent(id) };
-  if (page === "launcher" || page === "settings" || page === "providers") return { page };
+  if (page === "overview" || page === "sessions" || page === "launcher" || page === "settings" || page === "providers" || page === "activity" || page === "diagnostics") return { page };
   return { page: "overview" };
 }
 
@@ -77,7 +80,7 @@ function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!e.altKey || e.ctrlKey || e.metaKey) return;
-      const map: Record<string, Page> = { "1": "overview", "2": "launcher", "3": "providers", "4": "settings" };
+      const map: Record<string, Page> = { "1": "overview", "2": "sessions", "3": "launcher", "4": "providers", "5": "activity", "6": "diagnostics", "7": "settings" };
       const page = map[e.key];
       if (page) { e.preventDefault(); nav(page); }
     };
@@ -102,12 +105,18 @@ function App() {
         <div class="nav-group">
           <div class="nav-label">Monitor</div>
           <NavItem page="overview" current={route.page} nav={nav} icon="overview" label="Overview" shortcut="1" />
-          <NavItem page="launcher" current={route.page} nav={nav} icon="plus" label="New session" shortcut="2" />
+          <NavItem page="sessions" current={route.page} nav={nav} icon="sessions" label="Sessions" shortcut="2" />
+          <NavItem page="launcher" current={route.page} nav={nav} icon="plus" label="Launch agent" shortcut="3" />
         </div>
         <div class="nav-group">
-          <div class="nav-label">Configure</div>
-          <NavItem page="providers" current={route.page} nav={nav} icon="providers" label="Providers" shortcut="3" />
-          <NavItem page="settings" current={route.page} nav={nav} icon="settings" label="Settings" shortcut="4" />
+          <div class="nav-label">Control plane</div>
+          <NavItem page="providers" current={route.page} nav={nav} icon="providers" label="Providers" shortcut="4" />
+          <NavItem page="activity" current={route.page} nav={nav} icon="activity" label="Activity" shortcut="5" />
+          <NavItem page="diagnostics" current={route.page} nav={nav} icon="diagnostics" label="Diagnostics" shortcut="6" />
+        </div>
+        <div class="nav-group">
+          <div class="nav-label">Preferences</div>
+          <NavItem page="settings" current={route.page} nav={nav} icon="settings" label="Settings" shortcut="7" />
         </div>
 
         <div class="sidebar-spacer" />
@@ -131,11 +140,24 @@ function App() {
       </aside>
 
       <main id="main" ref={mainRef} tabIndex={-1}>
+        <div class="topbar">
+          <div class="topbar-path"><span>LIMITLESS</span><span class="sep">/</span><b>{pageLabel(route.page)}</b></div>
+          <div class="topbar-tools">
+            <span class={"policy-pill " + (health?.supervision.manualOnly ? "manual" : health?.supervision.autoResume ? "auto" : "manual")}>
+              <span class="pulse" />{health?.supervision.manualOnly ? "Manual only" : health?.supervision.autoResume ? "Auto recovery" : "Recovery manual"}
+            </span>
+            <span class="topbar-clock">{new Date(now).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+            <button class="icon-btn" aria-label="Refresh data" title="Refresh data" onClick={refresh}><Icon name="refresh" size={15} /></button>
+          </div>
+        </div>
         <div class="page-shell">
           {route.page === "overview" && <Overview sessions={sessions} sessionsReady={sessionsReady} health={health} now={now} nav={nav} />}
+          {route.page === "sessions" && <Sessions sessions={sessions} now={now} nav={nav} />}
           {route.page === "session" && <SessionDetail id={route.sessionId!} now={now} nav={nav} onChange={refresh} />}
           {route.page === "launcher" && <Launcher sessions={sessions} nav={nav} />}
           {route.page === "providers" && <Providers />}
+          {route.page === "activity" && <Activity nav={nav} />}
+          {route.page === "diagnostics" && <Diagnostics nav={nav} />}
           {route.page === "settings" && <Settings theme={theme} setTheme={changeTheme} />}
         </div>
       </main>
@@ -232,6 +254,10 @@ function ConfirmDialog(props: { options: ConfirmOptions; close: (ok: boolean) =>
       </div>
     </div>
   );
+}
+
+function pageLabel(page: Page): string {
+  return ({ overview: "Overview", sessions: "Sessions", session: "Session detail", launcher: "Launch agent", providers: "Providers", activity: "Activity", diagnostics: "Diagnostics", settings: "Settings" } as Record<Page, string>)[page];
 }
 
 function useNow(intervalMs: number): number {

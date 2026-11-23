@@ -8,6 +8,7 @@ import { deriveSessionStatus } from "./sessionStatus.ts";
 import { summarizeSessions } from "./sessionCounts.ts";
 import { ConfigSchema, type AppConfig } from "../config/config.ts";
 import { redactArgvSecrets, redactSecretShapes } from "../logging/logger.ts";
+import { buildSupportBundle } from "./diagnostics.ts";
 
 /**
  * Control plane (release spec Part 4.2) — ONE authoritative supervisor:
@@ -326,6 +327,44 @@ export function startControlPlane(
       return json(res, 200, { providers: await deps.providerDiagnostics(), nowMs: Date.now() });
     }
 
+    if (req.method === "GET" && path === "/api/activity") {
+      const limit = Math.min(500, Math.max(1, Number(u.searchParams.get("limit") ?? 150) || 150));
+      return json(res, 200, {
+        nowMs: Date.now(),
+        activity: deps.store.tailAudit(limit).map(row => ({
+          ...row,
+          detail: row.detail ? redactSecretShapes(row.detail) : undefined,
+        })),
+      });
+    }
+
+    if (req.method === "GET" && path === "/api/diagnostics") {
+      const all = deps.store.findSessions({ includeArchived: true });
+      const statePath = deps.statePath ?? deps.store.file;
+      const defaultStatePath = deps.defaultStatePath;
+      const cfg = deps.getConfig();
+      const bundle = buildSupportBundle({
+        generatedAtMs: Date.now(),
+        version: deps.version ?? "unknown",
+        daemonPid: deps.daemonPid(),
+        daemonRunning: true,
+        platform: process.platform,
+        arch: process.arch,
+        nodeVersion: process.versions.node,
+        uptimeSeconds: process.uptime(),
+        profile: defaultStatePath && resolve(statePath) !== resolve(defaultStatePath) ? "isolated" : "default",
+        database: { ok: true, detail: "sqlite probe completed through the control plane" },
+        supervision: { autoResume: cfg.autoResume, manualOnly: cfg.manualOnly, dryRun: cfg.dryRun },
+        sessions: all.map(decorateSession),
+        activity: deps.store.tailAudit(200),
+      });
+      if (u.searchParams.get("download") === "1") {
+        const stamp = new Date(bundle.generatedAt).toISOString().replace(/[:.]/g, "-");
+        res.setHeader("content-disposition", `attachment; filename="limitless-resume-diagnostics-${stamp}.json"`);
+      }
+      return json(res, 200, bundle);
+    }
+
     if (req.method === "GET" && path === "/api/stream") {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
       res.write(": stream open\n\n");
@@ -430,12 +469,28 @@ export function startControlPlane(
     }
     handoffs.delete(t);
     const token = readFileSync(tokenFile, "utf8").trim();
-    res.writeHead(307, {
-      location: "/",
-      "set-cookie": `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000`,
+    // Chromium can commit the next document before the Set-Cookie it arrived
+    // with is visible to the renderer. The app's first API and SSE requests
+    // then 401 and the UI looks empty until its 5s reconcile. Prove the cookie
+    // is live before entering the app; the retry is bounded and always falls
+    // through to the UI so a broken cookie cannot trap the user here.
+    const scriptNonce = randomBytes(12).toString("base64");
+    res.writeHead(200, {
+      "content-type": "text/html; charset=utf-8",
+      "set-cookie": `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000`,
+      "content-security-policy": `default-src 'none'; script-src 'nonce-${scriptNonce}'; style-src 'unsafe-inline'; connect-src 'self'`,
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
       "cache-control": "no-store",
     });
-    res.end();
+    res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8">` +
+      `<meta name="robots" content="noindex"><title>Opening LIMITLESS RESUME</title>` +
+      `<style>body{margin:0;display:grid;place-items:center;min-height:100vh;background:#0b0d0c;color:#e8ece9;font:15px system-ui,sans-serif}a{color:#57e0a0}</style>` +
+      `</head><body><p>Opening LIMITLESS RESUME… <a href="/">Continue</a></p>` +
+      `<script nonce="${scriptNonce}">(async()=>{for(let i=0;i<100;i++){` +
+      `try{if((await fetch("/api/health",{cache:"no-store"})).ok)break}catch{}` +
+      `await new Promise(r=>setTimeout(r,50))}location.replace("/")})()` +
+      `</script></body></html>`);
   }
 
   function staticOrIndex(res: ServerResponse, path: string): void {
@@ -530,7 +585,13 @@ function fail(res: ServerResponse, e: unknown, log: ((line: string) => void) | u
 }
 
 function json(res: ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+  res.writeHead(status, {
+    "content-type": "application/json",
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+    "cross-origin-resource-policy": "same-origin",
+  });
   res.end(JSON.stringify(body));
 }
 

@@ -303,6 +303,7 @@ export function SessionDetail(props: { id: string; now: number; nav: Nav; onChan
               <dt>Resume operation</dt><dd>{s.resumeOpState ?? "None"}</dd>
               <dt>Last error</dt><dd class={s.lastError ? "text-danger" : ""}>{s.lastError ?? "None"}</dd>
             </dl>
+            <p class="hint"><Icon name="shield" size={12} /> Secret-shaped arguments are redacted at the control-plane boundary. Credentials belong to the provider CLI.</p>
           </section>
 
           <section class="card manage-card">

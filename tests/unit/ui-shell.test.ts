@@ -124,8 +124,9 @@ describe("handoff auth (nonce → HttpOnly cookie)", () => {
     const { nonce } = (await h.json()) as { nonce: string };
 
     const auth = await fetch(`${base(`/auth?t=${nonce}`)}`, { redirect: "manual" });
-    expect(auth.status).toBe(307);
-    expect(auth.headers.get("location")).toBe("/");
+    expect(auth.status).toBe(200);
+    expect(auth.headers.get("location")).toBeNull();
+    expect(await auth.text()).toContain("/api/health");
     const cookie = auth.headers.get("set-cookie")?.split(";")[0];
     expect(cookie).toMatch(/^limitless_ctl=/);
 
@@ -138,7 +139,7 @@ describe("handoff auth (nonce → HttpOnly cookie)", () => {
     const { nonce } = (await h.json()) as { nonce: string };
     const first = await fetch(`${base(`/auth?t=${nonce}`)}`, { redirect: "manual" });
     const replay = await fetch(`${base(`/auth?t=${nonce}`)}`, { redirect: "manual" });
-    expect(first.status).toBe(307);
+    expect(first.status).toBe(200);
     expect(replay.status).toBe(403);
   });
 

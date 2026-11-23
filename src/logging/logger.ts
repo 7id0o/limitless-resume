@@ -22,7 +22,7 @@ const SECRET_VALUE_PATTERNS: RegExp[] = [
   /\bAIza[A-Za-z0-9_-]{20,}\b/g,
   /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,
   /Bearer\s+[A-Za-z0-9._-]{16,}/gi,
-  /\b(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|client[_-]?secret)\b\s*[:=]\s*\S+/gi,
+  /\b(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|client[_-]?secret|password|passwd|authorization)\b\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;}]+)/gi,
 ];
 
 /**
@@ -35,9 +35,9 @@ const SECRET_FLAG_NAME = /(?:api[-_]?key|access[-_]?token|refresh[-_]?token|toke
 
 function redactSecrets(s: string): string {
   let out = s.replace(CLI_SECRET_FLAG, (_m, lead: string, flag: string, sep: string) => `${lead}${flag}${sep}***redacted***`);
-  for (const re of SECRET_VALUE_PATTERNS) {
-    out = out.replace(re, m => m.slice(0, 6) + "***redacted***");
-  }
+  // Never retain a prefix of a secret: even a few characters can identify a
+  // live credential in a support bundle or log excerpt.
+  for (const re of SECRET_VALUE_PATTERNS) out = out.replace(re, "***redacted***");
   return out;
 }
 
