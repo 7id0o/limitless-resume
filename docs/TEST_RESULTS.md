@@ -10,23 +10,27 @@ Environment: Windows 11 Pro, Git Bash, Node.js v22.19.0, Vitest 5.0.5, TypeScrip
 | UI typecheck | Pass |
 | Backend build | Pass |
 | UI bundle | Pass — 95.5 kB |
-| Full suite (final tree) | **62 files: 62 passed; 483 passed, 18 skipped, 0 failed; exit 0; 307.83 s** |
+| Full suite (final tree) | **63 files: 63 passed; 486 passed, 18 skipped, 0 failed; exit 0; 315.25 s** |
 | Focused prompt/security/version tests | Pass — 35/35 |
 | Production dependency audit | **0 vulnerabilities** (`npm audit --omit=dev --audit-level=moderate`) |
-| Package dry-run | Pass — 132 files, 2.4 MB unpacked |
+| Package dry-run | Pass — 134 files, 2.4 MB unpacked |
 | NSIS installer | Pass — 1,951,814 bytes, product/file version 0.1.3, unsigned; rebuilt after the final UI bundle |
 | Installer SHA-256 | `a93d11f943b298d651562792b770f1616703b7b73e0d5687ab1f456034dfdc3a` |
-| npm tarball | Pass — 132 files, 1.4 MB packed |
-| Live-install replacement | **Not performed** — preserves the running 0.1.2 daemon and three waiting recovery plans; daemon restart is an explicit deployment decision |
-| Live state before release | Integrity `ok`, 51 sessions; three quota waits preserved at wake `2026-11-23T16:48:00Z`; consistent backup SHA-256 `dc70260344bc8c62823bd511124dee46c10f413e63de99b1761ea1021b6b1258` |
+| npm tarball | Pass — 134 files, 1.4 MB packed |
+| Sandbox installer lifecycle | Pass — install, launch against copied state, single instance, close-to-tray, reopen, uninstall; state DB preserved |
+| Live-install replacement | **Pass** — 0.1.3 NSIS installed over 0.1.2; daemon `pid 12344` and the installed desktop UI both report 0.1.3 |
+| Live state after deployment | Integrity `ok`, 51 sessions; three `WAITING_FOR_RESET` plans unchanged at wake `2026-11-23T16:48:00Z`; one live Codex TUI preserved (`pid 29848`) |
+| Pre-deployment backup | `C:\Users\kanto\.limitless-resume\backups\state-pre-0.1.3-deploy-20261123.db`; integrity `ok`; SHA-256 `713b6c41cbe83b9eca5f011afb0f812f0bc27e2fcd00d5cfe2697d62e9c2d3cf` |
+| Doctor (final tree) | Pass — exit 0; 13 dead-owner rows belong to cancelled sessions and are reported as terminal-session history, with no rows deleted |
 
 New regressions:
 
 - `cli-prompt.test.ts` proves a pending confirmation resolves as EOF when stdin closes and that only an explicit `y`/`yes` authorizes the action.
 - `control-plane-http.test.ts` proves the static path resolver rejects a sibling directory sharing the UI root prefix.
 - `version-consistency.test.ts` fails if npm, lockfile, runtime, Tauri, Cargo and Cargo.lock markers disagree.
+- `ownership-diagnostics.test.ts` proves dead-owner rows on completed/failed/cancelled sessions are historical and harmless, while rows on unfinished or missing sessions remain actionable.
 
-The full run still prints the known Node `ExperimentalWarning: SQLite` and two `node-pty` `AttachConsole failed` cleanup messages. Vitest exited 0; no test failed or was skipped to obtain that result. The 18 skips are unchanged integration checks that require an unavailable/authenticated provider or explicit live-billing opt-in.
+The full run still prints the known Node `ExperimentalWarning: SQLite` and two `node-pty` `AttachConsole failed` cleanup messages. The two PTY messages reproduce only in `pty-fidelity.test.ts`, from node-pty's own `conpty_console_list_agent` cleanup helper in this headless test host; no child process survives and the installed daemon/UI path does not emit them. They are not suppressed. Vitest exited 0; no test failed or was skipped to obtain that result. The 18 skips are unchanged integration checks that require an unavailable/authenticated provider or explicit live-billing opt-in.
 
 ## Release-candidate run — 2026-11-21
 
