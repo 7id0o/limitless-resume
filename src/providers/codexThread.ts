@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { statSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { resolveExecutable } from "../supervisor/process.ts";
+import { VERSION } from "../core/version.ts";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const ROLLOUT_WAIT_MS = 10_000;
@@ -169,7 +170,7 @@ export async function createCodexThread(opts: CodexThreadOptions): Promise<Codex
 
   try {
     await request("initialize", {
-      clientInfo: { name: "limitless-resume", version: "0.1.2" },
+      clientInfo: { name: "limitless-resume", version: VERSION },
       capabilities: { experimentalApi: true },
     });
     notify("initialized");

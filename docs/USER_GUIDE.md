@@ -185,7 +185,13 @@ Or authorize a custom extension:
 limitless budget <id> --extend-hours 24
 ```
 
-The command shows the current and proposed local deadlines and asks for explicit confirmation. In a non-interactive shell, `--yes` is required; without it the command refuses and changes nothing. The session-detail UI shows provider reset, provider-safe wake, local budget, coverage target and any shortfall behind an explicit **Extend local budget** confirmation. Extending a paused session does **not** resume it.
+The command shows the current and proposed local deadlines and asks for explicit confirmation. In a non-interactive shell, `--yes` is required; without it the command refuses and changes nothing. If the prompt’s input stream closes, it reports that nothing was extended instead of pretending the answer was yes. To authorize the exact displayed coverage extension directly:
+
+```bash
+limitless budget <id> --cover-reset --yes
+```
+
+The session-detail UI shows provider reset, provider-safe wake, local budget, coverage target and any shortfall behind an explicit **Extend local budget** confirmation. Extending a paused session does **not** resume it.
 
 For deliberately longer supervision, enable **Longer-running supervision cap** in Settings (or set `unattendedExtendedMaxMs`), then choose a bounded cap up to 30 days. This does not bypass provider quotas, approvals, retries or usage-window limits.
 

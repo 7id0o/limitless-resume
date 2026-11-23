@@ -1,5 +1,33 @@
 # Test results
 
+## Patch release 0.1.3 — 2026-11-23
+
+Environment: Windows 11 Pro, Git Bash, Node.js v22.19.0, Vitest 5.0.5, TypeScript 5.9.x.
+
+| Gate | Result |
+|---|---|
+| Backend typecheck | Pass |
+| UI typecheck | Pass |
+| Backend build | Pass |
+| UI bundle | Pass — 95.5 kB |
+| Full suite (final tree) | **62 files: 62 passed; 483 passed, 18 skipped, 0 failed; exit 0; 307.83 s** |
+| Focused prompt/security/version tests | Pass — 35/35 |
+| Production dependency audit | **0 vulnerabilities** (`npm audit --omit=dev --audit-level=moderate`) |
+| Package dry-run | Pass — 132 files, 2.4 MB unpacked |
+| NSIS installer | Pass — 1,951,814 bytes, product/file version 0.1.3, unsigned; rebuilt after the final UI bundle |
+| Installer SHA-256 | `a93d11f943b298d651562792b770f1616703b7b73e0d5687ab1f456034dfdc3a` |
+| npm tarball | Pass — 132 files, 1.4 MB packed |
+| Live-install replacement | **Not performed** — preserves the running 0.1.2 daemon and three waiting recovery plans; daemon restart is an explicit deployment decision |
+| Live state before release | Integrity `ok`, 51 sessions; three quota waits preserved at wake `2026-11-23T16:48:00Z`; consistent backup SHA-256 `dc70260344bc8c62823bd511124dee46c10f413e63de99b1761ea1021b6b1258` |
+
+New regressions:
+
+- `cli-prompt.test.ts` proves a pending confirmation resolves as EOF when stdin closes and that only an explicit `y`/`yes` authorizes the action.
+- `control-plane-http.test.ts` proves the static path resolver rejects a sibling directory sharing the UI root prefix.
+- `version-consistency.test.ts` fails if npm, lockfile, runtime, Tauri, Cargo and Cargo.lock markers disagree.
+
+The full run still prints the known Node `ExperimentalWarning: SQLite` and two `node-pty` `AttachConsole failed` cleanup messages. Vitest exited 0; no test failed or was skipped to obtain that result. The 18 skips are unchanged integration checks that require an unavailable/authenticated provider or explicit live-billing opt-in.
+
 ## Release-candidate run — 2026-11-21
 
 Environment:

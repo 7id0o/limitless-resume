@@ -20,11 +20,12 @@ import { killTreePid } from "../supervisor/treeKill.ts";
 import { isPidAlive, MAX_BUDGET_EXTENSION_MS, type Store } from "../persist/store.ts";
 import { assessUnattendedBudget, DEFAULT_UNATTENDED_MAX_MS, effectiveUnattendedCapMs } from "../core/unattended.ts";
 import { existsSync } from "node:fs";
-import { createInterface } from "node:readline";
+import { confirmWithEof, createPrompter } from "./prompt.ts";
 import type { ProviderId } from "../detect/rules.ts";
 import { startResetTicker, statusBlock, watchRow } from "./resetDisplay.ts";
 import { runLaunchWizard, type WizardProvider } from "./wizard.ts";
 import { reconcileAll } from "../recovery/reconcile.ts";
+import { VERSION } from "../core/version.ts";
 
 const PROVIDER_IDS = ["codex", "claude", "gemini", "opencode", "cursor", "copilot"] as const;
 
@@ -34,10 +35,6 @@ function makeLogger(cfg: AppConfig): StructuredLogger {
     file: resolveHome(cfg.logging.fileDir) + "/limitless.log",
     quiet: false,
   });
-}
-
-function createReadline(): ReturnType<typeof createInterface> {
-  return createInterface({ input: process.stdin, output: process.stdout });
 }
 
 /** Await the interactive child's exit through the AttachResult surface. */
@@ -396,7 +393,7 @@ export function buildProgram(): Command {
   program
     .name("limitless")
     .description("Automatically resumes AI coding agents after their usage/rate limits reset — legitimately, safely, locally.")
-    .version("0.1.2")
+    .version(VERSION)
     .option("--state-file <path>", "SQLite state database path (overrides config)")
     .option("--config <path>", "config file to load")
     .option("--auto-resume", "enable automatic resumption for this invocation (explicit opt-in)")
@@ -653,12 +650,20 @@ export function buildProgram(): Command {
             process.exitCode = 1;
             return;
           }
-          const rl = createReadline();
-          const answer = await new Promise<string>(resolve => rl.question("Extend this session's unattended budget? [y/N] ", resolve));
-          rl.close();
-          if (!/^y(es)?$/i.test(answer.trim())) {
-            console.log("Not extended. The session and its recovery plan are unchanged.");
-            return;
+          const prompter = createPrompter();
+          try {
+            const answer = await confirmWithEof(prompter, "Extend this session's unattended budget? [y/N] ");
+            if (answer === "eof") {
+              console.error("NOT extended: the confirmation stream closed without an answer. Re-run with --yes after reviewing the deadlines above, or use an interactive terminal.");
+              process.exitCode = 1;
+              return;
+            }
+            if (answer !== "yes") {
+              console.log("Not extended. The session and its recovery plan are unchanged.");
+              return;
+            }
+          } finally {
+            prompter.close();
           }
         }
         const mgr = new SessionManager(config, store, new RealClock(), makeLogger(config));
@@ -855,13 +860,11 @@ export function buildProgram(): Command {
       const load = loadConfig(program.opts().config);
       let config: AppConfig = load.config;
       const hadFile = existsSync(load.path);
-      const rl = createReadline();
-      // EOF-safe: a piped / closed stdin (CI, scripts) resolves with "" and
+      const prompter = createPrompter();
+      // EOF-safe: a piped / closed stdin resolves with an empty answer and
       // setup finishes harmlessly with defaults instead of hanging.
-      let stdinClosed = !process.stdin.isTTY;
-      rl.on("close", () => { stdinClosed = true; });
-      const question = (q: string): Promise<string> =>
-        stdinClosed ? Promise.resolve("") : new Promise(res => rl.question(q, a => { res(a.trim().toLowerCase()); }));
+      const question = async (q: string): Promise<string> =>
+        (await prompter.ask(q)).text.toLowerCase();
 
       console.log("LIMITLESS RESUME — setup");
       console.log(`platform: ${process.platform} · node ${process.version}`);
@@ -884,7 +887,7 @@ export function buildProgram(): Command {
       console.log("Unattended limits: max 3 retries, max 5 quota windows, 72h standard local budget (reset-aware when a quota window is scheduled). The local cap is separate from provider quota resets; long-running supervision is explicit opt-in. No provider bypass, no auto-approval.");
       const a1 = await question("Enable automatic resumption after quota resets? [y/N] ");
       const a2 = await question("Install login autostart for the background supervisor? [y/N] ");
-      rl.close();
+      prompter.close();
       if (a1 === "y" || a1 === "yes") {
         config.autoResume = true;
         saveConfig(config, load.path);
