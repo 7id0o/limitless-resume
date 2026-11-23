@@ -149,7 +149,7 @@ export function Launcher(props: { sessions: SessionRecord[]; nav: Nav }) {
       <div class="launch-grid">
         <div class="launch-main">
           <section class="card">
-            <div class="card-head"><div><h2>1. Choose agent</h2><p>Only CLIs detected on this machine are selectable.</p></div><span class="count-chip">{installed.length} detected</span></div>
+            <div class="card-head"><div><h2>1. Choose agent</h2><p>Only CLIs detected on this machine are selectable.</p></div><span class="count-chip">{loaded ? `${installed.length} detected` : "Detecting…"}</span></div>
             {!loaded ? <div class="loading-line" /> : installed.length === 0 ? (
               <EmptyState icon="providers" title="No supported agent found">
                 Install Codex, Claude Code, Gemini, OpenCode, Cursor CLI, or Copilot CLI and run <span class="mono">limitless doctor</span>. LIMITLESS RESUME does not download provider software.
@@ -200,6 +200,7 @@ export function Launcher(props: { sessions: SessionRecord[]; nav: Nav }) {
             <div class="advanced-body">
               <label class="field"><span>Provider arguments <em>forwarded as argv, never through a shell</em></span>
                 <input class="mono" type="text" value={argsText} placeholder={'--model gpt-5.2  ·  --yolo'} onInput={e => setArgsText((e.target as HTMLInputElement).value)} />
+                <span class="field-note"><Icon name="shield" size={12} /> Arguments are stored as launch evidence. Never paste API keys or tokens here; sign in through the provider CLI.</span>
                 {argsError && <div class="field-error">{argsError}</div>}
                 {bypassFlags.length > 0 && (
                   <div class="banner banner-warn compact"><Icon name="alert" size={15} /><div><b>Approval bypass requested.</b> {bypassFlags.join(", ")} can let the agent edit files and run commands without asking. Use it only in an isolated workspace.</div></div>
@@ -235,7 +236,7 @@ export function Launcher(props: { sessions: SessionRecord[]; nav: Nav }) {
         <aside class="launch-side">
           <section class="card launch-summary">
             <div class="summary-head"><span class="eyebrow">Ready to launch</span><Icon name="terminal" size={18} /></div>
-            <div class="summary-provider"><span class="provider-glyph large">{providerGlyph(provider)}</span><div><b>{providerName(provider)}</b><small>{installed.find(p => p.provider === provider)?.version ? `v${installed.find(p => p.provider === provider)!.version}` : "CLI version unknown"}</small></div></div>
+            <div class="summary-provider"><span class="provider-glyph large">{providerGlyph(provider)}</span><div><b>{providerName(provider)}</b><small>{!loaded ? "Checking CLI…" : installed.find(p => p.provider === provider)?.version ? `v${installed.find(p => p.provider === provider)!.version}` : "CLI version unknown"}</small></div></div>
             <dl class="facts tight">
               <dt>Mode</dt><dd>{mode === "native" ? "Interactive TUI" : "Headless task"}</dd>
               <dt>Project</dt><dd class="path">{workspace || "Not selected"}</dd>

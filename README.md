@@ -25,7 +25,7 @@ limitless ui
 
 ![LIMITLESS RESUME overview](docs/screenshots/overview-dark.png)
 
-<sub>Captured from an isolated demo profile with seeded session metadata. Screens: [dark](docs/screenshots/overview-dark.png) · [light](docs/screenshots/overview-light.png) · [compact](docs/screenshots/overview-compact.png) · [mobile](docs/screenshots/overview-mobile.png) · [onboarding](docs/screenshots/onboarding.png) · [launcher](docs/screenshots/launcher.png) · [session detail](docs/screenshots/session-detail.png) · [providers](docs/screenshots/providers.png) · [settings](docs/screenshots/settings.png)</sub>
+<sub>Captured from an isolated demo profile with seeded session metadata. Screens: [dark](docs/screenshots/overview-dark.png) · [light](docs/screenshots/overview-light.png) · [compact](docs/screenshots/overview-compact.png) · [sessions](docs/screenshots/sessions.png) · [session detail](docs/screenshots/session-detail.png) · [activity](docs/screenshots/activity.png) · [diagnostics](docs/screenshots/diagnostics.png) · [launcher](docs/screenshots/launcher.png) · [providers](docs/screenshots/providers.png) · [settings](docs/screenshots/settings.png)</sub>
 
 ---
 
@@ -105,7 +105,7 @@ Or install the packed package:
 
 ```bash
 npm pack
-npm install -g ./limitless-resume-0.1.3.tgz
+npm install -g ./limitless-resume-1.0.0-rc.1.tgz
 ```
 
 ## Start supervising
@@ -200,7 +200,7 @@ Outputs:
 
 ```
 desktop/tauri/src-tauri/target/release/limitless-resume-ui.exe
-desktop/tauri/src-tauri/target/release/bundle/nsis/Limitless Resume UI_0.1.3_x64-setup.exe
+desktop/tauri/src-tauri/target/release/bundle/nsis/Limitless Resume UI_1.0.0-rc.1_x64-setup.exe
 ```
 
 The installer is per-user and **unsigned** in this repository. SmartScreen or endpoint protection may warn. Release builds should be signed in CI; never disable security software to work around a warning.

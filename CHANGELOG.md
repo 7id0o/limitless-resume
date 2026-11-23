@@ -2,6 +2,28 @@
 
 All notable changes are recorded here. The project follows semantic versioning for its public CLI and desktop UI.
 
+## 1.0.0-rc.1 — 2026-11-23
+
+### Added
+
+- Redesigned desktop control plane with Overview, Sessions, Launch agent, Providers, Activity, Diagnostics and Settings surfaces, grouped navigation and Alt+1…7 shortcuts.
+- Sanitized diagnostics bundle at `limitless diagnostics [--out <path>]` and `GET /api/diagnostics`; it excludes prompts, transcripts, argv, workspace paths, log contents and full provider conversation identifiers.
+- Durable audit timeline at `GET /api/activity` with category filters and search.
+- Shared session explorer with server-derived readiness, search, multi-select archive and per-row recovery controls.
+- Scheduler, diagnostic-sanitizer, control-plane and auth-handoff regression tests.
+
+### Fixed
+
+- A wake more than ~24.8 days away no longer overflows Node's timer and fires immediately; the scheduler re-arms in bounded chunks against the wall clock.
+- Structured logging now replaces the entire secret value with `***redacted***` instead of preserving its last six characters.
+- The browser handoff proves the new HttpOnly cookie is accepted before loading the app, eliminating the first-load empty dashboard caused by the `Set-Cookie`/redirect race.
+- Provider detection now shows a real skeleton and honest “Detecting…” copy instead of three blank cards and a misleading zero count.
+- Provider argument fields and session evidence warn that arguments are persisted and that credentials belong to the provider CLI.
+
+### Changed
+
+- Release identity is `1.0.0-rc.1`; Windows code signing and several live-provider continuation gates remain unverified.
+
 ## 0.1.3 — 2026-11-23
 
 ### Fixed

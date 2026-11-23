@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { Scheduler } from "../../src/scheduler/scheduler.ts";
+import { MAX_TIMER_DELAY_MS, Scheduler } from "../../src/scheduler/scheduler.ts";
 import { FakeClock } from "../../src/core/clock.ts";
 import { StructuredLogger } from "../../src/logging/logger.ts";
 
@@ -28,6 +28,36 @@ describe("scheduler", () => {
     sched.cancel("s1");
     await clock.advance(10_000);
     expect(fired).toEqual([]);
+  });
+
+  it("arms a 30-day wake without overflowing Node's 32-bit timer limit", async () => {
+    const clock = new FakeClock();
+    const log = new StructuredLogger({ level: "error", quiet: true, timestamps: false });
+    const sched = new Scheduler(clock, log);
+    const fired: number[] = [];
+    const t0 = clock.nowMs();
+    const target = t0 + 30 * 24 * 60 * 60_000;
+    expect(target - t0).toBeGreaterThan(MAX_TIMER_DELAY_MS);
+    sched.schedule("long", target, "quota-reset", () => fired.push(clock.nowMs()));
+
+    await clock.advance(MAX_TIMER_DELAY_MS);
+    expect(fired).toEqual([]); // first chunk boundary is not the deadline
+    await clock.advance(30 * 24 * 60 * 60_000 - MAX_TIMER_DELAY_MS);
+    expect(fired).toEqual([target]);
+    await clock.advance(24 * 60 * 60_000);
+    expect(fired.length).toBe(1);
+  });
+
+  it("cancelling a chunked long wait removes the pending timer", async () => {
+    const clock = new FakeClock();
+    const log = new StructuredLogger({ level: "error", quiet: true, timestamps: false });
+    const sched = new Scheduler(clock, log);
+    const fired: number[] = [];
+    sched.schedule("long", clock.nowMs() + MAX_TIMER_DELAY_MS + 60_000, "quota-reset", () => fired.push(1));
+    sched.cancel("long");
+    await clock.advance(MAX_TIMER_DELAY_MS + 60_000);
+    expect(fired).toEqual([]);
+    expect(sched.pending("long")).toBeUndefined();
   });
 
   it("timers are keyed by reason: a heartbeat never replaces a pending wake (§1.8)", async () => {

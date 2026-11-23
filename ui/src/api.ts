@@ -69,6 +69,32 @@ export interface Health {
   counts: { running: number; scheduled: number; needsUser: number; completed: number; failed: number; history: number };
 }
 
+export interface ActivityRow {
+  atMs: number;
+  actor: string;
+  action: string;
+  detail?: string;
+}
+
+export interface DiagnosticBundle {
+  schema: string;
+  generatedAt: string;
+  app: { name: string; version: string; profile: "default" | "isolated" };
+  runtime: {
+    platform: string; arch: string; node: string; uptimeSeconds: number;
+    daemonPid?: number; daemonRunning?: boolean;
+  };
+  database: { ok: boolean; detail: string };
+  supervision: { autoResume: boolean; manualOnly: boolean; dryRun: boolean };
+  counts: {
+    total: number; active: number; running: number; scheduled: number;
+    needsUser: number; completed: number; failedOrCancelled: number; archived: number;
+  };
+  sessions: Array<Record<string, unknown>>;
+  recentActivity: Array<{ at: string; actor: string; action: string; detail?: string }>;
+  exclusions: string[];
+}
+
 export interface ProviderInfo {
   provider: string;
   displayName: string;
@@ -131,6 +157,8 @@ export const api = {
   patchSettings: (patch: Record<string, unknown>) => req<{ ok: boolean; note?: string }>("/api/settings", { method: "PATCH", body: patch }),
   setAutostart: (enabled: boolean) => req<{ ok: boolean; detail: string }>("/api/autostart", { method: "POST", body: { enabled } }),
   providers: () => req<{ providers: ProviderInfo[]; nowMs: number }>("/api/providers"),
+  activity: (limit = 200) => req<{ activity: ActivityRow[]; nowMs: number }>("/api/activity?limit=" + Math.max(1, Math.min(500, limit))),
+  diagnostics: () => req<DiagnosticBundle>("/api/diagnostics"),
   logs: (id: string, after: number, limit = 300) => req<{ path: string | null; lines: string[]; nextOffset: number; total: number }>(`/api/logs/${id}?after=${after}&limit=${limit}`),
 };
 

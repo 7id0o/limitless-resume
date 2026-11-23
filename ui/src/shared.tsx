@@ -8,7 +8,8 @@ export type IconName =
   | "overview" | "plus" | "providers" | "settings" | "search" | "sun" | "moon"
   | "terminal" | "folder" | "copy" | "archive" | "pause" | "play" | "stop"
   | "clock" | "activity" | "check" | "alert" | "chevron" | "external" | "x"
-  | "spark" | "database" | "shield" | "refresh" | "arrow-left" | "keyboard";
+  | "spark" | "database" | "shield" | "refresh" | "arrow-left" | "keyboard"
+  | "sessions" | "diagnostics" | "download";
 
 const PATHS: Record<IconName, JSX.Element> = {
   overview: <><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></>,
@@ -38,6 +39,9 @@ const PATHS: Record<IconName, JSX.Element> = {
   refresh: <><path d="M20 11a8 8 0 1 0-2.3 6.7" /><path d="M20 4v7h-7" /></>,
   "arrow-left": <path d="M19 12H5m6-7-7 7 7 7" />,
   keyboard: <><rect x="2" y="5" width="20" height="14" rx="2" /><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M10 13h.01M14 13h.01M18 13h.01M8 16h8" /></>,
+  sessions: <><rect x="3" y="4" width="18" height="5" rx="1.5" /><rect x="3" y="12" width="18" height="8" rx="1.5" /><path d="M7 6.5h.01M7 16h.01M11 16h6" /></>,
+  diagnostics: <><path d="M3 12h3l2-6 3 12 3-9 2 3h5" /><circle cx="19" cy="5" r="1.5" /></>,
+  download: <><path d="M12 3v12m0 0 4-4m-4 4-4-4" /><path d="M4 19h16" /></>,
 };
 
 export function Icon(props: { name: IconName; size?: number; class?: string }) {

@@ -53,7 +53,11 @@ export function Providers() {
       </div>
 
       {error && <div class="banner banner-error"><Icon name="alert" size={17} /><div>{error}</div></div>}
-      {loading && !list.length ? <div class="provider-grid">{[0, 1, 2].map(i => <div class="card provider-skeleton" key={i} />)}</div> : null}
+      {loading && !list.length ? (
+        <div class="provider-grid" aria-hidden="true">
+          {[0, 1, 2].map(i => <div class="card provider-skeleton" key={i}><span /><span /><span /></div>)}
+        </div>
+      ) : null}
       {!loading && !list.length && !error && <EmptyState icon="providers" title="No provider diagnostics">The daemon returned an empty provider list.</EmptyState>}
 
       <div class="provider-grid">

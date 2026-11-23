@@ -2,60 +2,36 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { api, fmtDateTime, type Health, type ProviderInfo, type SessionRecord } from "../api";
 import {
-  EmptyState, Icon, PageHeader, ReadinessBadge, StateBadge, copyText, errorText,
-  modelFromArgs, projectName, providerGlyph, providerName, useUI,
+  EmptyState, Icon, PageHeader, ReadinessBadge, StateBadge, errorText,
+  projectName, providerGlyph, providerName, useUI,
 } from "../shared";
-import { filterSessions, isHistory, isRunning, TERMINAL, type DashboardFilter } from "../sessionView";
 import { summarizeSessions } from "../../../src/ui/sessionCounts.ts";
+import { SessionRow, lastActivity, nextRecovery, nextSummary, shortCountdown } from "../components/SessionList";
+import { TERMINAL, isHistory } from "../sessionView";
 import type { Nav } from "../app";
-
-const FILTERS: Array<{ id: DashboardFilter; label: string }> = [
-  { id: "all", label: "Active" },
-  { id: "running", label: "Running" },
-  { id: "waiting", label: "Waiting" },
-  { id: "needs", label: "Needs attention" },
-  { id: "history", label: "History" },
-];
 
 export function Overview(props: { sessions: SessionRecord[]; sessionsReady: boolean; health?: Health; now: number; nav: Nav }) {
   const { sessions, health, now, nav } = props;
-  const [filter, setFilter] = useState<DashboardFilter>("all");
-  const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState<Set<string>>(new Set());
   const counts = useMemo(() => summarizeSessions(sessions), [sessions]);
-  const visible = useMemo(() => filterSessions(sessions, filter, query), [sessions, filter, query]);
-  const selectableHistory = visible.filter(s => isHistory(s) && !isRunning(s) && !s.archivedAtMs && !s.status?.archived);
+  const live = useMemo(() => sessions.filter(s => !isHistory(s)), [sessions]);
+  const recovery = useMemo(() => nextRecovery(sessions), [sessions]);
+  const running = useMemo(() => live.filter(s => s.status?.agentRunning), [live]);
+  const attention = useMemo(() => live.filter(s => s.status?.needsUser || s.state === "WAITING_FOR_USER" || s.state === "PAUSED"), [live]);
+  const recent = useMemo(() => live.slice().sort((a, b) => b.updatedAtMs - a.updatedAtMs).slice(0, 4), [live]);
   const ui = useUI();
 
-  const toggle = (id: string) => setSelected(prev => {
-    const next = new Set(prev);
-    if (next.has(id)) next.delete(id); else next.add(id);
-    return next;
-  });
-
-  const archiveSelected = async () => {
-    if (!selected.size) return;
-    try {
-      const r = await api.archiveMany([...selected]);
-      setSelected(new Set());
-      ui.notify(r.rejected.length ? "err" : "ok",
-        `Archived ${r.archived.length} session${r.archived.length === 1 ? "" : "s"}.${r.rejected.length ? ` ${r.rejected.length} refused: ${r.rejected[0]!.detail}` : " Provider conversations and logs were not deleted."}`);
-    } catch (e) {
-      ui.notify("err", errorText(e));
-    }
-  };
-
-  const countsFor = (id: DashboardFilter): number => ({
-    all: 0, running: counts.running, waiting: counts.scheduled, needs: counts.needsUser, history: counts.history,
-  } as Record<DashboardFilter, number>)[id];
-
   return (
-    <div class="page">
+    <div class="page overview-page">
       <PageHeader
-        eyebrow="Supervision"
+        eyebrow="Command center"
         title="Overview"
-        subtitle="Your coding agents keep their native terminal. This view reports only verified processes, durable recovery plans, and work that needs a human."
-        actions={<button class="btn primary" onClick={() => nav("launcher")}><Icon name="plus" size={15} />New session</button>}
+        subtitle="Native terminals stay primary. This is the verified control plane for live processes, durable recovery plans, and work that needs a human."
+        actions={
+          <>
+            <button class="btn" onClick={() => nav("sessions")}><Icon name="sessions" size={15} />All sessions</button>
+            <button class="btn primary" onClick={() => nav("launcher")}><Icon name="plus" size={15} />New session</button>
+          </>
+        }
       />
 
       {health && !health.db.ok && (
@@ -68,82 +44,81 @@ export function Overview(props: { sessions: SessionRecord[]; sessionsReady: bool
       <Onboarding health={health} sessions={sessions} ready={props.sessionsReady} nav={nav} />
 
       <section class="metric-grid" aria-label="Session summary">
-        <Metric label="Running agents" value={counts.running} tone="live" icon="activity" onClick={() => setFilter("running")} />
-        <Metric label="Recovery scheduled" value={counts.scheduled} tone="wait" icon="clock" onClick={() => setFilter("waiting")} />
-        <Metric label="Needs intervention" value={counts.needsUser} tone={counts.needsUser ? "attention" : "quiet"} icon="alert" onClick={() => setFilter("needs")} />
-        <Metric label="Completed" value={counts.completed} tone="quiet" icon="check" onClick={() => setFilter("history")} />
-        <Metric label="Failed / cancelled" value={counts.failed} tone={counts.failed ? "danger" : "quiet"} icon="stop" onClick={() => setFilter("history")} />
+        <Metric label="Running agents" value={counts.running} tone="live" icon="activity" onClick={() => nav("sessions")} />
+        <Metric label="Recovery scheduled" value={counts.scheduled} tone="wait" icon="clock" onClick={() => nav("sessions")} />
+        <Metric label="Needs intervention" value={counts.needsUser} tone={counts.needsUser ? "attention" : "quiet"} icon="alert" onClick={() => nav("sessions")} />
+        <Metric label="Completed" value={counts.completed} tone="quiet" icon="check" onClick={() => nav("sessions")} />
+        <Metric label="Failed / cancelled" value={counts.failed} tone={counts.failed ? "danger" : "quiet"} icon="stop" onClick={() => nav("sessions")} />
       </section>
 
-      <section class="session-section">
-        <div class="section-head">
-          <div>
-            <h2>Sessions</h2>
-            <p class="section-note">{counts.running ? `${counts.running} verified process${counts.running === 1 ? "" : "es"} running now.` : "No verified agent process is running right now."}</p>
-          </div>
-          <div class="search-field">
-            <Icon name="search" size={15} />
-            <input type="search" value={query} placeholder="Search provider, project, id…" aria-label="Search sessions"
-              onInput={e => setQuery((e.target as HTMLInputElement).value)} />
-            {query && <button aria-label="Clear search" onClick={() => setQuery("")}><Icon name="x" size={13} /></button>}
-          </div>
-        </div>
+      <section class="ops-grid" aria-label="Operational state">
+        <RecoveryFocus session={recovery} now={now} nav={nav} autoResume={health?.supervision.autoResume} />
 
-        <div class="filter-bar" role="tablist" aria-label="Session filters">
-          {FILTERS.map(f => {
-            const count = countsFor(f.id);
-            return (
-              <button key={f.id} role="tab" aria-selected={filter === f.id} class={"filter-btn" + (filter === f.id ? " active" : "")}
-                onClick={() => { setFilter(f.id); setSelected(new Set()); }}>
-                {f.label}{count > 0 && <span>{count}</span>}
-              </button>
-            );
-          })}
-          <span class="filter-spacer" />
-          {filter === "history" && selectableHistory.length > 0 && (
-            <button class="btn sm" disabled={!selected.size} onClick={() => void archiveSelected()}>
-              <Icon name="archive" size={13} />Archive selected ({selected.size})
-            </button>
+        <div class="attention-panel">
+          <div class="section-label">
+            <span><Icon name="alert" size={14} />Needs attention</span>
+            <span class="section-count">{attention.length}</span>
+          </div>
+          {attention.length === 0 ? (
+            <div class="quiet-state">
+              <span class="quiet-mark"><Icon name="shield" size={18} /></span>
+              <div><b>Nothing needs you</b><p>No parked sessions, approval prompts, or budget conflicts.</p></div>
+            </div>
+          ) : (
+            <div class="attention-list">
+              {attention.slice(0, 4).map(s => (
+                <button class="attention-item" key={s.id} onClick={() => nav("session", s.id)}>
+                  <span class={"attention-mark state-" + s.state}><Icon name={s.status?.needsKind === "budget" ? "clock" : s.status?.needsKind === "identity" ? "alert" : "pause"} size={14} /></span>
+                  <span class="attention-copy">
+                    <b>{providerName(s.provider, s.displayName)} <span>{projectName(s.workspace)}</span></b>
+                    <small>{s.status?.recoveryNote ?? s.stateReason ?? "Open the session for the exact reason."}</small>
+                  </span>
+                  <Icon name="chevron" size={14} />
+                </button>
+              ))}
+              {attention.length > 4 && <button class="link-btn attention-more" onClick={() => nav("sessions")}>+{attention.length - 4} more needing attention</button>}
+            </div>
           )}
         </div>
+      </section>
 
-        {visible.length === 0 ? (
-          <EmptyState icon={sessions.length ? "search" : "terminal"} title={sessions.length ? "No matching sessions" : "No sessions yet"}>
+      <section class="agent-section">
+        <div class="section-head">
+          <div>
+            <h2>Live agents</h2>
+            <p class="section-note">{running.length ? "Verified by OS process identity, not by a stale state label." : "No verified agent process is running right now."}</p>
+          </div>
+          <button class="link-btn" onClick={() => nav("sessions")}>Open workspace <Icon name="chevron" size={12} /></button>
+        </div>
+        {running.length === 0 ? (
+          <EmptyState icon="terminal" title="No live agent">
             {sessions.length
-              ? <>Try a different filter or clear the search.</>
-              : <>Launch a native provider terminal under <b>New session</b>, or run <span class="mono">limitless codex</span> from a project directory.</>}
-            {!sessions.length && <button class="btn primary" onClick={() => nav("launcher")}><Icon name="plus" size={15} />Open a session</button>}
+              ? "Scheduled recovery and history remain available in Sessions."
+              : <>Run <span class="mono">limitless codex</span> in a project, or open a native terminal from New session.</>}
+            <button class="btn" onClick={() => nav("launcher")}><Icon name="terminal" size={14} />Open a terminal</button>
           </EmptyState>
         ) : (
-          <div class="session-list">
-            {visible.map(s => (
-              <SessionRow key={s.id} s={s} now={now} nav={nav} ui={ui}
-                selectable={filter === "history" && isHistory(s) && !isRunning(s) && !s.archivedAtMs}
-                selected={selected.has(s.id)} toggle={() => toggle(s.id)} />
-            ))}
+          <div class="agent-grid">
+            {running.slice(0, 3).map(s => <AgentCard key={s.id} s={s} now={now} nav={nav} />)}
           </div>
         )}
       </section>
 
-      {health && (
-        <details class="runtime-card">
-          <summary>
-            <span><Icon name="database" size={15} />Runtime identity</span>
-            <span>{health.profile === "isolated" ? "Isolated profile" : "Default profile"} · {health.totalSessions ?? 0} persisted sessions</span>
-          </summary>
-          <dl class="facts">
-            <dt>Daemon</dt><dd>pid {health.daemonPid} · v{health.version ?? "unknown"}</dd>
-            <dt>Control plane</dt><dd>127.0.0.1:{health.uiPort ?? "?"}</dd>
-            <dt>State database</dt><dd>{health.statePath ?? "unknown"} · {health.db.ok ? "healthy" : "degraded"}</dd>
-            <dt>Configuration</dt><dd>{health.configPath || "(default)"}</dd>
-            <dt>Executable</dt><dd>{health.daemonExecutable ?? "unknown"}</dd>
-            <dt>Daemon script</dt><dd>{health.daemonScript ?? "—"}</dd>
-          </dl>
-          {health.profile === "isolated" && (
-            <div class="banner banner-warn"><Icon name="alert" size={16} /><div><b>This is an isolated state database.</b> Sessions and counts here are temporary and will not appear in the default CLI profile.</div></div>
-          )}
-        </details>
-      )}
+      <section class="recent-section">
+        <div class="section-head">
+          <div><h2>Recent work</h2><p class="section-note">The latest active sessions, with their real readiness state.</p></div>
+          <button class="link-btn" onClick={() => nav("sessions")}>All sessions <Icon name="chevron" size={12} /></button>
+        </div>
+        {recent.length === 0 ? (
+          <EmptyState icon="activity" title="No active session history">New sessions appear here as soon as a provider terminal registers.</EmptyState>
+        ) : (
+          <div class="session-list">
+            {recent.map(s => <SessionRow key={s.id} s={s} now={now} nav={nav} ui={ui} selectable={false} selected={false} toggle={() => {}} />)}
+          </div>
+        )}
+      </section>
+
+      {health && <RuntimeCard health={health} />}
     </div>
   );
 }
@@ -158,137 +133,93 @@ function Metric(props: { label: string; value: number; tone: string; icon: Param
   );
 }
 
-function SessionRow(props: {
-  s: SessionRecord; now: number; nav: Nav;
-  ui: ReturnType<typeof useUI>; selectable: boolean; selected: boolean; toggle: () => void;
-}) {
-  const { s, nav, ui } = props;
-  const status = s.status;
-  const model = modelFromArgs(s.adapterArgs);
-  const needs = status?.needsUser && !TERMINAL.has(s.state);
-  const canStop = !TERMINAL.has(s.state) && s.state !== "PAUSED";
-  const canArchive = !isRunning(s) && !s.status?.archived && ![
-    "INITIALIZING", "RUNNING", "RESUMING", "CHECKING_AVAILABILITY", "RATE_LIMITED", "WAITING_FOR_RESET",
-  ].includes(s.state);
-  const readiness = status?.readiness;
-  const [busy, setBusy] = useState<string | null>(null);
+function RecoveryFocus(props: { session?: SessionRecord; now: number; nav: Nav; autoResume?: boolean }) {
+  const { session: s, now, nav } = props;
+  if (!s) {
+    return (
+      <section class="recovery-focus idle">
+        <div class="section-label"><span><Icon name="clock" size={14} />Next recovery</span><span class="policy-tag">{props.autoResume ? "Auto recovery on" : "Manual"}</span></div>
+        <div class="recovery-idle">
+          <span class="recovery-glyph"><Icon name="shield" size={22} /></span>
+          <div><b>No recovery scheduled</b><p>When a provider reports a genuine quota interruption, the exact conversation and its wake plan appear here.</p></div>
+        </div>
+        <div class="recovery-actions">
+          <button class="btn" onClick={() => nav("sessions")}>Review sessions</button>
+        </div>
+      </section>
+    );
+  }
 
-  const act = async (action: "pause" | "resume" | "cancel" | "archive", e: MouseEvent) => {
-    e.stopPropagation();
-    if (busy) return;
-    if (action === "cancel" || action === "pause") {
-      const ok = await ui.confirm(action === "cancel" ? {
-        title: "Cancel this session?",
-        body: <><p>This explicitly terminates the supervised process tree and marks the session <b>CANCELLED</b>. The provider conversation remains in the provider's own history, but recovery will stop.</p><p class="hint">Use <b>Stop supervision</b> instead if you want the session to remain resumable.</p></>,
-        confirmLabel: "Cancel session", danger: true,
-      } : {
-        title: "Stop supervision?",
-        body: <><p>The supervised agent process will be stopped and its wake timer cancelled. The session remains <b>PAUSED</b> and can be resumed later with the same conversation.</p></>,
-        confirmLabel: "Stop supervision",
-      });
-      if (!ok) return;
-    }
-    setBusy(action);
-    try {
-      const result = action === "archive" ? await api.archive(s.id) : await api.act(s.id, action);
-      ui.notify("ok", result.detail);
-    } catch (err) {
-      ui.notify("err", errorText(err));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const copy = async (text: string) => {
-    try { await copyText(text); ui.notify("ok", "Copied. No process was touched."); }
-    catch (e) { ui.notify("err", errorText(e)); }
-  };
-
+  const left = s.nextWakeAtMs !== undefined ? s.nextWakeAtMs - now : 0;
+  const reset = s.status?.providerResetAtMs ?? s.resetAtMs;
+  const budget = s.budgetExpiresAtMs;
+  const armed = s.status?.recoveryArmed === true;
   return (
-    <article class={"session-row" + (props.selected ? " selected" : "") + (needs ? " needs" : "")}>
-      {props.selectable && (
-        <label class="row-check" onClick={e => e.stopPropagation()}>
-          <input type="checkbox" checked={props.selected} onChange={props.toggle} aria-label={`Select ${s.displayName} session`} />
-        </label>
-      )}
-      <button class="session-open" onClick={() => nav("session", s.id)}>
-        <span class="provider-glyph" aria-hidden="true">{providerGlyph(s.provider)}</span>
-        <span class="session-title">
-          <span class="session-name">{providerName(s.provider, s.displayName)} <span class="project-tail">{projectName(s.workspace)}</span></span>
-          <span class="session-sub">
-            <span class="mono">{s.id.slice(0, 8)}</span>
-            {model && <> · {model}</>}
-            {status?.agentRunning && <span class="process-live"><span class="pulse" />process {status.childPid ? `pid ${status.childPid}` : "running"}</span>}
-          </span>
-        </span>
-        <span class="session-state">
-          <StateBadge state={s.state} />
-          {readiness && <ReadinessBadge readiness={readiness} />}
-        </span>
-        <span class="session-next">
-          <span>{nextSummary(s, props.now)}</span>
-          <small>{s.status?.recoveryArmed ? `${s.resumeCount} resume${s.resumeCount === 1 ? "" : "s"} · ${s.retryCount} retr${s.retryCount === 1 ? "y" : "ies"}` : lastActivity(s)}</small>
-        </span>
-        <span class="session-chevron"><Icon name="chevron" size={15} /></span>
-      </button>
-
-      <div class="session-actions" onClick={e => e.stopPropagation()}>
-        {needs && readiness !== "waiting-original-tui" && (
-          <button class="btn sm primary" disabled={!!busy} onClick={e => void act("resume", e)} title="Resume this exact conversation now">
-            <Icon name="play" size={12} />Resume
-          </button>
-        )}
-        {canStop && <IconAction label="Stop supervision" icon="pause" busy={busy === "pause"} onClick={e => void act("pause", e)} />}
-        <IconAction label="Copy reconnect command" icon="copy" onClick={e => { e.stopPropagation(); void copy(`limitless resume ${s.id}`); }} />
-        {canArchive && <IconAction label="Archive from active list" icon="archive" busy={busy === "archive"} onClick={e => void act("archive", e)} />}
-        {!TERMINAL.has(s.state) && <IconAction label="Cancel session" icon="x" danger busy={busy === "cancel"} onClick={e => void act("cancel", e)} />}
+    <section class={"recovery-focus" + (armed ? " armed" : " blocked")}>
+      <div class="section-label">
+        <span><Icon name="clock" size={14} />Next recovery</span>
+        <span class={"policy-tag " + (armed ? "ok" : "warn")}>{armed ? "Recovery armed" : "Needs review"}</span>
       </div>
-    </article>
+      <button class="recovery-identity" onClick={() => nav("session", s.id)}>
+        <span class="provider-glyph large">{providerGlyph(s.provider)}</span>
+        <span><b>{providerName(s.provider, s.displayName)} <em>{projectName(s.workspace)}</em></b><small>{s.id.slice(0, 8)} · {nextSummary(s, now)}</small></span>
+        <Icon name="chevron" size={15} />
+      </button>
+      <div class="recovery-count">
+        <b>{shortCountdown(left)}</b>
+        <span>{s.status?.estimatedNextCheck ? "until the next estimated check" : "until the provider-safe wake"}</span>
+      </div>
+      <div class="recovery-meta">
+        <div><span>Provider reset</span><b>{fmtDateTime(reset)}</b></div>
+        <div><span>Local supervision cap</span><b>{fmtDateTime(budget)}</b></div>
+      </div>
+      {!armed && s.status?.recoveryNote && <p class="recovery-note">{s.status.recoveryNote}</p>}
+      <div class="recovery-actions">
+        <button class="btn primary" onClick={() => nav("session", s.id)}>Review plan <Icon name="chevron" size={13} /></button>
+        <ReadinessBadge readiness={s.status?.readiness} />
+      </div>
+    </section>
   );
 }
 
-function IconAction(props: {
-  label: string; icon: Parameters<typeof Icon>[0]["name"]; onClick: (e: MouseEvent) => void;
-  busy?: boolean; danger?: boolean;
-}) {
+function AgentCard(props: { s: SessionRecord; now: number; nav: Nav }) {
+  const { s, now, nav } = props;
   return (
-    <button class={"icon-btn" + (props.danger ? " danger" : "")} title={props.label} aria-label={props.label} disabled={props.busy} onClick={props.onClick}>
-      <Icon name={props.busy ? "refresh" : props.icon} size={14} class={props.busy ? "spin" : undefined} />
+    <button class="agent-card" onClick={() => nav("session", s.id)}>
+      <span class="agent-card-head">
+        <span class="provider-glyph">{providerGlyph(s.provider)}</span>
+        <span class="agent-name"><b>{providerName(s.provider, s.displayName)}</b><small>{projectName(s.workspace)}</small></span>
+        <span class="agent-live"><span class="pulse" />Live</span>
+      </span>
+      <span class="agent-card-foot">
+        <span><span class="mono">{s.id.slice(0, 8)}</span>{s.status?.childPid ? ` · pid ${s.status.childPid}` : ""}</span>
+        <span>{s.nextWakeAtMs ? nextSummary(s, now) : lastActivity(s)}</span>
+      </span>
     </button>
   );
 }
 
-function nextSummary(s: SessionRecord, now: number): string {
-  if (s.status?.readiness === "waiting-original-tui") return "Waiting for the original TUI to exit";
-  if (s.state === "WAITING_FOR_RESET" && s.nextWakeAtMs) {
-    if (s.status && !s.status.recoveryArmed) return s.status.recoveryNote;
-    const left = s.nextWakeAtMs - now;
-    if (left > 0) {
-      const estimated = s.resetBasis === "conservative-policy" || s.status?.estimatedNextCheck;
-      return `${estimated ? "Estimated check" : "Continuation"} ${formatCountdown(left)}`;
-    }
-    return "Ready to continue";
-  }
-  if (s.state === "RUNNING") return "Agent is running normally";
-  if (s.state === "PAUSED") return "Supervision stopped";
-  if (s.status?.needsUser) return s.status.recoveryNote;
-  if (s.state === "COMPLETED") return "Task completed";
-  if (s.state === "CANCELLED") return "Explicitly cancelled";
-  return s.stateReason ?? "No next action";
-}
-
-function lastActivity(s: SessionRecord): string {
-  const reason = s.stateReason ?? "No recent event";
-  return reason.length > 86 ? reason.slice(0, 83) + "…" : reason;
-}
-
-function formatCountdown(ms: number): string {
-  const sec = Math.max(0, Math.ceil(ms / 1000));
-  if (sec < 60) return `in ${sec}s`;
-  const min = Math.floor(sec / 60);
-  if (min < 60) return `in ${min}m`;
-  const hrs = Math.floor(min / 60);
-  return `in ${hrs}h ${min % 60}m`;
+function RuntimeCard(props: { health: Health }) {
+  const { health } = props;
+  return (
+    <details class="runtime-card">
+      <summary>
+        <span><Icon name="database" size={15} />Runtime identity</span>
+        <span>{health.profile === "isolated" ? "Isolated profile" : "Default profile"} · {health.totalSessions ?? 0} persisted sessions</span>
+      </summary>
+      <dl class="facts">
+        <dt>Daemon</dt><dd>pid {health.daemonPid} · v{health.version ?? "unknown"}</dd>
+        <dt>Control plane</dt><dd>127.0.0.1:{health.uiPort ?? "?"}</dd>
+        <dt>State database</dt><dd>{health.statePath ?? "unknown"} · {health.db.ok ? "healthy" : "degraded"}</dd>
+        <dt>Configuration</dt><dd>{health.configPath || "(default)"}</dd>
+        <dt>Executable</dt><dd>{health.daemonExecutable ?? "unknown"}</dd>
+        <dt>Daemon script</dt><dd>{health.daemonScript ?? "—"}</dd>
+      </dl>
+      {health.profile === "isolated" && (
+        <div class="banner banner-warn"><Icon name="alert" size={16} /><div><b>This is an isolated state database.</b> Sessions and counts here are temporary and will not appear in the default CLI profile.</div></div>
+      )}
+    </details>
+  );
 }
 
 /* --------------------------------------------------------------- welcome */

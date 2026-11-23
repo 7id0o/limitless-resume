@@ -19,13 +19,15 @@ import { installLoginAutostart, uninstallLoginAutostart } from "../daemon/autost
 import { killTreePid } from "../supervisor/treeKill.ts";
 import { isPidAlive, MAX_BUDGET_EXTENSION_MS, type Store } from "../persist/store.ts";
 import { assessUnattendedBudget, DEFAULT_UNATTENDED_MAX_MS, effectiveUnattendedCapMs } from "../core/unattended.ts";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { confirmWithEof, createPrompter } from "./prompt.ts";
 import type { ProviderId } from "../detect/rules.ts";
 import { startResetTicker, statusBlock, watchRow } from "./resetDisplay.ts";
 import { runLaunchWizard, type WizardProvider } from "./wizard.ts";
 import { reconcileAll } from "../recovery/reconcile.ts";
 import { splitOwnershipDiagnostics } from "./ownershipDiagnostics.ts";
+import { buildSupportBundle } from "../ui/diagnostics.ts";
+import { deriveSessionStatus } from "../ui/sessionStatus.ts";
 import { VERSION } from "../core/version.ts";
 
 const PROVIDER_IDS = ["codex", "claude", "gemini", "opencode", "cursor", "copilot"] as const;
@@ -1053,6 +1055,57 @@ export function buildProgram(): Command {
     console.log(problems === 0 ? "doctor: no problems found" : `doctor: ${problems} problem(s) above — each lists a specific repair action; no data was modified or deleted`);
     if (problems > 0) process.exitCode = 1;
   });
+
+  program.command("diagnostics")
+    .description("write a sanitized support bundle (no prompts, argv, workspace paths, logs or credentials)")
+    .option("--out <path>", "write the JSON bundle to this file instead of stdout")
+    .action(async (opts: { out?: string }) => {
+      const { config } = loadConfig(program.opts().config);
+      const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile, true);
+      try {
+        const all = store.findSessions({ includeArchived: true });
+        const daemon = daemonStatus(config);
+        let db = { ok: true, detail: "sqlite probe completed" };
+        try { void store.findSessions(); } catch (e) { db = { ok: false, detail: (e as Error).message }; }
+        const sessions = all.map(rec => ({
+          ...rec,
+          status: deriveSessionStatus(rec, {
+            autoResume: config.autoResume,
+            manualOnly: config.manualOnly,
+            dryRun: config.dryRun,
+            noResetAutomatic: config.retry.autoResumeWithoutReset,
+            handoffOpenTui: config.resume.handoffOpenTui,
+            recoveryWindowMs: config.unattendedRecoveryWindowMs,
+          }, rec.detachPid ? isPidAlive(rec.detachPid) : false),
+        }));
+        const bundle = buildSupportBundle({
+          generatedAtMs: Date.now(),
+          version: VERSION,
+          daemonPid: daemon.running ? daemon.pid : undefined,
+          daemonRunning: daemon.running,
+          platform: process.platform,
+          arch: process.arch,
+          nodeVersion: process.versions.node,
+          uptimeSeconds: process.uptime(),
+          profile: "default",
+          database: db,
+          supervision: { autoResume: config.autoResume, manualOnly: config.manualOnly, dryRun: config.dryRun },
+          sessions,
+          activity: store.tailAudit(200),
+        });
+        const jsonText = JSON.stringify(bundle, null, 2) + "\n";
+        if (opts.out) {
+          const target = resolveHome(opts.out);
+          writeFileSync(target, jsonText, { encoding: "utf8", mode: 0o600 });
+          console.log(`sanitized diagnostics written to ${target}`);
+          console.log(`${bundle.counts.total} session(s), ${bundle.recentActivity.length} audit row(s), schema ${bundle.schema}`);
+        } else {
+          console.log(jsonText.trimEnd());
+        }
+      } finally {
+        store.close();
+      }
+    });
 
   program.command("providers").description("provider capability matrix (never a single blanket 'supported' badge)").action(async () => {
     // Probe the binary that is actually on PATH. The capability matrix records a

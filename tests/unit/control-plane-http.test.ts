@@ -126,9 +126,17 @@ describe("handoff nonce exchange", () => {
     expect(nonce).toBeTruthy();
     expect(nonce).not.toBe(token);
     const first = await fetch(base(`/auth?t=${nonce}`), { redirect: "manual" });
-    expect(first.status).toBe(307);
+    expect(first.status).toBe(200);
+    expect(first.headers.get("location")).toBeNull();
+    expect(first.headers.get("content-type")).toContain("text/html");
+    const handoffBody = await first.text();
+    expect(handoffBody).toContain("/api/health");
+    expect(handoffBody).toContain("location.replace(\"/\")");
+    expect(handoffBody).not.toContain(token);
+    expect(first.headers.get("content-security-policy")).toContain("script-src 'nonce-");
     const cookie = first.headers.get("set-cookie") ?? "";
     expect(cookie).toContain("HttpOnly");
+    expect(cookie).toContain("SameSite=Strict");
     expect(cookie).toContain(token);
     const second = await fetch(base(`/auth?t=${nonce}`), { redirect: "manual" });
     expect(second.status).toBe(403); // single use
@@ -383,6 +391,42 @@ describe("api surface", () => {
   it("provider diagnostics are discoverable", async () => {
     const j = (await (await fetch(base("/api/providers"), { headers: B() })).json()) as { providers: Array<Record<string, unknown>> };
     expect(Array.isArray(j.providers)).toBe(true);
+  });
+
+  it("activity exposes sanitized audit rows", async () => {
+    store.audit("diagnostic-probe", `workspace=${root} token=activity-secret-value`, "test");
+    const r = await fetch(base("/api/activity?limit=20"), { headers: B() });
+    expect(r.status).toBe(200);
+    const j = await r.json() as { activity: Array<{ action: string; detail?: string }> };
+    const row = j.activity.find(a => a.action === "diagnostic-probe")!;
+    expect(row.detail).toContain("***redacted***");
+    expect(row.detail).not.toContain("activity-secret-value");
+  });
+
+  it("diagnostics is a sanitized support bundle, not a state dump", async () => {
+    const id = sess();
+    store.updateSession(id, {
+      state: "WAITING_FOR_USER",
+      stateReason: `failed in ${root} token=diagnostic-secret-value`,
+      adapterArgs: ["--token", "ARGV-SECRET"],
+      sessionRef: "01a1fd2e-7cac-7772-b677-98e2d065e538",
+    });
+    store.audit("diagnostic-probe", `session=${id} workspace=${root} token=diagnostic-secret-value`, "test");
+    const r = await fetch(base("/api/diagnostics?download=1"), { headers: B() });
+    expect(r.status).toBe(200);
+    expect(r.headers.get("content-disposition")).toContain("attachment");
+    expect(r.headers.get("x-content-type-options")).toBe("nosniff");
+    const j = await r.json() as { schema: string; sessions: Array<Record<string, unknown>>; recentActivity: Array<{ detail?: string }> };
+    const serialized = JSON.stringify(j);
+    expect(j.schema).toBe("limitless-resume.support/1");
+    expect(serialized).not.toContain("ARGV-SECRET");
+    expect(serialized).not.toContain("diagnostic-secret-value");
+    expect(serialized).not.toContain(root);
+    expect(serialized).not.toContain(id);
+    expect(serialized).not.toContain("01a1fd2e-7cac-7772-b677-98e2d065e538");
+    expect(j.sessions.find(s => s.idPrefix === id.slice(0, 8))).toMatchObject({
+      provider: "codex", hasSessionRef: true, needsUser: true,
+    });
   });
 });
 
