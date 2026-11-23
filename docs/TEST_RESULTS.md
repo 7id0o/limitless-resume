@@ -1,5 +1,47 @@
 # Test results
 
+## Release candidate 1.0.0-rc.1 — 2026-11-23
+
+Environment: Windows 11 Pro, Git Bash, Node.js v22.19.0, Vitest 5.0.5, TypeScript 5.9.x. Installed providers: Codex 0.170.0, Claude Code 2.1.263, Gemini CLI 0.53.1, OpenCode 1.19.6. Cursor CLI and Copilot CLI are not installed.
+
+Final code commit under test: `3abc739` (`Build the CLI once before parallel E2E workers`). The documentation commit that follows changes only release evidence, not code.
+
+| Gate | Result |
+|---|---|
+| Backend typecheck | Pass |
+| UI typecheck | Pass |
+| Backend build | Pass |
+| UI bundle | Pass — 115,254 bytes (112.6 KiB) |
+| Full suite, run 1 | **64 files: 64 passed; 493 passed, 18 skipped, 0 failed; exit 0; 294.55 s** |
+| Full suite, run 2 | **64 files: 64 passed; 493 passed, 18 skipped, 0 failed; exit 0; 291.63 s** |
+| Full suite, run 3 | **64 files: 64 passed; 493 passed, 18 skipped, 0 failed; exit 0; 297.03 s** |
+| Focused prompt/security/version tests | Pass — 58/58 |
+| Production dependency audit | **0 vulnerabilities** (`npm audit --omit=dev --audit-level=moderate`) |
+| Package dry-run | Pass — 137 files, 2,929,314 bytes unpacked |
+| npm tarball | Pass — 137 files; no `.tmp`, `.git`, `node_modules` or Tauri `target` content. The final tarball is rebuilt and hashed after this documentation commit. |
+| NSIS installer | Pass — 1,971,048 bytes, product/file version 1.0.0-rc.1, unsigned |
+| Installer SHA-256 | `989275f0354366ca5dbc6714fc7c90ca30d3208cf3d2100cfa1c653a19a007ce` |
+| Installed desktop executable | 8,318,464 bytes; embedded version string `1.0.0-rc.1`; SHA-256 `5eae98c9dde51ac7a90c97bc853552e18f759695c7eda942ebbe72a2f4d1404c` |
+| Windows Sandbox lifecycle | **Pass** — Defender not enabled by the sandbox profile (not disabled by this test); install, launch, single instance, close-to-tray, reopen, uninstall and state preservation all verified |
+| Sandbox state preservation | Seed SHA-256 equals the pre-deploy backup SHA-256; integrity `ok` with 51 sessions and 3 waiting before and after uninstall; uninstall removed the executable and registry entry but not user state |
+| Live-install replacement | **Pass** — 1.0.0-rc.1 NSIS installed over 0.1.3; live daemon `pid 12344` was not restarted and still verifies its original start time |
+| Live state after UI replacement | Integrity `ok`; 51 sessions; three `WAITING_FOR_RESET` plans unchanged with reset `2026-11-23T16:45:00Z` and wake `2026-11-23T16:48:00Z`; live Codex TUI `pid 29848` preserved |
+| Pre-deployment backup | `C:\Users\kanto\.limitless-resume\backups\state-pre-1.0.0-rc.1-20261123.db`; 512,000 bytes; integrity `ok`; 51 sessions/3 waiting; SHA-256 `b2b8eff178975629b513d4c83bb7f9978c7523a756f4eebefe6161f8d6037880` |
+| Doctor (installed tree) | Pass — exit 0; daemon running as `pid 12344`; version matches; `autoResume=true` |
+| Natural scheduled recovery | **Pass** — timer fired at `2026-11-23T16:48:00Z` with `manual_wake=0` on all three plans; availability verified; two continuations delivered. `e85a64af` was confirmed by observed agent activity and completed at `16:48:31Z`; `33ab454a` is running as live `codex.exe` `pid 30312`; `7167b5ce` correctly remained `WAITING_FOR_USER` with its original TUI `pid 29848`, so the live terminal was not overwritten |
+| Desktop UI, installed build | Pass — compact capture at 1096×759 physical (864 CSS px), no horizontal viewport overflow, real control-plane data |
+| Route layout checks | Pass — all 8 routes at 1920, 1440, 1280 and 864 px; at 864 px every route measured `scrollWidth === 864` |
+| UI accessibility/console checks | Pass — 0 unlabeled buttons, 0 uncaught exceptions and 0 console errors across the captured light/dark set |
+| Auth first-load handoff | Pass — fresh cookie jar reaches `/api/health`, `/api/sessions` and `/api/stream` with HTTP 200 in about 75 ms; no blank authenticated shell |
+
+The full run prints the known Node `ExperimentalWarning: SQLite` and the node-pty `AttachConsole failed` cleanup message from its own ConPTY helper in this headless host. No child process survives and the installed daemon/UI path does not emit it. Vitest exited 0; nothing was skipped or weakened to obtain that result. The 18 skips are unchanged integration checks that require an unavailable/authenticated provider or explicit live-billing opt-in.
+
+### Known limitations at this candidate
+
+- The installer is **not Authenticode-signed**. SmartScreen may warn until a Windows signing certificate is available.
+- Cursor CLI and Copilot CLI are not installed, so their live-provider gates are unverified. Claude, Gemini and OpenCode live-provider coverage remains limited to the tests that do not require fresh paid quota.
+- The natural recovery evidence covers three Codex quota-paused sessions. Claude, Gemini, OpenCode, Cursor and Copilot quota-recovery paths were not all exercisable in this installation.
+
 ## Patch release 0.1.3 — 2026-11-23
 
 Environment: Windows 11 Pro, Git Bash, Node.js v22.19.0, Vitest 5.0.5, TypeScript 5.9.x.
