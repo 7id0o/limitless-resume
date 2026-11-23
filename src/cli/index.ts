@@ -25,6 +25,7 @@ import type { ProviderId } from "../detect/rules.ts";
 import { startResetTicker, statusBlock, watchRow } from "./resetDisplay.ts";
 import { runLaunchWizard, type WizardProvider } from "./wizard.ts";
 import { reconcileAll } from "../recovery/reconcile.ts";
+import { splitOwnershipDiagnostics } from "./ownershipDiagnostics.ts";
 import { VERSION } from "../core/version.ts";
 
 const PROVIDER_IDS = ["codex", "claude", "gemini", "opencode", "cursor", "copilot"] as const;
@@ -990,26 +991,30 @@ export function buildProgram(): Command {
     if (writableProbe) {
       try {
         const verdicts = writableProbe.ownershipVerdicts();
-        const dead = verdicts.filter(v => v.verdict === "owner-dead" || v.verdict === "owner-dead-same-pid");
-        const liveButUnresponsive = verdicts.filter(v => v.verdict === "owner-alive-stale");
-        if (dead.length > 0) {
-          warn(`${dead.length} dead-supervisor ownership record(s): sessions ${dead.map(v => v.sessionId.slice(0, 8)).join(", ")}`);
-          const deadPids = [...new Set(dead.map(v => v.pid))].join(", ");
+        const stateById = new Map(writableProbe.findSessions({ includeArchived: true }).map(s => [s.id, s.state]));
+        const { actionableDead, historicalDead, actionableLive, historicalLive } = splitOwnershipDiagnostics(verdicts, stateById);
+        if (actionableDead.length > 0) {
+          warn(`${actionableDead.length} dead-supervisor ownership record(s) on unfinished sessions: ${actionableDead.map(v => v.sessionId.slice(0, 8)).join(", ")}`);
+          const deadPids = [...new Set(actionableDead.map(v => v.pid))].join(", ");
           console.log(`  owner pid(s): ${deadPids}; repair: ensure no daemon/supervisor is running for these, then run \'limitless daemon start\' (recovery adopts them; nothing is deleted)`);
         }
-        if (liveButUnresponsive.length > 0) {
-          warn(`${liveButUnresponsive.length} session(s) supervised by a STILL-ALIVE but unresponsive supervisor (stale heartbeat): ${liveButUnresponsive.map(v => v.sessionId.slice(0, 8)).join(", ")}`);
-          for (const v of liveButUnresponsive.slice(0, 5)) console.log(`  owner pid ${v.pid}; last heartbeat ${Math.round((Date.now() - v.heartbeatAtMs) / 1_000)}s ago`);
+        if (actionableLive.length > 0) {
+          warn(`${actionableLive.length} unfinished session(s) supervised by a STILL-ALIVE but unresponsive supervisor (stale heartbeat): ${actionableLive.map(v => v.sessionId.slice(0, 8)).join(", ")}`);
+          for (const v of actionableLive.slice(0, 5)) console.log(`  owner pid ${v.pid}; last heartbeat ${Math.round((Date.now() - v.heartbeatAtMs) / 1_000)}s ago`);
           console.log("  repair: a live process must NOT be taken over automatically (duplicate-supervisor protection). Exit the hung supervisor (Ctrl+C) or cancel its session with `limitless cancel <id>`; once the owner process has exited, recovery adopts the session. If that pid is actually an UNRELATED process (the owner exited and its pid was reused), the session stays parked until that pid exits — check the pid before acting.");
         }
-        if (dead.length === 0 && liveButUnresponsive.length === 0) ok("ownership: no stale supervisor records");
+        const historical = [...historicalDead, ...historicalLive];
+        if (historical.length > 0) {
+          console.log(`- ownership: ${historical.length} historical record(s) on terminal sessions (completed/failed/cancelled: ${historical.map(v => v.sessionId.slice(0, 8)).join(", ")}) — harmless; rows retained, no repair needed`);
+        }
+        if (actionableDead.length === 0 && actionableLive.length === 0) ok("ownership: no stale supervisor records on unfinished sessions");
       } catch (e) { warn(`ownership probe failed: ${(e as Error).message}`); }
       // 8. Daemon status
       const d = daemonStatus(config);
       console.log(`${d.running ? `✓ daemon: RUNNING (pid ${d.pid})` : "- daemon: not running (start with: limitless daemon start)"}`);
       // 9. Duplicate supervisors for the SAME session (two pids claiming one session cannot persist, but report anomalies).
       try {
-        for (const s of writableProbe.findSessions()) {
+        for (const s of writableProbe.findSessions({ includeArchived: true })) {
           const owner = writableProbe.ownerInfo(s.id);
           if (owner && owner.pid === process.pid) console.log(`⚠ session ${s.id.slice(0, 8)} ownership row points at THIS doctor process (screen artifact from a test run) — harmless`);
         }
