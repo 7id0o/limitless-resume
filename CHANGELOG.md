@@ -2,6 +2,19 @@
 
 All notable changes are recorded here. The project follows semantic versioning for its public CLI and desktop UI.
 
+## 0.1.3 — 2026-11-23
+
+### Fixed
+
+- Interactive CLI confirmations now resolve on stdin EOF. `limitless budget` and `limitless setup` report that nothing was changed instead of terminating with an “unsettled top-level await” warning.
+- The budget confirmation explains how to complete the change with `--yes` when the input stream closes, without treating EOF as authorization.
+- The desktop confirmation dialog no longer steals focus back to its primary action on every one-second clock render. Tab and Shift+Tab stay inside the dialog, Escape cancels, and focus returns to the control that opened it.
+- Static UI serving uses a real path-boundary check instead of a raw string prefix, rejecting sibling-directory paths that share the root’s name.
+
+### Changed
+
+- The CLI version string and Codex app-server client identity now come from the single `src/core/version.ts` marker; the release consistency test fails if npm, Tauri, Cargo or the built marker disagree.
+
 ## 0.1.2 — 2026-11-22
 
 ### Changed

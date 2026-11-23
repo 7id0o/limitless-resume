@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { normalize, resolve, extname, join } from "node:path";
+import { normalize, resolve, extname, join, relative, isAbsolute } from "node:path";
 import { isPidAlive, type Store } from "../persist/store.ts";
 import type { SessionRecord } from "../core/types.ts";
 import { deriveSessionStatus } from "./sessionStatus.ts";
@@ -442,8 +442,10 @@ export function startControlPlane(
     const root = opts.staticDir;
     if (!root) { res.writeHead(404, { "content-type": "text/plain; charset=utf-8" }); res.end("UI static files not configured"); return; }
     const rel = path === "/" ? "index.html" : path.slice(1);
-    let target = normalize(join(resolve(root), rel));
-    if (!target.startsWith(resolve(root))) { res.writeHead(403, { "content-type": "text/plain; charset=utf-8" }); res.end("forbidden"); return; }
+    const rootResolved = resolve(root);
+    const candidate = resolveStaticTarget(rootResolved, rel);
+    if (!candidate) { res.writeHead(403, { "content-type": "text/plain; charset=utf-8" }); res.end("forbidden"); return; }
+    let target = candidate;
     if (!existsSync(target) || !statSync(target).isFile()) {
       // SPA fallback ONLY for navigational requests without a file extension;
       // a missing asset (.js/.css/...) must 404, never masquerade as index.html.
@@ -498,6 +500,22 @@ export function startControlPlane(
       });
     });
   });
+}
+
+/**
+ * Resolve a static request against the UI root, rejecting any path that escapes
+ * it. A raw `startsWith` check is insufficient: `C:\app\ui-secret` starts with
+ * `C:\app\ui` even though it is a sibling. `relative()` gives the boundary
+ * check Windows and POSIX both understand.
+ */
+export function resolveStaticTarget(root: string, rel: string): string | undefined {
+  const base = resolve(root);
+  const target = normalize(join(base, rel));
+  const relToRoot = relative(base, target);
+  if (relToRoot === "" || isAbsolute(relToRoot) || relToRoot === ".." || relToRoot.startsWith(`..${process.platform === "win32" ? "\\" : "/"}`)) {
+    return target === base ? target : undefined;
+  }
+  return target;
 }
 
 function fail(res: ServerResponse, e: unknown, log: ((line: string) => void) | undefined, ctxPath: string): void {

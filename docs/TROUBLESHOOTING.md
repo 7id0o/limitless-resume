@@ -202,6 +202,12 @@ To cover the provider-safe wake and the configured local recovery window, review
 limitless budget <id> --cover-reset
 ```
 
+If the confirmation prompt cannot read an answer (for example, the input stream closed), re-run with the exact non-interactive authorization after reviewing the deadlines:
+
+```bash
+limitless budget <id> --cover-reset --yes
+```
+
 A custom local extension is also available:
 
 ```bash

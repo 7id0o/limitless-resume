@@ -172,16 +172,54 @@ function NavItem(props: { page: Page; current: Page; nav: Nav; icon: Parameters<
 
 function ConfirmDialog(props: { options: ConfirmOptions; close: (ok: boolean) => void }) {
   const primary = useRef<HTMLButtonElement>(null);
+  const dialog = useRef<HTMLDivElement>(null);
+  // Keep the latest callback without re-running the mount effect. App's clock
+  // re-renders every second; depending on the inline `close` prop would steal
+  // focus back to the primary action and break keyboard navigation.
+  const closeRef = useRef(props.close);
+  closeRef.current = props.close;
+
   useEffect(() => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     primary.current?.focus();
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") props.close(false); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeRef.current(false);
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const root = dialog.current;
+      if (!root) return;
+      const focusable = Array.from(root.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ));
+      if (focusable.length === 0) return;
+      const first = focusable[0]!;
+      const last = focusable[focusable.length - 1]!;
+      if (!root.contains(document.activeElement)) {
+        e.preventDefault();
+        first.focus();
+        return;
+      }
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [props]);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      if (previous?.isConnected) previous.focus();
+    };
+  }, []);
 
   return (
     <div class="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) props.close(false); }}>
-      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+      <div ref={dialog} class="modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
         <div class={"modal-icon " + (props.options.danger ? "danger" : "")}><Icon name={props.options.danger ? "alert" : "shield"} size={18} /></div>
         <h2 id="confirm-title">{props.options.title}</h2>
         <div class="modal-body">{props.options.body}</div>

@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { Store } from "../../src/persist/store.ts";
-import { startControlPlane, applySettings, type ControlPlaneDeps } from "../../src/ui/controlPlane.ts";
+import { startControlPlane, applySettings, resolveStaticTarget, type ControlPlaneDeps } from "../../src/ui/controlPlane.ts";
 import { loadConfig, saveConfig, type AppConfig } from "../../src/config/config.ts";
 
 let root: string;
@@ -420,6 +420,14 @@ describe("sse", () => {
     ctrl.abort();
     expect(buf).toContain("event: sessions-changed");
   }, 15_000);
+});
+
+describe("static path boundary", () => {
+  it("rejects a sibling directory that shares the UI root prefix", () => {
+    const uiRoot = join(root, "ui");
+    expect(resolveStaticTarget(uiRoot, "app.js")).toBe(join(uiRoot, "app.js"));
+    expect(resolveStaticTarget(uiRoot, join("..", "ui-secret", "secret.txt"))).toBeUndefined();
+  });
 });
 
 describe("applySettings policy", () => {

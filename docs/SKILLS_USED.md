@@ -2,6 +2,17 @@
 
 `.agents/` is present at the repository root with **1,416 installed `SKILL.md` files**. There is no project-level `AGENTS.md` or `CLAUDE.md`. The library is broad and mostly unrelated to this product, so skills were selected by domain relevance and read before implementation; unrelated skills were not applied.
 
+## Reliability patch (2026-11-23)
+
+| Skill | How it changed the implementation |
+|---|---|
+| `nodejs-best-practices` | Treated stdin EOF as a real terminal state: the confirmation promise resolves deterministically, never an unresolved top-level await. Kept the control write behind an explicit authorization boundary. |
+| `typescript-expert` | Added a small typed `Prompter` surface with a tri-state `Confirmation`, reused it across budget/setup, and removed duplicated readline code. Runtime, CLI and Codex client versions now derive from one marker. |
+| `windows-shell-reliability` | Kept Windows terminal/argv/path quoting intact and checked the NSIS artifact’s version and Authenticode status with PowerShell without installing it over the live build. |
+| `test-driven-development` | Added focused regression coverage for stdin closure, static path boundaries and release-version drift; the full suite was rerun after all changes. The prompt tests exercise the missing-EOF behavior that the old implementation could not settle. |
+
+The static-path fix also came from the project’s security review discipline: a `startsWith` prefix is not a directory boundary on Windows. It now uses `relative()` and rejects path escapes.
+
 ## Materially contributed
 
 | Skill | How it changed the implementation |
