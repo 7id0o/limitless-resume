@@ -19,11 +19,12 @@ The tree under test is the rc.2 release commit. The live profile was not changed
 | Provider probe timing | Cold 5.23 s, cached 0.0024 s, forced refresh 6.01 s (same daemon, same profile) |
 | Production dependency audit | **0 vulnerabilities** (`npm audit --omit=dev --audit-level=moderate`) |
 | Package dry-run | Pass — 141 files, `limitless-resume-1.0.0-rc.2.tgz` |
-| NSIS installer | Pass — 1,974,388 bytes; product/file version `1.0.0-rc.2`; **not signed** (`NotSigned`) |
-| Installer SHA-256 | `d80c1fd227c710c96e9e9163dbcfc375cc76d117462697a4cde6f0f5523ac317` |
-| Built desktop executable | 8,320,512 bytes; version `1.0.0-rc.2`; SHA-256 `8eed98e9da678b5a281fbf19c97bb26f0cd747d478e35cd34f7b571bd5ed22ed` |
-| Installed desktop executable | 8,320,512 bytes; version `1.0.0-rc.2`; SHA-256 `cb8bc1b5a9647bc06d070a5aa1c80cb6277262f535246f56b3cf2d085c0fcdd3` |
+| NSIS installer (final build) | Pass — 1,971,722 bytes; product/file version `1.0.0-rc.2`; **not signed** (`NotSigned`) |
+| Installer SHA-256 | `a9b96fff6b8fd959268963a4f23de4c4d4088c38d82540fc6e11af587a08a34c` |
+| Built desktop executable | 8,320,512 bytes; version `1.0.0-rc.2`; SHA-256 `17a7036eaffe9e2ebb13d5b2852c4acd0538d2a06908b6d78d1ec7f5402fc06a` |
+| Installed desktop executable | 8,320,512 bytes; version `1.0.0-rc.2`; SHA-256 `fb64f58e2f8460b00129b89f41cc022f215b21f2a8d6b9dd38b1ac3f37e4df2b` |
 | Installer replacement | **Pass** — silent install over rc.1 returned exit 0; installed binary reports rc.2 |
+| Uninstall lifecycle | **Pass** — silent uninstall exit 0; install directory and executable removed; `state.db` and `config.json` SHA-256 unchanged; silent reinstall exit 0 and rc.2 restored |
 | Installed desktop UI | Pass — 1096×759 physical window (864 CSS px); `scrollWidth 849 < 864`, no horizontal overflow; real live daemon data; `Auto recovery` and `Guard off` pills visible; Providers shows 4 installed of 6 adapters |
 | User state after install | Integrity `ok`; 54 sessions before and after; 0 missing session IDs; one `WAITING_FOR_USER` plan became `PAUSED` when the supervisor reconciled a host-rebooted owner, and no session was resumed or deleted. Pre-install copy SHA-256 `0d33934445fb184dce7c1f7f5d040d2b5115394f09f4e9906667a939cadac175` |
 | Browser UI capture set | Pass — 13 captures at 1440, 1920 and 1280 px; no horizontal overflow at any width; 0 unlabeled buttons and one `h1` on the audited Overview; skip link present |
