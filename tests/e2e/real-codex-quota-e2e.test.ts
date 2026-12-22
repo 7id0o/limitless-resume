@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, appendFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
@@ -23,7 +23,7 @@ import { acquireConsoleLease, releaseConsoleLease } from "./console-lease.ts";
 const projectRoot = fileURLToPath(new URL("../..", import.meta.url));
 const BIN = join(projectRoot, "bin", "limitless.mjs");
 const FAKE_SERVER = fileURLToPath(new URL("../fixtures/fake-openai-quota.cjs", import.meta.url));
-const CODEX_EXE = join(process.env.LOCALAPPDATA ?? "C:\\Users\\kanto\\AppData\\Local", "Programs", "OpenAI", "Codex", "bin", "codex.exe");
+const CODEX_EXE = join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "Programs", "OpenAI", "Codex", "bin", "codex.exe");
 const RESUMED = "LIMITLESS_E2E_RESUMED";
 const PROMPT = "hello from the real codex e2e probe";
 const SKIP =

@@ -66,7 +66,7 @@ Final code commit under test: `3abc739` (`Build the CLI once before parallel E2E
 | Sandbox state preservation | Seed SHA-256 equals the pre-deploy backup SHA-256; integrity `ok` with 51 sessions and 3 waiting before and after uninstall; uninstall removed the executable and registry entry but not user state |
 | Live-install replacement | **Pass** — 1.0.0-rc.1 NSIS installed over 0.1.3; live daemon `pid 12344` was not restarted and still verifies its original start time |
 | Live state after UI replacement | Integrity `ok`; 51 sessions; three `WAITING_FOR_RESET` plans unchanged with reset `2026-11-23T16:45:00Z` and wake `2026-11-23T16:48:00Z`; live Codex TUI `pid 29848` preserved |
-| Pre-deployment backup | `C:\Users\kanto\.limitless-resume\backups\state-pre-1.0.0-rc.1-20261123.db`; 512,000 bytes; integrity `ok`; 51 sessions/3 waiting; SHA-256 `b2b8eff178975629b513d4c83bb7f9978c7523a756f4eebefe6161f8d6037880` |
+| Pre-deployment backup | `%USERPROFILE%\.limitless-resume\backups\state-pre-1.0.0-rc.1-20261123.db`; 512,000 bytes; integrity `ok`; 51 sessions/3 waiting; SHA-256 `b2b8eff178975629b513d4c83bb7f9978c7523a756f4eebefe6161f8d6037880` |
 | Doctor (installed tree) | Pass — exit 0; daemon running as `pid 12344`; version matches; `autoResume=true` |
 | Natural scheduled recovery | **Pass** — timer fired at `2026-11-23T16:48:00Z` with `manual_wake=0` on all three plans; availability verified; two continuations delivered. `e85a64af` was confirmed by observed agent activity and completed at `16:48:31Z`; `33ab454a` is running as live `codex.exe` `pid 30312`; `7167b5ce` correctly remained `WAITING_FOR_USER` with its original TUI `pid 29848`, so the live terminal was not overwritten |
 | Desktop UI, installed build | Pass — compact capture at 1096×759 physical (864 CSS px), no horizontal viewport overflow, real control-plane data |
@@ -102,7 +102,7 @@ Environment: Windows 11 Pro, Git Bash, Node.js v22.19.0, Vitest 5.0.5, TypeScrip
 | Sandbox installer lifecycle | Pass — install, launch against copied state, single instance, close-to-tray, reopen, uninstall; state DB preserved |
 | Live-install replacement | **Pass** — 0.1.3 NSIS installed over 0.1.2; daemon `pid 12344` and the installed desktop UI both report 0.1.3 |
 | Live state after deployment | Integrity `ok`, 51 sessions; three `WAITING_FOR_RESET` plans unchanged at wake `2026-11-23T16:48:00Z`; one live Codex TUI preserved (`pid 29848`) |
-| Pre-deployment backup | `C:\Users\kanto\.limitless-resume\backups\state-pre-0.1.3-deploy-20261123.db`; integrity `ok`; SHA-256 `713b6c41cbe83b9eca5f011afb0f812f0bc27e2fcd00d5cfe2697d62e9c2d3cf` |
+| Pre-deployment backup | `%USERPROFILE%\.limitless-resume\backups\state-pre-0.1.3-deploy-20261123.db`; integrity `ok`; SHA-256 `713b6c41cbe83b9eca5f011afb0f812f0bc27e2fcd00d5cfe2697d62e9c2d3cf` |
 | Doctor (final tree) | Pass — exit 0; 13 dead-owner rows belong to cancelled sessions and are reported as terminal-session history, with no rows deleted |
 
 New regressions:

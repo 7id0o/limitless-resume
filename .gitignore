@@ -33,3 +33,6 @@ smoke-out.log
 # OS metadata
 .DS_Store
 Thumbs.db
+
+# Local verification artifacts
+.tmp-*/
