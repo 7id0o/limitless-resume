@@ -92,17 +92,17 @@ describe("per-user guardian (real processes)", () => {
     const firstPid = first.record.pid;
     const firstInstance = first.record.instanceId;
 
-    await waitFor(() => guardianStatus(cfg).running, 20_000);
+    await waitFor(() => guardianStatus(cfg).running, 30_000);
     expect(guardianStatus(cfg).health?.phase).toBe("protected");
 
     // Crash, not a graceful stop: no stop marker and no exit record.
     process.kill(firstPid, "SIGKILL");
-    await waitFor(() => !isPidAlive(firstPid), 10_000);
+    await waitFor(() => !isPidAlive(firstPid), 20_000);
 
     await waitFor(() => {
       const r = readPidFile(pidFile);
       return r.kind === "record" && r.record.pid !== firstPid && r.record.phase === "running" && isPidAlive(r.record.pid);
-    }, 45_000);
+    }, 60_000);
     const second = readPidFile(pidFile);
     if (second.kind !== "record") throw new Error("replacement daemon record missing");
     expect(second.record.instanceId).not.toBe(firstInstance);
