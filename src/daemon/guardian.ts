@@ -56,6 +56,12 @@ export function guardianStatus(config: AppConfig): {
   let rec: GuardianPidRecord | undefined;
   try { rec = JSON.parse(readFileSync(paths.guardianPid, "utf8")) as GuardianPidRecord; } catch { /* absent/corrupt */ }
   if (!rec || rec.v !== 1 || !Number.isInteger(rec.pid) || rec.pid <= 0) {
+    if (health?.phase === "manual-stop") {
+      return { running: false, health, detail: "guardian stopped after a manual daemon stop" };
+    }
+    if (health?.phase === "stopped") {
+      return { running: false, health, detail: "guardian was stopped explicitly" };
+    }
     return { running: false, health, detail: "guardian has not run in this profile" };
   }
   if (rec.host !== hostname() || rec.bootId !== currentBootId()) {

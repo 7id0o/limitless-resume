@@ -853,7 +853,7 @@ export function buildProgram(): Command {
     .action(() => {
       const load = loadConfig(program.opts().config);
       const config = load.config;
-      const r = installLoginAutostart(program.opts().config);
+      const r = installLoginAutostart(program.opts().config, config.background.logDir);
       console.log(r.ok ? `login autostart: ${r.detail}` : `login autostart could not be installed: ${r.detail}`);
       if (r.ok) {
         config.background.loginAutostart = true;
@@ -944,7 +944,7 @@ export function buildProgram(): Command {
         console.log("autoResume stays disabled — the supervisor will wait for `limitless resume <id>`.");
       }
       if (a2 === "y" || a2 === "yes") {
-        const r = installLoginAutostart(program.opts().config);
+        const r = installLoginAutostart(program.opts().config, config.background.logDir);
         console.log(r.ok ? `login autostart: ${r.detail}` : `login autostart could not be installed: ${r.detail}`);
         if (r.ok) {
           config.background.loginAutostart = true;

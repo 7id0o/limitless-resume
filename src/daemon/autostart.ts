@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 /**
  * Login autostart plumbing (spec Phase 3). ONLY installed when the user
@@ -42,9 +42,11 @@ function run(cmd: string, args: string[]): AutostartResult {
   return { ok, detail: ok ? detail : `${cmd} failed: ${detail || `exit ${r.status}`}` };
 }
 
-export function installLoginAutostart(configPath?: string): AutostartResult {
+export function installLoginAutostart(configPath?: string, logDir?: string): AutostartResult {
   const node = process.execPath;
   const bin = resolve(binPath());
+  const guardianLog = logDir ? resolve(logDir, "guardian.log") : undefined;
+  if (guardianLog) mkdirSync(dirname(guardianLog), { recursive: true });
   // A login entry runs from an OS-chosen working directory (System32 on
   // Windows). A relative --config would silently target the wrong profile.
   const absoluteConfig = configPath ? resolve(configPath) : undefined;
@@ -71,7 +73,9 @@ export function installLoginAutostart(configPath?: string): AutostartResult {
       const cmdPath = join(startupFolder(), "LimitlessResumeDaemon.cmd");
       const cmdLines = [
         "@echo off",
-        `"${node}" "${bin}"${absoluteConfig ? ` --config "${absoluteConfig}"` : ""} daemon guardian`,
+        // The logon entry has no console. Append the guardian's own diagnostics
+        // to the profile log so a logon failure can be diagnosed later.
+        `"${node}" "${bin}"${absoluteConfig ? ` --config "${absoluteConfig}"` : ""} daemon guardian${guardianLog ? ` >> "${guardianLog}" 2>&1` : ""}`,
       ].join("\r\n") + "\r\n";
       const vbs = `CreateObject("WScript.Shell").Run """${cmdPath}""", 0, False\r\n`;
       try {

@@ -12,7 +12,8 @@ All notable changes are recorded here. The project follows semantic versioning f
 
 ### Fixed
 
-- Windows login autostart falls back to a `.cmd` launcher plus a hidden VBS entry in the user Startup folder when a scheduled task cannot be created. Both use absolute config and binary paths.
+- Windows login autostart falls back to a `.cmd` launcher plus a hidden VBS entry in the user Startup folder when a scheduled task cannot be created. Both use absolute config and binary paths, and the launcher appends guardian output to `guardian.log` so a logon failure can be diagnosed.
+- `daemon status` now names the real guardian outcome after a manual stop instead of saying the guardian never ran.
 - The guardian records the daemon identity captured before a status check can remove a stale pid file, so a crash replacement starts instead of being blocked.
 - Provider probes are cached for 60 seconds and the Providers Refresh action forces a new probe. This removes the multi-second block that delayed the launcher and other API calls.
 - Control-plane requests time out after 20 seconds, and the launcher shows the error with a Retry action instead of an endless “Detecting…” state.
