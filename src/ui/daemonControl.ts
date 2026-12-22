@@ -9,6 +9,8 @@ import { capabilityMatrixFor } from "../providers/capabilities.ts";
 import { DEFAULT_CONFIG_PATH, type AppConfig, resolveHome } from "../config/config.ts";
 import { VERSION } from "../core/version.ts";
 import { installLoginAutostart, uninstallLoginAutostart } from "../daemon/autostart.ts";
+import { guardianStatus, startGuardian, stopGuardian } from "../daemon/guardian.ts";
+import { readLastExit } from "../daemon/lifecycleState.ts";
 import { startControlPlane, type ControlPlaneHandle, type RunSpecInput } from "./controlPlane.ts";
 
 /**
@@ -32,6 +34,11 @@ export async function startDaemonControlPlane(
   if (!config.ui.controlPlane.enabled) return undefined;
   const dir = controlDirFor(config);
   const effectiveConfigPath = resolveHome(configPath ?? DEFAULT_CONFIG_PATH);
+  // CLI probes are synchronous in the adapters, so each refresh blocks the
+  // daemon event loop. Serve a short-lived snapshot and probe only when it is
+  // missing, stale, or explicitly refreshed.
+  let providerCache: { atMs: number; data: Array<Record<string, unknown>> } | undefined;
+  const PROVIDER_CACHE_MS = 60_000;
   const launchTerminal = async (spec: RunSpecInput): Promise<{ ok: boolean; detail: string }> => {
     const adapter = listAdapters().find(a => a.id === spec.provider);
     if (!adapter) return { ok: false, detail: `unknown provider: ${spec.provider}` };
@@ -168,23 +175,24 @@ export async function startDaemonControlPlane(
         return { ok: false, detail: done.detail ?? `${action} failed in the owning supervisor` };
       }
     },
-    providerDiagnostics: async () => {
-      const out: Array<Record<string, unknown>> = [];
-      for (const a of listAdapters()) {
+    providerDiagnostics: async (refresh = false) => {
+      if (!refresh && providerCache && Date.now() - providerCache.atMs < PROVIDER_CACHE_MS) {
+        return providerCache.data;
+      }
+      const data = await Promise.all(listAdapters().map(async (a): Promise<Record<string, unknown>> => {
         const pc = config.providers[a.id];
         if (pc?.enabled === false) {
           const m = capabilityMatrixFor(a.id);
-          out.push({
+          return {
             provider: a.id, displayName: a.displayName, enabled: false, installed: false,
             note: "disabled in config", matrix: m?.capabilities, limitations: m?.limitations,
             evidence: m?.evidence, verifiedAt: m?.verifiedAt, docsUrl: m?.docsUrl,
-          });
-          continue;
+          };
         }
         try {
           const p = await a.probe(pc?.bin);
           const matrix = capabilityMatrixFor(a.id);
-          out.push({
+          return {
             provider: a.id,
             displayName: a.displayName,
             enabled: true,
@@ -199,17 +207,27 @@ export async function startDaemonControlPlane(
             evidence: matrix?.evidence,
             verifiedAt: matrix?.verifiedAt,
             docsUrl: matrix?.docsUrl,
-          });
+          };
         } catch (e) {
-          out.push({ provider: a.id, displayName: a.displayName, enabled: true, installed: false, error: e instanceof Error ? e.message : String(e) });
+          return { provider: a.id, displayName: a.displayName, enabled: true, installed: false, error: e instanceof Error ? e.message : String(e) };
         }
-      }
-      return out;
+      }));
+      providerCache = { atMs: Date.now(), data };
+      return data;
     },
     setLoginAutostart: async (enabled: boolean) => {
-      const r = enabled ? installLoginAutostart(effectiveConfigPath) : uninstallLoginAutostart();
-      log.info(`login autostart ${enabled ? "install" : "remove"} requested from the desktop UI`, { ok: r.ok });
-      return r;
+      if (enabled) {
+        const r = installLoginAutostart(effectiveConfigPath);
+        if (!r.ok) return r;
+        const g = startGuardian(config, { configPath: effectiveConfigPath });
+        log.info("login autostart installed and guardian ensured from the desktop UI", { guardianPid: g.pid, alreadyRunning: g.alreadyRunning });
+        if (!g.started && !g.alreadyRunning) return { ok: false, detail: `startup entry installed, but the guardian did not start: ${g.detail ?? "unknown"}` };
+        return { ok: true, detail: `${r.detail}; crash guardian ${g.alreadyRunning ? `already running (pid ${g.pid})` : `started (pid ${g.pid})`}` };
+      }
+      const g = await stopGuardian(config);
+      const r = uninstallLoginAutostart();
+      log.info("login autostart removed from the desktop UI", { ok: r.ok, guardianStopped: g.stopped });
+      return { ok: r.ok, detail: `${r.detail}${g.stopped ? "; crash guardian stopped" : ""}` };
     },
     daemonPid: () => process.pid,
     version: VERSION,

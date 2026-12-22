@@ -146,6 +146,18 @@ function App() {
             <span class={"policy-pill " + (health?.supervision.manualOnly ? "manual" : health?.supervision.autoResume ? "auto" : "manual")}>
               <span class="pulse" />{health?.supervision.manualOnly ? "Manual only" : health?.supervision.autoResume ? "Auto recovery" : "Recovery manual"}
             </span>
+            {health?.supervisor && (
+              <span
+                class={"policy-pill " + (health.supervisor.guardian.running ? "auto" : "manual")}
+                title={health.supervisor.guardian.running
+                  ? `Crash guardian pid ${health.supervisor.guardian.pid}. ${health.supervisor.guardian.detail ?? "It restarts the daemon only after an unexpected exit."}`
+                  : health.supervisor.guardian.installed
+                    ? `Login protection is enabled but inactive. ${health.supervisor.guardian.detail ?? ""}`
+                    : "Crash guardian is not installed. Enable it in Settings to recover automatically after a crash or Windows restart."}
+              >
+                <Icon name="shield" size={12} />{health.supervisor.guardian.running ? "Crash guard" : health.supervisor.guardian.installed ? "Guard offline" : "Guard off"}
+              </span>
+            )}
             <span class="topbar-clock">{new Date(now).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
             <button class="icon-btn" aria-label="Refresh data" title="Refresh data" onClick={refresh}><Icon name="refresh" size={15} /></button>
           </div>

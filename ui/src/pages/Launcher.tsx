@@ -34,9 +34,12 @@ export function Launcher(props: { sessions: SessionRecord[]; nav: Nav }) {
   const [retryLimit, setRetryLimit] = useState("3");
   const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const ui = useUI();
 
-  useEffect(() => {
+  const load = () => {
+    setLoaded(false);
+    setLoadError(null);
     void Promise.all([api.providers(), api.settings()]).then(([p, s]) => {
       setProviders(p.providers);
       const cfg = s.config as LauncherConfig;
@@ -53,7 +56,11 @@ export function Launcher(props: { sessions: SessionRecord[]; nav: Nav }) {
       if (preferred && installed.some(x => x.provider === preferred)) setProvider(preferred);
       else if (installed[0]) setProvider(installed[0].provider);
       setLoaded(true);
-    }).catch(e => { ui.notify("err", errorText(e)); setLoaded(true); });
+    }).catch(e => { setLoadError(errorText(e)); ui.notify("err", errorText(e)); setLoaded(true); });
+  };
+
+  useEffect(() => {
+    load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -150,7 +157,9 @@ export function Launcher(props: { sessions: SessionRecord[]; nav: Nav }) {
         <div class="launch-main">
           <section class="card">
             <div class="card-head"><div><h2>1. Choose agent</h2><p>Only CLIs detected on this machine are selectable.</p></div><span class="count-chip">{loaded ? `${installed.length} detected` : "Detecting…"}</span></div>
-            {!loaded ? <div class="loading-line" /> : installed.length === 0 ? (
+            {loadError ? (
+              <div class="banner banner-warn compact"><Icon name="alert" size={15} /><div><b>Could not check installed agents.</b> {loadError}</div><button class="btn" onClick={load}>Retry</button></div>
+            ) : !loaded ? <div class="loading-line" /> : installed.length === 0 ? (
               <EmptyState icon="providers" title="No supported agent found">
                 Install Codex, Claude Code, Gemini, OpenCode, Cursor CLI, or Copilot CLI and run <span class="mono">limitless doctor</span>. LIMITLESS RESUME does not download provider software.
               </EmptyState>

@@ -1,5 +1,41 @@
 # Test results
 
+## Release candidate 1.0.0-rc.2 — 2026-12-22
+
+Environment: Windows 11 Pro, Git Bash, Node.js v22.19.0, Vitest 5.0.5, TypeScript 5.9.x. Installed providers: Codex 0.170.0, Claude Code 2.1.263, Gemini CLI 0.70.0, OpenCode 1.2.4.5. Cursor CLI and Copilot CLI are not installed.
+
+The tree under test is the rc.2 release commit. The live profile was not changed: `loginAutostart` stayed `false`, no Startup script was created for it, and its daemon was not running before this test.
+
+| Gate | Result |
+|---|---|
+| Backend typecheck | Pass |
+| UI typecheck | Pass |
+| Backend build | Pass |
+| UI bundle | Pass — `ui/app.js` 115.6 kb minified |
+| Focused lifecycle, guardian and version tests | Pass — 3 files, 7 tests, exit 0 |
+| Full suite, run 1 | **66 files: 66 passed; 498 passed, 18 skipped, 0 failed; exit 0; 418.61 s** |
+| Full suite, run 2 | **66 files: 66 passed; 498 passed, 18 skipped, 0 failed; exit 0; 410.06 s** |
+| Full suite, run 3 | **66 files: 66 passed; 498 passed, 18 skipped, 0 failed; exit 0; 376.12 s** |
+| Provider probe timing | Cold 5.23 s, cached 0.0024 s, forced refresh 6.01 s (same daemon, same profile) |
+| Production dependency audit | **0 vulnerabilities** (`npm audit --omit=dev --audit-level=moderate`) |
+| Package dry-run | Pass — 141 files, `limitless-resume-1.0.0-rc.2.tgz` |
+| NSIS installer | Pass — 1,974,388 bytes; product/file version `1.0.0-rc.2`; **not signed** (`NotSigned`) |
+| Installer SHA-256 | `d80c1fd227c710c96e9e9163dbcfc375cc76d117462697a4cde6f0f5523ac317` |
+| Built desktop executable | 8,320,512 bytes; version `1.0.0-rc.2`; SHA-256 `8eed98e9da678b5a281fbf19c97bb26f0cd747d478e35cd34f7b571bd5ed22ed` |
+| Installed desktop executable | 8,320,512 bytes; version `1.0.0-rc.2`; SHA-256 `cb8bc1b5a9647bc06d070a5aa1c80cb6277262f535246f56b3cf2d085c0fcdd3` |
+| Installer replacement | **Pass** — silent install over rc.1 returned exit 0; installed binary reports rc.2 |
+| Installed desktop UI | Pass — 1096×759 physical window (864 CSS px); `scrollWidth 849 < 864`, no horizontal overflow; real live daemon data; `Auto recovery` and `Guard off` pills visible; Providers shows 4 installed of 6 adapters |
+| User state after install | Integrity `ok`; 54 sessions before and after; 0 missing session IDs; one `WAITING_FOR_USER` plan became `PAUSED` when the supervisor reconciled a host-rebooted owner, and no session was resumed or deleted. Pre-install copy SHA-256 `0d33934445fb184dce7c1f7f5d040d2b5115394f09f4e9906667a939cadac175` |
+| Browser UI capture set | Pass — 13 captures at 1440, 1920 and 1280 px; no horizontal overflow at any width; 0 unlabeled buttons and one `h1` on the audited Overview; skip link present |
+
+The full suite prints the known Node `ExperimentalWarning: SQLite`. It covers the new guardian crash test: a real daemon is killed, a replacement daemon is verified, a manual stop is honoured, and an unverified live pid blocks a competitor. No test was skipped or weakened for these results. The 18 skips are unchanged integration checks that need an unavailable or authenticated provider, or explicit live-billing approval.
+
+### Known limitations at this candidate
+
+- The installer and executable are **not Authenticode-signed**. SmartScreen may warn until a certificate is available.
+- The live profile has no crash guardian installed (`loginAutostart=false`), so the installed UI correctly shows `Guard off`. Automatic recovery after a Windows restart is verified in an isolated profile, not by rebooting this machine.
+- Cursor CLI and Copilot CLI are absent. Claude, Gemini and OpenCode live continuation gates remain limited to checks that need no fresh paid quota.
+
 ## Release candidate 1.0.0-rc.1 — 2026-11-23
 
 Environment: Windows 11 Pro, Git Bash, Node.js v22.19.0, Vitest 5.0.5, TypeScript 5.9.x. Installed providers: Codex 0.170.0, Claude Code 2.1.263, Gemini CLI 0.53.1, OpenCode 1.19.6. Cursor CLI and Copilot CLI are not installed.

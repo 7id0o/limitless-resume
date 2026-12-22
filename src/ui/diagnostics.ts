@@ -50,6 +50,25 @@ export interface DiagnosticAuditRow {
   detail?: string;
 }
 
+export interface DiagnosticSupervisor {
+  uptimeSeconds: number;
+  guardian: {
+    running: boolean;
+    pid?: number;
+    installed: boolean;
+    phase?: string;
+    restarts?: number;
+    lastRestartAtMs?: number;
+    detail?: string;
+  };
+  lastExit?: {
+    atMs: number;
+    reason: string;
+    unexpected: boolean;
+    detail?: string;
+  };
+}
+
 export interface SupportBundleInput {
   generatedAtMs: number;
   version: string;
@@ -62,6 +81,7 @@ export interface SupportBundleInput {
   profile: "default" | "isolated";
   database: { ok: boolean; detail: string };
   supervision: { autoResume: boolean; manualOnly: boolean; dryRun: boolean };
+  supervisor?: DiagnosticSupervisor;
   sessions: DiagnosticSession[];
   activity: DiagnosticAuditRow[];
 }
@@ -84,6 +104,7 @@ export interface SupportBundle {
   };
   database: { ok: boolean; detail: string };
   supervision: { autoResume: boolean; manualOnly: boolean; dryRun: boolean };
+  supervisor?: DiagnosticSupervisor;
   counts: {
     total: number;
     active: number;
@@ -199,6 +220,18 @@ export function buildSupportBundle(input: SupportBundleInput): SupportBundle {
       detail: sanitizeDiagnosticText(input.database.detail) ?? "",
     },
     supervision: input.supervision,
+    ...(input.supervisor ? {
+      supervisor: {
+        uptimeSeconds: Math.max(0, Math.round(input.supervisor.uptimeSeconds)),
+        guardian: {
+          ...input.supervisor.guardian,
+          detail: sanitizeDiagnosticText(input.supervisor.guardian.detail),
+        },
+        lastExit: input.supervisor.lastExit
+          ? { ...input.supervisor.lastExit, detail: sanitizeDiagnosticText(input.supervisor.lastExit.detail) }
+          : undefined,
+      },
+    } : {}),
     counts,
     sessions: sessions.map(projectSession),
     recentActivity: input.activity.slice(-MAX_ACTIVITY).map(row => ({

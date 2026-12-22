@@ -29,10 +29,10 @@ export function Providers() {
   const [loading, setLoading] = useState(true);
   const ui = useUI();
 
-  const load = () => {
+  const load = (refresh = false) => {
     setLoading(true);
     setError(null);
-    void api.providers().then(r => setList(r.providers)).catch(e => { setError(errorText(e)); ui.notify("err", errorText(e)); }).finally(() => setLoading(false));
+    void api.providers(refresh).then(r => setList(r.providers)).catch(e => { setError(errorText(e)); ui.notify("err", errorText(e)); }).finally(() => setLoading(false));
   };
   useEffect(load, []);
 
@@ -44,7 +44,7 @@ export function Providers() {
     <div class="page">
       <PageHeader eyebrow="Compatibility" title="Providers"
         subtitle="Detected from the CLIs installed on this machine. Every capability is reported separately — an executable on PATH is never proof that exact-conversation recovery works."
-        actions={<button class="btn" disabled={loading} onClick={load}><Icon name="refresh" size={14} class={loading ? "spin" : undefined} />Refresh</button>} />
+        actions={<button class="btn" disabled={loading} onClick={() => load(true)}><Icon name="refresh" size={14} class={loading ? "spin" : undefined} />Refresh</button>} />
 
       <div class="provider-summary" aria-busy={pending}>
         <div><span class="summary-number">{pending ? "…" : installed}</span><span>{pending ? "checking installed CLIs" : "installed here"}</span></div>

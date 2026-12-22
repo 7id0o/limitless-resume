@@ -79,8 +79,8 @@ export function Settings(props: { theme: Theme; setTheme: (t: Theme) => void }) 
   const toggleAutostart = async (enabled: boolean) => {
     if (enabled) {
       const ok = await ui.confirm({
-        title: "Start the daemon at login?",
-        body: <p>This installs a per-user login entry (a Windows scheduled task or Startup script; systemd user service or LaunchAgent elsewhere). No admin rights are requested, and you can remove it here at any time.</p>,
+        title: "Keep the supervisor protected?",
+        body: <><p>This installs a per-user login entry (a Windows scheduled task or Startup script; systemd user service or LaunchAgent elsewhere) that runs the crash guardian.</p><p>It starts one daemon at logon and restarts it only after an unexpected exit. A manual stop is respected for the current Windows session. No admin rights are requested, and you can remove it here at any time.</p></>,
         confirmLabel: "Install startup entry",
       });
       if (!ok) return;
@@ -197,7 +197,7 @@ export function Settings(props: { theme: Theme; setTheme: (t: Theme) => void }) 
             <SettingRow title="Terminal notifications" note="Headless and daemon notices to stderr. Hidden while a full-screen TUI owns the terminal." control={
               <Switch checked={config.notifications?.terminal !== false} onChange={v => void patch({ notifications: { ...config.notifications, terminal: v } })} />
             } />
-            <SettingRow title="Start the daemon at login" note="Installs or removes the real per-user login entry. Persisted wake times survive restarts; an unsigned Startup entry may prompt your OS the first time." control={
+            <SettingRow title="Crash recovery & login protection" note="Installs a per-user guardian that starts one daemon at login and restarts it only after an unexpected exit. Manual stops are respected; persisted wake times survive crashes and restarts." control={
               <Switch checked={background.loginAutostart === true} onChange={v => void toggleAutostart(v)} />
             } />
             <SettingRow title="Browser fallback" note="If the desktop shell is absent, `limitless ui` may open the loopback UI in the default browser." control={
@@ -238,6 +238,7 @@ export function Settings(props: { theme: Theme; setTheme: (t: Theme) => void }) 
               <div><span>Log directory</span><code>{config.logging?.fileDir ?? "~/.limitless-resume/logs"}</code></div>
               <div><span>State database</span><code>{health?.statePath ?? "—"}</code></div>
               <div><span>Daemon</span><code>pid {health?.daemonPid ?? "?"} · v{health?.version ?? "?"}</code></div>
+              <div><span>Crash guardian</span><code>{health?.supervisor?.guardian.running ? `pid ${health.supervisor.guardian.pid} · ${health.supervisor.guardian.phase ?? "active"}` : health?.supervisor?.guardian.installed ? "enabled · not running" : "not installed"}</code></div>
             </div>
             <p class="hint">Archiving history never deletes the provider conversation. LIMITLESS RESUME does not automatically purge logs or sessions; remove archived rows only with an explicit database workflow.</p>
           </SettingsSection>

@@ -199,6 +199,17 @@ function AgentCard(props: { s: SessionRecord; now: number; nav: Nav }) {
   );
 }
 
+function formatUptime(seconds: number | undefined): string {
+  if (seconds === undefined || !Number.isFinite(seconds)) return "—";
+  const s = Math.max(0, Math.round(seconds));
+  const d = Math.floor(s / 86_400);
+  const h = Math.floor((s % 86_400) / 3_600);
+  const m = Math.floor((s % 3_600) / 60);
+  if (d) return `${d}d ${h}h`;
+  if (h) return `${h}h ${m}m`;
+  return `${m}m`;
+}
+
 function RuntimeCard(props: { health: Health }) {
   const { health } = props;
   return (
@@ -208,7 +219,13 @@ function RuntimeCard(props: { health: Health }) {
         <span>{health.profile === "isolated" ? "Isolated profile" : "Default profile"} · {health.totalSessions ?? 0} persisted sessions</span>
       </summary>
       <dl class="facts">
-        <dt>Daemon</dt><dd>pid {health.daemonPid} · v{health.version ?? "unknown"}</dd>
+        <dt>Daemon</dt><dd>pid {health.daemonPid} · v{health.version ?? "unknown"} · up {formatUptime(health.supervisor?.uptimeSeconds)}</dd>
+        <dt>Crash guardian</dt><dd>{health.supervisor?.guardian.running
+          ? `active · pid ${health.supervisor.guardian.pid}${health.supervisor.guardian.restarts ? ` · ${health.supervisor.guardian.restarts} restart(s)` : ""}`
+          : health.supervisor?.guardian.installed ? "enabled but not running" : "not installed (opt-in)"}</dd>
+        <dt>Last supervisor exit</dt><dd>{health.supervisor?.lastExit
+          ? `${health.supervisor.lastExit.reason}${health.supervisor.lastExit.unexpected ? " (recovered)" : ""} · ${fmtDateTime(health.supervisor.lastExit.atMs)}`
+          : "none recorded"}</dd>
         <dt>Control plane</dt><dd>127.0.0.1:{health.uiPort ?? "?"}</dd>
         <dt>State database</dt><dd>{health.statePath ?? "unknown"} · {health.db.ok ? "healthy" : "degraded"}</dd>
         <dt>Configuration</dt><dd>{health.configPath || "(default)"}</dd>

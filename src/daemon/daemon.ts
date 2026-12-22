@@ -21,6 +21,15 @@ import {
   removePidFileIfOwned,
   writeDaemonRecord,
 } from "./processIdentity.ts";
+import {
+  clearStopRequest,
+  isManualStopForThisBoot,
+  markLastExitNotified,
+  readLastExit,
+  readStopRequest,
+  writeLastExit,
+  writeStopRequest,
+} from "./lifecycleState.ts";
 
 /**
  * Background supervisor lifecycle (spec Phase 3):
@@ -183,13 +192,18 @@ export function startDaemon(
       return { alreadyRunning: true, pid: again.blockedPid, detail: `refusing to start a second daemon: ${again.detail}` };
     }
 
+    // An explicit start is the user's override of an earlier manual stop.
+    // Without this, a guardian launched at the next logon would keep honoring
+    // a stale same-boot stop marker after the user deliberately restarted.
+    clearStopRequest(resolveHome(config.background.logDir.replace(/\/$/, "")));
+
     const logDir = resolveHome(config.background.logDir.replace(/\/$/, ""));
     mkdirSync(logDir, { recursive: true }); // fresh configs have no log dir yet
     const logFile = `${logDir}/daemon.log`;
     const bin = opts.bin ?? process.argv[1] ?? resolve("bin/limitless.mjs");
     const args: string[] = ["daemon", "run-internal"];
-    if (opts.configPath) args.push("--config", opts.configPath);
-    if (opts.stateFile) args.push("--state-file", opts.stateFile);
+    if (opts.configPath) args.push("--config", resolve(opts.configPath));
+    if (opts.stateFile) args.push("--state-file", resolve(opts.stateFile));
     const out = openSync(logFile, "a");
     const child = nodeSpawn(process.execPath, [bin, ...args], {
       detached: true,
@@ -260,6 +274,12 @@ export async function stopDaemon(config: AppConfig): Promise<{ stopped: boolean;
   // Capture the verified identity NOW: the file may be rewritten while we wait.
   const before = readPidFile(file);
   const verified = before.kind === "record" ? before.record : undefined;
+  const logDir = resolveHome(config.background.logDir.replace(/\/$/, ""));
+
+  // Record intent BEFORE signalling. The guardian checks this marker first, so
+  // there is no window in which it can mistake a user's stop for a crash and
+  // resurrect the daemon.
+  writeStopRequest(logDir, { pid: st.pid, instanceId: verified?.instanceId });
 
   try {
     process.kill(st.pid, "SIGTERM");
@@ -293,6 +313,16 @@ export async function stopDaemon(config: AppConfig): Promise<{ stopped: boolean;
     startMs: verified?.pid === st.pid ? verified.startMs : undefined,
     instanceId: verified?.pid === st.pid ? verified.instanceId : undefined,
   });
+  if (!isPidAlive(st.pid)) {
+    writeLastExit(logDir, {
+      atMs: Date.now(),
+      reason: "manual-stop",
+      unexpected: false,
+      pid: st.pid,
+      instanceId: verified?.instanceId,
+      detail: "stopped by explicit user request; wake times remain persisted",
+    });
+  }
   return {
     stopped: true,
     pid: st.pid,
@@ -315,6 +345,17 @@ export async function runDaemonInternal(config: AppConfig, log: StructuredLogger
   // Readiness means: identity claimed + store open. Recovery continues below;
   // `daemon start` waits only for this record, not for every session restore.
   writeDaemonRecord(pidFile, { ...identity, phase: "running" });
+
+  // Surface a guardian-observed crash exactly once, in the durable audit trail
+  // the desktop UI already reads. This never restarts a historical task; the
+  // normal recovery pass below still applies every eligibility rule.
+  const priorExit = readLastExit(resolveHome(config.background.logDir.replace(/\/$/, "")));
+  if (priorExit && priorExit.unexpected && !priorExit.notifiedAtMs) {
+    const detail = `supervisor recovered after ${priorExit.reason === "host-restart" ? "a Windows restart" : "an unexpected daemon exit"} (previous pid ${priorExit.pid ?? "unknown"}, ${new Date(priorExit.atMs).toISOString()}); persisted schedules and conversation ids were left intact`;
+    try { store.audit("supervisor-recovered", detail); } catch { /* audit must never block supervision */ }
+    log.warn("supervisor recovered after unexpected exit", { previousPid: priorExit.pid, reason: priorExit.reason, atMs: priorExit.atMs });
+    try { markLastExitNotified(resolveHome(config.background.logDir.replace(/\/$/, ""))); } catch { /* advisory */ }
+  }
 
   const recovered = await (manager as unknown as { recoverAndSupervise(): Promise<string[]> }).recoverAndSupervise();
   console.error(`[daemon] restored ${recovered.length} orphaned session(s)${recovered.length ? `: ${recovered.map(r => r.slice(0, 8)).join(", ")}` : ""}`);
@@ -362,6 +403,23 @@ export async function runDaemonInternal(config: AppConfig, log: StructuredLogger
     try { manager.dispose(); } catch { /* noop */ }
     try { store.close(); } catch { /* noop */ }
     removePidFileIfOwned(pidFile, { pid: process.pid, startMs: identity.startMs, instanceId: identity.instanceId });
+    const dir = resolveHome(config.background.logDir.replace(/\/$/, ""));
+    const stop = readStopRequest(dir);
+    const manual = !!stop && stop.bootId && isManualStopForThisBoot(dir) &&
+      (stop.pid === undefined || stop.pid === process.pid) &&
+      (stop.instanceId === undefined || stop.instanceId === identity.instanceId);
+    try {
+      writeLastExit(dir, {
+        atMs: Date.now(),
+        reason: manual ? "manual-stop" : "shutdown-signal",
+        unexpected: false,
+        pid: process.pid,
+        instanceId: identity.instanceId,
+        detail: manual
+          ? "stopped by explicit user request; wake times remain persisted"
+          : `${sig} stopped supervision; wake times remain persisted`,
+      });
+    } catch { /* exit record is advisory */ }
     process.exit(0);
   };
   process.on("SIGTERM", () => shutdown("SIGTERM"));
