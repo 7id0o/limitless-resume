@@ -13,10 +13,11 @@ The tree under test is the rc.2 release commit. The live profile was not changed
 | Backend build | Pass |
 | UI bundle | Pass — `ui/app.js` 115.6 kb minified |
 | Focused lifecycle, guardian and version tests | Pass — 3 files, 7 tests, exit 0 |
-| Full suite, run 1 (final tree) | **66 files: 66 passed; 498 passed, 18 skipped, 0 failed; exit 0; 683.68 s** |
-| Full suite, run 2 (final tree) | **66 files: 66 passed; 498 passed, 18 skipped, 0 failed; exit 0; 618.44 s** |
-| Full suite, run 3 (final tree) | **66 files: 66 passed; 498 passed, 18 skipped, 0 failed; exit 0; 924.42 s** |
-| Suite under concurrent load | One run overlapped with manual daemon and logon tests and reported 1 failed test in 66 files. The three isolated reruns above passed with no failure. Full output for that overloaded run was not kept, so the test name is unknown. |
+| Full suite, run 1 (product code) | **66 files: 66 passed; 498 passed, 18 skipped, 0 failed; exit 0; 683.68 s** |
+| Full suite, run 2 (product code) | **66 files: 66 passed; 498 passed, 18 skipped, 0 failed; exit 0; 618.44 s** |
+| Full suite, run 3 (product code) | **66 files: 66 passed; 498 passed, 18 skipped, 0 failed; exit 0; 924.42 s** |
+| Full suite after test-timeout change | **66 files: 66 passed; 498 passed, 18 skipped, 0 failed; exit 0; 601.12 s** |
+| Loaded suite reproduction | A run beside a live daemon and repeated logon starts produced 6 failed tests and 32 skips. The named failures were `Test 20`, PowerShell cleanup timeouts, hook build timeouts and 30-second test timeouts. No assertion changed. `Test 20` passed in 5.65 s alone. Cleanup and hook timeouts were raised, and the four affected files passed again (12 tests). |
 | Provider probe timing | Cold 5.23 s, cached 0.0024 s, forced refresh 6.01 s (same daemon, same profile) |
 | Production dependency audit | **0 vulnerabilities** (`npm audit --omit=dev --audit-level=moderate`) |
 | Package dry-run | Pass — 141 files, `limitless-resume-1.0.0-rc.2.tgz` |
