@@ -6,9 +6,9 @@ const session: DiagnosticSession = {
   provider: "codex",
   displayName: "OpenAI Codex CLI",
   state: "WAITING_FOR_RESET",
-  stateReason: "quota reached in C:\\Users\\kanto\\SecretProject; reset 19:45",
+  stateReason: "quota reached in C:\\Users\\example\\SecretProject; reset 19:45",
   lastError: "Bearer sk-abcdefghijklmnopqrstuvwxyz123456 rejected",
-  workspace: "C:\\Users\\kanto\\SecretProject",
+  workspace: "C:\\Users\\example\\SecretProject",
   sessionRef: "01a1fd2e-7cac-7772-b677-98e2d065e538",
   createdAtMs: 1_700_000_000_000,
   updatedAtMs: 1_700_000_100_000,
@@ -40,14 +40,14 @@ describe("sanitized support bundle", () => {
       nodeVersion: "22.19.0",
       uptimeSeconds: 42.6,
       profile: "default",
-      database: { ok: true, detail: "sqlite responsive in C:\\Users\\kanto\\SecretProject" },
+      database: { ok: true, detail: "sqlite responsive in C:\\Users\\example\\SecretProject" },
       supervision: { autoResume: true, manualOnly: false, dryRun: false },
       sessions: [session],
       activity: [{
         atMs: 1_700_000_350_000,
         actor: "supervisor",
         action: "state",
-        detail: "session=33ab454a WAITING_FOR_RESET in C:\\Users\\kanto\\SecretProject token=super-secret-value",
+        detail: "session=33ab454a WAITING_FOR_RESET in C:\\Users\\example\\SecretProject token=super-secret-value",
       }],
     });
     const json = JSON.stringify(bundle);
