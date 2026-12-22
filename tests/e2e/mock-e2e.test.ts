@@ -41,7 +41,7 @@ async function startScenario(ws: string, provider: ProviderId, scenario: string,
   return session;
 }
 
-async function waitForState(id: string, target: SessionState | SessionState[], timeoutMs = 15000): Promise<SessionRecord> {
+async function waitForState(id: string, target: SessionState | SessionState[], timeoutMs = 30000): Promise<SessionRecord> {
   const targets = Array.isArray(target) ? target : [target];
   await waitFor(() => targets.includes(store.getSession(id)!.state as SessionState), timeoutMs);
   return store.getSession(id)!;

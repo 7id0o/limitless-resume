@@ -5,7 +5,9 @@ export default defineConfig({
     globalSetup: ["./tests/global-setup.ts"],
     include: ["tests/**/*.test.ts"],
     testTimeout: 60_000,
-    hookTimeout: 30_000,
+    // Hooks rebuild the compiled bundle. On a busy Windows host that can take
+    // longer than 30 s without any product defect.
+    hookTimeout: 90_000,
     pool: "forks",
     // The E2E suites each spawn real PTYs, CLI children, daemons and SQLite
     // writers. Running one file per core starves timers and produces timeout

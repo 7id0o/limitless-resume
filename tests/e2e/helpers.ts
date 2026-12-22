@@ -159,7 +159,9 @@ export function killFixtureProcs(root: string): void {
   execFileSync("powershell", ["-NoProfile", "-EncodedCommand", b64], {
     env: { ...process.env, LIMITLESS_FIXTURE_ROOT: root },
     stdio: "ignore",
-    timeout: 10_000,
+    // PowerShell startup can pass 10 s when the suite runs beside a busy IDE
+    // or another test process. Cleanup should not report a false failure.
+    timeout: 30_000,
   });
 }
 

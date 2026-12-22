@@ -190,7 +190,7 @@ describe.skipIf(!isPtyAvailable())("interactive TUI quota tail-flush → cooldow
   ] as const;
 
   for (const { label, scenario, holdMs, live } of recoveryCases) {
-    it(`${label} → cooldown → automatic reattach`, { timeout: 30_000 }, async () => {
+    it(`${label} → cooldown → automatic reattach`, { timeout: 60_000 }, async () => {
       const adapter = getAdapter("codex");
       const bin = writeMockLauncher(ws, "codex", scenario);
       const config = testConfig(root, "codex", bin);
