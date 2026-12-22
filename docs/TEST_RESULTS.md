@@ -13,9 +13,10 @@ The tree under test is the rc.2 release commit. The live profile was not changed
 | Backend build | Pass |
 | UI bundle | Pass — `ui/app.js` 115.6 kb minified |
 | Focused lifecycle, guardian and version tests | Pass — 3 files, 7 tests, exit 0 |
-| Full suite, run 1 | **66 files: 66 passed; 498 passed, 18 skipped, 0 failed; exit 0; 418.61 s** |
-| Full suite, run 2 | **66 files: 66 passed; 498 passed, 18 skipped, 0 failed; exit 0; 410.06 s** |
-| Full suite, run 3 | **66 files: 66 passed; 498 passed, 18 skipped, 0 failed; exit 0; 376.12 s** |
+| Full suite, run 1 (final tree) | **66 files: 66 passed; 498 passed, 18 skipped, 0 failed; exit 0; 683.68 s** |
+| Full suite, run 2 (final tree) | **66 files: 66 passed; 498 passed, 18 skipped, 0 failed; exit 0; 618.44 s** |
+| Full suite, run 3 (final tree) | **66 files: 66 passed; 498 passed, 18 skipped, 0 failed; exit 0; 924.42 s** |
+| Suite under concurrent load | One run overlapped with manual daemon and logon tests and reported 1 failed test in 66 files. The three isolated reruns above passed with no failure. Full output for that overloaded run was not kept, so the test name is unknown. |
 | Provider probe timing | Cold 5.23 s, cached 0.0024 s, forced refresh 6.01 s (same daemon, same profile) |
 | Production dependency audit | **0 vulnerabilities** (`npm audit --omit=dev --audit-level=moderate`) |
 | Package dry-run | Pass — 141 files, `limitless-resume-1.0.0-rc.2.tgz` |
@@ -27,6 +28,8 @@ The tree under test is the rc.2 release commit. The live profile was not changed
 | Uninstall lifecycle | **Pass** — silent uninstall exit 0; install directory and executable removed; `state.db` and `config.json` SHA-256 unchanged; silent reinstall exit 0 and rc.2 restored |
 | Installed desktop UI | Pass — 1096×759 physical window (864 CSS px); `scrollWidth 849 < 864`, no horizontal overflow; real live daemon data; `Auto recovery` and `Guard off` pills visible; Providers shows 4 installed of 6 adapters |
 | User state after install | Integrity `ok`; 54 sessions before and after; 0 missing session IDs; one `WAITING_FOR_USER` plan became `PAUSED` when the supervisor reconciled a host-rebooted owner, and no session was resumed or deleted. Pre-install copy SHA-256 `0d33934445fb184dce7c1f7f5d040d2b5115394f09f4e9906667a939cadac175` |
+| Logon autostart path | **Pass** — with a temporary `APPDATA`, `daemon install` wrote `LimitlessResumeDaemon.cmd` and `.vbs` with absolute node, script and config paths. Running the VBS from `C:\Windows\System32` started one guardian (pid 35276) and one daemon with no manual stop. A second launch kept the same pids. Killing the daemon produced a replacement and an `unexpected-exit` record. A manual stop ended the guardian.
+| Guardian logon logging | Pass — the Startup launcher appends guardian output to `guardian.log`; the simulated logon wrote its start and recovery lines |
 | Browser UI capture set | Pass — 13 captures at 1440, 1920 and 1280 px; no horizontal overflow at any width; 0 unlabeled buttons and one `h1` on the audited Overview; skip link present |
 
 The full suite prints the known Node `ExperimentalWarning: SQLite`. It covers the new guardian crash test: a real daemon is killed, a replacement daemon is verified, a manual stop is honoured, and an unverified live pid blocks a competitor. No test was skipped or weakened for these results. The 18 skips are unchanged integration checks that need an unavailable or authenticated provider, or explicit live-billing approval.

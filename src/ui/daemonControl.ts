@@ -217,7 +217,7 @@ export async function startDaemonControlPlane(
     },
     setLoginAutostart: async (enabled: boolean) => {
       if (enabled) {
-        const r = installLoginAutostart(effectiveConfigPath);
+        const r = installLoginAutostart(effectiveConfigPath, config.background.logDir);
         if (!r.ok) return r;
         const g = startGuardian(config, { configPath: effectiveConfigPath });
         log.info("login autostart installed and guardian ensured from the desktop UI", { guardianPid: g.pid, alreadyRunning: g.alreadyRunning });
