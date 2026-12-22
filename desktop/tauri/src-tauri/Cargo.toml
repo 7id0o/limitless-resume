@@ -1,6 +1,6 @@
 [package]
 name = "limitless-resume-ui"
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 edition = "2021"
 description = "Limitless Resume desktop shell (system tray + single instance) for the loopback control plane"
 

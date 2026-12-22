@@ -66,7 +66,19 @@ export interface Health {
   totalSessions?: number;
   db: { ok: boolean; detail: string };
   supervision: { autoResume: boolean; manualOnly: boolean; dryRun: boolean };
+  supervisor?: SupervisorHealth;
   counts: { running: number; scheduled: number; needsUser: number; completed: number; failed: number; history: number };
+}
+
+export interface SupervisorHealth {
+  uptimeSeconds: number;
+  guardian: {
+    running: boolean; pid?: number; installed: boolean; phase?: string;
+    restarts?: number; lastRestartAtMs?: number; detail?: string;
+  };
+  lastExit?: {
+    atMs: number; reason: string; unexpected: boolean; detail?: string;
+  };
 }
 
 export interface ActivityRow {
@@ -86,6 +98,7 @@ export interface DiagnosticBundle {
   };
   database: { ok: boolean; detail: string };
   supervision: { autoResume: boolean; manualOnly: boolean; dryRun: boolean };
+  supervisor?: SupervisorHealth;
   counts: {
     total: number; active: number; running: number; scheduled: number;
     needsUser: number; completed: number; failedOrCancelled: number; archived: number;
@@ -117,10 +130,21 @@ export interface ProviderInfo {
 interface RequestOptions extends Omit<RequestInit, "body"> { body?: unknown }
 
 async function req<T>(path: string, init?: RequestOptions): Promise<T> {
-  const { body, headers, ...rest } = init ?? {};
+  const { body, headers, signal, ...rest } = init ?? {};
   const opts: RequestInit = { ...rest, headers: { "content-type": "application/json", ...(headers ?? {}) } };
   if (body !== undefined) opts.body = JSON.stringify(body);
-  const r = await fetch(path, opts);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20_000);
+  opts.signal = signal ?? controller.signal;
+  let r: Response;
+  try {
+    r = await fetch(path, opts);
+  } catch (e) {
+    if (controller.signal.aborted) throw new Error("The daemon did not answer within 20 seconds. It may have stopped. Check the connection status, then retry.");
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
   const text = await r.text();
   const data: unknown = text ? JSON.parse(text) : {};
   if (!r.ok) {
@@ -156,7 +180,7 @@ export const api = {
   settings: () => req<{ config: Record<string, unknown>; path: string }>("/api/settings"),
   patchSettings: (patch: Record<string, unknown>) => req<{ ok: boolean; note?: string }>("/api/settings", { method: "PATCH", body: patch }),
   setAutostart: (enabled: boolean) => req<{ ok: boolean; detail: string }>("/api/autostart", { method: "POST", body: { enabled } }),
-  providers: () => req<{ providers: ProviderInfo[]; nowMs: number }>("/api/providers"),
+  providers: (refresh = false) => req<{ providers: ProviderInfo[]; nowMs: number }>("/api/providers" + (refresh ? "?refresh=1" : "")),
   activity: (limit = 200) => req<{ activity: ActivityRow[]; nowMs: number }>("/api/activity?limit=" + Math.max(1, Math.min(500, limit))),
   diagnostics: () => req<DiagnosticBundle>("/api/diagnostics"),
   logs: (id: string, after: number, limit = 300) => req<{ path: string | null; lines: string[]; nextOffset: number; total: number }>(`/api/logs/${id}?after=${after}&limit=${limit}`),

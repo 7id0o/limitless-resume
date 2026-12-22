@@ -16,6 +16,8 @@ import { isTerminal } from "../core/stateMachine.ts";
 import type { SessionRecord } from "../core/types.ts";
 import { daemonStatus, startDaemon, stopDaemon, runDaemonInternal } from "../daemon/daemon.ts";
 import { installLoginAutostart, uninstallLoginAutostart } from "../daemon/autostart.ts";
+import { guardianStatus, startGuardian, stopGuardian, runGuardian } from "../daemon/guardian.ts";
+import { readLastExit } from "../daemon/lifecycleState.ts";
 import { killTreePid } from "../supervisor/treeKill.ts";
 import { isPidAlive, MAX_BUDGET_EXTENSION_MS, type Store } from "../persist/store.ts";
 import { assessUnattendedBudget, DEFAULT_UNATTENDED_MAX_MS, effectiveUnattendedCapMs } from "../core/unattended.ts";
@@ -791,6 +793,14 @@ export function buildProgram(): Command {
         return;
       }
       console.log(`daemon started and ready (pid ${r.pid}); logs: ${r.logFile}`);
+      if (config.background.loginAutostart) {
+        // Re-arm crash protection when the user explicitly opted into login
+        // autostart; starting the daemon by hand after a manual stop otherwise
+        // leaves it unguarded for the rest of the session.
+        const g = startGuardian(config, { configPath: program.opts().config, stateFile: program.opts().stateFile });
+        if (g.started) console.log(`crash guardian started (pid ${g.pid}); log: ${g.logFile}`);
+        else if (!g.alreadyRunning) console.error(`crash guardian could not start: ${g.detail ?? "unknown"}`);
+      }
       console.log("Restoring persisted sessions… use `limitless daemon status` or `limitless sessions` to inspect.");
     });
   daemonCmd.command("stop")
@@ -831,20 +841,55 @@ export function buildProgram(): Command {
       } else {
         console.log(`daemon: not running (start with: limitless daemon start)${st.detail ? ` — ${st.detail}` : ""}`);
       }
+      const g = guardianStatus(config);
+      console.log(g.running
+        ? `guardian: RUNNING (pid ${g.pid})${g.health?.phase ? ` — ${g.health.phase}` : ""}${g.health?.detail ? `: ${g.health.detail}` : ""}`
+        : `guardian: not running${g.detail ? ` — ${g.detail}` : ""}${config.background.loginAutostart ? " (login protection is enabled; it should start at the next logon)" : " (enable with: limitless daemon install)"}`);
+      const last = readLastExit(resolveHome(config.background.logDir.replace(/\/$/, "")));
+      if (last) console.log(`last supervisor exit: ${last.reason}${last.unexpected ? " (unexpected)" : ""} at ${new Date(last.atMs).toLocaleString()}${last.detail ? ` — ${last.detail}` : ""}`);
     });
   daemonCmd.command("install")
-    .description("install login autostart so the daemon starts at login (explicit opt-in)")
+    .description("install login autostart and the crash guardian (explicit opt-in)")
     .action(() => {
+      const load = loadConfig(program.opts().config);
+      const config = load.config;
       const r = installLoginAutostart(program.opts().config);
       console.log(r.ok ? `login autostart: ${r.detail}` : `login autostart could not be installed: ${r.detail}`);
-      process.exitCode = r.ok ? 0 : 1;
+      if (r.ok) {
+        config.background.loginAutostart = true;
+        saveConfig(config, load.path);
+        const g = startGuardian(config, { configPath: program.opts().config, stateFile: program.opts().stateFile });
+        console.log(g.alreadyRunning
+          ? `guardian already running (pid ${g.pid})`
+          : g.started ? `guardian started (pid ${g.pid}); it starts one daemon and restarts it only after an unexpected exit` : `guardian could not start: ${g.detail ?? "unknown"}`);
+        if (!g.started && !g.alreadyRunning) process.exitCode = 1;
+      }
+      process.exitCode = r.ok ? (process.exitCode ?? 0) : 1;
     });
   daemonCmd.command("uninstall")
-    .description("remove the login autostart installed by `daemon install` or setup")
-    .action(() => {
+    .description("remove the login autostart and crash guardian")
+    .action(async () => {
+      const load = loadConfig(program.opts().config);
+      const config = load.config;
+      const g = await stopGuardian(config);
       const r = uninstallLoginAutostart();
-      console.log(`login autostart: ${r.detail}`);
+      if (r.ok) {
+        config.background.loginAutostart = false;
+        saveConfig(config, load.path);
+      }
+      console.log(`login autostart: ${r.detail}${g.stopped ? `; guardian stopped (pid ${g.pid})` : ""}`);
       process.exitCode = r.ok ? 0 : 1;
+    });
+  daemonCmd.command("guardian", { hidden: true })
+    .description("internal: per-user crash guardian (started by login autostart)")
+    .option("--once", "run one observation cycle (test seam)")
+    .action(async (opts: { once?: boolean }) => {
+      const { config } = loadConfig(program.opts().config);
+      await runGuardian(config, {
+        configPath: program.opts().config,
+        stateFile: program.opts().stateFile,
+        once: opts.once === true,
+      });
     });
   daemonCmd.command("run-internal") // hidden from normal help usage
     .description("internal: daemon process body")
@@ -901,6 +946,12 @@ export function buildProgram(): Command {
       if (a2 === "y" || a2 === "yes") {
         const r = installLoginAutostart(program.opts().config);
         console.log(r.ok ? `login autostart: ${r.detail}` : `login autostart could not be installed: ${r.detail}`);
+        if (r.ok) {
+          config.background.loginAutostart = true;
+          saveConfig(config, load.path);
+          const g = startGuardian(config, { configPath: program.opts().config });
+          console.log(g.alreadyRunning ? `guardian already running (pid ${g.pid})` : g.started ? `crash guardian started (pid ${g.pid})` : `crash guardian could not start: ${g.detail ?? "unknown"}`);
+        }
       } else {
         console.log("login autostart not installed.");
       }
@@ -1014,6 +1065,12 @@ export function buildProgram(): Command {
       // 8. Daemon status
       const d = daemonStatus(config);
       console.log(`${d.running ? `✓ daemon: RUNNING (pid ${d.pid})` : "- daemon: not running (start with: limitless daemon start)"}`);
+      const g = guardianStatus(config);
+      if (g.running) console.log(`✓ crash guardian: RUNNING (pid ${g.pid}, ${g.health?.phase ?? "active"})`);
+      else if (config.background.loginAutostart) warn(`crash guardian: not running (${g.detail ?? "unknown"}) — login protection is enabled but currently inactive`);
+      else console.log("- crash guardian: not installed (opt in with `limitless daemon install`; no automatic restart after a crash or reboot)");
+      const lastExit = readLastExit(resolveHome(config.background.logDir.replace(/\/$/, "")));
+      if (lastExit) console.log(`${lastExit.unexpected ? "!" : "-"} last supervisor exit: ${lastExit.reason} at ${new Date(lastExit.atMs).toLocaleString()}${lastExit.detail ? ` — ${lastExit.detail}` : ""}`);
       // 9. Duplicate supervisors for the SAME session (two pids claiming one session cannot persist, but report anomalies).
       try {
         for (const s of writableProbe.findSessions({ includeArchived: true })) {

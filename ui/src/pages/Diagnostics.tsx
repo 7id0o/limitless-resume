@@ -55,6 +55,11 @@ export function Diagnostics(props: { nav: Nav }) {
     { label: "Version identity", ok: !!bundle.app.version && bundle.app.version !== "unknown", detail: bundle.app.version },
     { label: "Automatic recovery policy", ok: !bundle.supervision.manualOnly, detail: bundle.supervision.manualOnly ? "manual-only mode" : bundle.supervision.autoResume ? "auto-resume enabled" : "auto-resume off — manual start required" },
     { label: "Recovery plans need attention", ok: bundle.counts.needsUser === 0, detail: bundle.counts.needsUser ? `${bundle.counts.needsUser} session(s) need you` : "none" },
+    { label: "Crash guardian", ok: bundle.supervisor?.guardian.running === true,
+      detail: bundle.supervisor?.guardian.running
+        ? `active · pid ${bundle.supervisor.guardian.pid}${bundle.supervisor.guardian.restarts ? ` · ${bundle.supervisor.guardian.restarts} restart(s)` : ""}`
+        : bundle.supervisor?.guardian.installed ? `enabled but inactive: ${bundle.supervisor.guardian.detail ?? "not verified"}` : "not installed (opt-in)" },
+    { label: "Last supervisor exit", ok: !bundle.supervisor?.lastExit?.unexpected, detail: bundle.supervisor?.lastExit ? `${bundle.supervisor.lastExit.reason} at ${fmtDateTime(bundle.supervisor.lastExit.atMs)}` : "none recorded" },
   ] : [];
 
   return (

@@ -2,6 +2,25 @@
 
 All notable changes are recorded here. The project follows semantic versioning for its public CLI and desktop UI.
 
+## 1.0.0-rc.2 — 2026-12-22
+
+### Added
+
+- Per-user crash guardian. Login autostart now starts the guardian, which starts exactly one daemon, restarts it only after an unexpected exit (at most five times in ten minutes), and stops after an explicit manual stop for the current boot.
+- Durable lifecycle records for the stop request, the last supervisor exit, and guardian health. `limitless daemon status`, `doctor`, `/api/health` and the Diagnostics page report them.
+- Supervisor state in the desktop UI: a Crash guard pill, runtime details on Overview, Diagnostics checks for the guardian and the last exit, and Settings text that distinguishes login protection from a running guardian.
+
+### Fixed
+
+- Windows login autostart falls back to a `.cmd` launcher plus a hidden VBS entry in the user Startup folder when a scheduled task cannot be created. Both use absolute config and binary paths.
+- The guardian records the daemon identity captured before a status check can remove a stale pid file, so a crash replacement starts instead of being blocked.
+- Provider probes are cached for 60 seconds and the Providers Refresh action forces a new probe. This removes the multi-second block that delayed the launcher and other API calls.
+- Control-plane requests time out after 20 seconds, and the launcher shows the error with a Retry action instead of an endless “Detecting…” state.
+
+### Changed
+
+- Release identity is `1.0.0-rc.2`. No provider capability claim changed in this candidate.
+
 ## 1.0.0-rc.1 — 2026-11-23
 
 ### Added

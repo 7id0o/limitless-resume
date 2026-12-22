@@ -9,6 +9,8 @@ import { summarizeSessions } from "./sessionCounts.ts";
 import { ConfigSchema, type AppConfig } from "../config/config.ts";
 import { redactArgvSecrets, redactSecretShapes } from "../logging/logger.ts";
 import { buildSupportBundle } from "./diagnostics.ts";
+import { guardianStatus } from "../daemon/guardian.ts";
+import { readLastExit } from "../daemon/lifecycleState.ts";
 
 /**
  * Control plane (release spec Part 4.2) — ONE authoritative supervisor:
@@ -61,8 +63,8 @@ export interface ControlPlaneDeps {
   }>;
   /** Safe archive of parked/terminal sessions; never kills or deletes. */
   archiveSession(id: string): { ok: boolean; detail: string };
-  /** Provider diagnostics (probed live; never fabricated). */
-  providerDiagnostics(): Promise<Array<Record<string, unknown>>>;
+  /** Provider diagnostics (probed live; never fabricated). `refresh` bypasses the short cache. */
+  providerDiagnostics(refresh?: boolean): Promise<Array<Record<string, unknown>>>;
   daemonPid(): number | undefined;
   /** Build/runtime identity for the same-database diagnostic panel. */
   version?: string;
@@ -240,6 +242,23 @@ export function startControlPlane(
     };
   }
 
+  function supervisorSnapshot(cfg: AppConfig) {
+    const g = guardianStatus(cfg);
+    return {
+      uptimeSeconds: Math.round(process.uptime()),
+      guardian: {
+        running: g.running,
+        pid: g.pid,
+        installed: cfg.background.loginAutostart === true,
+        phase: g.health?.phase,
+        restarts: g.health?.restarts ?? 0,
+        lastRestartAtMs: g.health?.lastRestartAtMs,
+        detail: g.health?.detail ?? g.detail,
+      },
+      lastExit: readLastExit(deps.controlDir),
+    };
+  }
+
   async function api(req: IncomingMessage, res: ServerResponse, path: string, u: URL): Promise<void> {
     if (req.method === "GET" && path === "/api/health") {
       // Persistence health is a REAL probe: a degraded/closed database must be
@@ -272,6 +291,7 @@ export function startControlPlane(
         totalSessions: sessions.length,
         db,
         supervision: { autoResume: cfg.autoResume, manualOnly: cfg.manualOnly, dryRun: cfg.dryRun },
+        supervisor: supervisorSnapshot(cfg),
         counts: summarizeSessions(sessions.map(decorateSession)),
       });
     }
@@ -324,7 +344,8 @@ export function startControlPlane(
     }
 
     if (req.method === "GET" && path === "/api/providers") {
-      return json(res, 200, { providers: await deps.providerDiagnostics(), nowMs: Date.now() });
+      const refresh = u.searchParams.get("refresh") === "1";
+      return json(res, 200, { providers: await deps.providerDiagnostics(refresh), nowMs: Date.now() });
     }
 
     if (req.method === "GET" && path === "/api/activity") {
@@ -355,6 +376,7 @@ export function startControlPlane(
         profile: defaultStatePath && resolve(statePath) !== resolve(defaultStatePath) ? "isolated" : "default",
         database: { ok: true, detail: "sqlite probe completed through the control plane" },
         supervision: { autoResume: cfg.autoResume, manualOnly: cfg.manualOnly, dryRun: cfg.dryRun },
+        supervisor: supervisorSnapshot(cfg),
         sessions: all.map(decorateSession),
         activity: deps.store.tailAudit(200),
       });

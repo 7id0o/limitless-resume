@@ -1334,7 +1334,7 @@ select { appearance: none; background-image: linear-gradient(45deg, transparent 
 
 @media (max-width: 900px) {
   .topbar { position: static; padding: 0 20px; height: 40px; }
-  .policy-pill, .topbar-clock { display: none; }
+  .topbar-clock { display: none; }
   .ops-grid, .diagnostic-grid { grid-template-columns: minmax(0, 1fr); }
   .agent-grid { grid-template-columns: 1fr; }
   .agent-grid .agent-card:last-child:nth-child(odd) { display: flex; }
@@ -1344,6 +1344,7 @@ select { appearance: none; background-image: linear-gradient(45deg, transparent 
 }
 
 @media (max-width: 700px) {
+  .policy-pill { display: none; }
   .recovery-meta { grid-template-columns: 1fr; gap: 7px; }
   .recovery-count b { font-size: 29px; }
   .diagnostic-facts { grid-template-columns: repeat(2, auto); }
