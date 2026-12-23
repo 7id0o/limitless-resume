@@ -175,7 +175,7 @@ export function SessionRow(props: {
         </label>
       )}
       <button class="session-open" onClick={() => nav("session", s.id)}>
-        <span class="provider-glyph" aria-hidden="true">{providerGlyph(s.provider)}</span>
+        <span class="provider-glyph" data-provider={s.provider} aria-hidden="true">{providerGlyph(s.provider)}</span>
         <span class="session-title">
           <span class="session-name">{providerName(s.provider, s.displayName)} <span class="project-tail">{projectName(s.workspace)}</span></span>
           <span class="session-sub">
@@ -197,7 +197,7 @@ export function SessionRow(props: {
 
       <div class="session-actions" onClick={e => e.stopPropagation()}>
         {needs && readiness !== "waiting-original-tui" && (
-          <button class="btn sm primary" disabled={!!busy} onClick={e => void act("resume", e)} title="Resume this exact conversation now">
+          <button class="btn sm accent" disabled={!!busy} onClick={e => void act("resume", e)} title="Resume this exact conversation now">
             <Icon name="play" size={12} />Resume
           </button>
         )}

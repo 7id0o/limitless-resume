@@ -155,7 +155,7 @@ export function SessionDetail(props: { id: string; now: number; nav: Nav; onChan
 
       <section class="detail-hero">
         <div class="detail-hero-main">
-          <span class="provider-glyph large">{providerGlyph(s.provider)}</span>
+          <span class="provider-glyph large" data-provider={s.provider}>{providerGlyph(s.provider)}</span>
           <div>
             <div class="detail-next">{nextAction(s, props.now)}</div>
             <p>{status?.recoveryNote ?? s.stateReason ?? "No supervision note is available."}</p>

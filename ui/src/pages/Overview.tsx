@@ -161,7 +161,7 @@ function RecoveryFocus(props: { session?: SessionRecord; now: number; nav: Nav; 
         <span class={"policy-tag " + (armed ? "ok" : "warn")}>{armed ? "Recovery armed" : "Needs review"}</span>
       </div>
       <button class="recovery-identity" onClick={() => nav("session", s.id)}>
-        <span class="provider-glyph large">{providerGlyph(s.provider)}</span>
+        <span class="provider-glyph large" data-provider={s.provider}>{providerGlyph(s.provider)}</span>
         <span><b>{providerName(s.provider, s.displayName)} <em>{projectName(s.workspace)}</em></b><small>{s.id.slice(0, 8)} · {nextSummary(s, now)}</small></span>
         <Icon name="chevron" size={15} />
       </button>
@@ -187,7 +187,7 @@ function AgentCard(props: { s: SessionRecord; now: number; nav: Nav }) {
   return (
     <button class="agent-card" onClick={() => nav("session", s.id)}>
       <span class="agent-card-head">
-        <span class="provider-glyph">{providerGlyph(s.provider)}</span>
+        <span class="provider-glyph" data-provider={s.provider}>{providerGlyph(s.provider)}</span>
         <span class="agent-name"><b>{providerName(s.provider, s.displayName)}</b><small>{projectName(s.workspace)}</small></span>
         <span class="agent-live"><span class="pulse" />Live</span>
       </span>

@@ -167,7 +167,7 @@ export function Launcher(props: { sessions: SessionRecord[]; nav: Nav }) {
               <div class="provider-picker">
                 {installed.map(p => (
                   <button key={p.provider} class={"provider-option" + (provider === p.provider ? " selected" : "")} onClick={() => setProvider(p.provider)} aria-pressed={provider === p.provider}>
-                    <span class="provider-glyph">{providerGlyph(p.provider)}</span>
+                    <span class="provider-glyph" data-provider={p.provider}>{providerGlyph(p.provider)}</span>
                     <span class="provider-option-name"><b>{providerName(p.provider, p.displayName)}</b><small>{p.version ? `v${p.version}` : "version unknown"}</small></span>
                     {provider === p.provider && <Icon name="check" size={14} />}
                   </button>
@@ -245,7 +245,7 @@ export function Launcher(props: { sessions: SessionRecord[]; nav: Nav }) {
         <aside class="launch-side">
           <section class="card launch-summary">
             <div class="summary-head"><span class="eyebrow">Ready to launch</span><Icon name="terminal" size={18} /></div>
-            <div class="summary-provider"><span class="provider-glyph large">{providerGlyph(provider)}</span><div><b>{providerName(provider)}</b><small>{!loaded ? "Checking CLI…" : installed.find(p => p.provider === provider)?.version ? `v${installed.find(p => p.provider === provider)!.version}` : "CLI version unknown"}</small></div></div>
+            <div class="summary-provider"><span class="provider-glyph large" data-provider={provider}>{providerGlyph(provider)}</span><div><b>{providerName(provider)}</b><small>{!loaded ? "Checking CLI…" : installed.find(p => p.provider === provider)?.version ? `v${installed.find(p => p.provider === provider)!.version}` : "CLI version unknown"}</small></div></div>
             <dl class="facts tight">
               <dt>Mode</dt><dd>{mode === "native" ? "Interactive TUI" : "Headless task"}</dd>
               <dt>Project</dt><dd class="path">{workspace || "Not selected"}</dd>

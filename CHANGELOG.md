@@ -12,15 +12,20 @@ All notable changes are recorded here. The project follows semantic versioning f
 
 ### Fixed
 
+- A provider probe no longer freezes the desktop UI. The adapters read their CLI version with a blocking spawn, so one provider check stalled the control plane, the SSE stream and every other request for about five seconds. Probes now run in a worker thread, and the snapshot is warmed when the daemon starts, so the Providers page opens with data. Measured on the same daemon: `/api/health` answered in 4-42 ms while a cold provider refresh took 4.8 s.
+- The Providers and Activity pages could stay on their loading skeleton because of that stall; both load on first open now.
+- An empty state no longer puts its action button on the same line as its text.
 - Windows login autostart falls back to a per-user `HKCU\...\Run` entry (`wscript.exe //B` starting `%LOCALAPPDATA%\LimitlessResume\guardian.vbs`) when a logon scheduled task cannot be created. A real restart showed that this Windows build does not run a `.vbs` placed in the Startup folder. The launcher uses absolute config and binary paths and appends guardian output to `guardian.log` so a logon failure can be diagnosed.
 - Installing the autostart entry no longer creates a literal `~` folder next to the working directory when `background.logDir` is written as `~/...`. The log path is expanded first.
 - `daemon status` now names the real guardian outcome after a manual stop instead of saying the guardian never ran.
 - The guardian records the daemon identity captured before a status check can remove a stale pid file, so a crash replacement starts instead of being blocked.
-- Provider probes are cached for 60 seconds and the Providers Refresh action forces a new probe. This removes the multi-second block that delayed the launcher and other API calls.
 - Control-plane requests time out after 20 seconds, and the launcher shows the error with a Retry action instead of an endless “Detecting…” state.
 
 ### Changed
 
+- Provider probes are cached for 60 seconds, the cache is warmed at daemon start and the Providers Refresh action forces a new probe.
+- The desktop UI has a motion and depth pass: ambient light and a faint grid behind the shell, a lit top edge and hover lift on panels, a status rail on the metric tiles, per-provider glyph colours, staggered page and row entrances, an animated orbit mark in empty states, a calmer accent action in session rows, styled scrollbars and tabular numerals. All motion is disabled under `prefers-reduced-motion`.
+- The documentation screenshots were recaptured from an isolated demo profile.
 - Release identity is `1.0.0-rc.2`. No provider capability claim changed in this candidate.
 
 ## 1.0.0-rc.1 — 2026-11-23

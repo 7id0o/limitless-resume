@@ -69,12 +69,29 @@ export function PageHeader(props: { eyebrow?: string; title: string; subtitle?: 
   );
 }
 
+/**
+ * Orbit mark used by empty states: an infinity path inside two drifting rings.
+ * It is drawn with the same stroke weight as the icon set, so it reads as part
+ * of the product rather than as decoration.
+ */
+function OrbitArt() {
+  return (
+    <svg width="34" height="34" viewBox="0 0 40 40" fill="none" stroke="currentColor"
+      stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <ellipse cx="20" cy="20" rx="17" ry="9.5" opacity="0.28" transform="rotate(-24 20 20)" />
+      <ellipse cx="20" cy="20" rx="17" ry="9.5" opacity="0.16" transform="rotate(38 20 20)" />
+      <path d="M13.4 20c0-2.3 1.5-4 3.4-4 2.6 0 4.6 8 6.9 8 1.9 0 3.3-1.7 3.3-4s-1.4-4-3.3-4c-2.3 0-4.3 8-6.9 8-1.9 0-3.4-1.7-3.4-4Z" />
+      <circle cx="33.6" cy="12.4" r="1.6" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
 export function EmptyState(props: { icon?: IconName; title: string; children?: ComponentChildren; action?: ComponentChildren }) {
   return (
     <div class="empty-state">
-      <div class="empty-icon"><Icon name={props.icon ?? "spark"} size={20} /></div>
+      <div class="empty-icon"><OrbitArt /></div>
       <b>{props.title}</b>
-      {props.children && <p>{props.children}</p>}
+      {props.children && <div class="empty-copy">{props.children}</div>}
       {props.action}
     </div>
   );

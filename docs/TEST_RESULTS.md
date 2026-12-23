@@ -50,6 +50,21 @@ Restart 1 failed because this Windows build did not run the `.vbs` file in the u
 
 After restart 2 the guardian also reported the daemon from the earlier session as an unexpected exit and started a replacement, which is the intended recovery path for a daemon that was killed by a restart.
 
+### Desktop UI pass — 2026-12-23
+
+| Check | Result |
+|---|---|
+| UI typecheck | Pass |
+| UI bundle | Pass — `ui/app.js` 116.2 kb minified |
+| Focused backend tests | Pass — `control-plane-http`, `provider-adapters`, `ui-argv`, `control-plane`: 53 tests, exit 0 |
+| Control plane stays responsive during a provider check | **Pass** — while a cold `/api/providers?refresh=1` took 4.815 s, `/api/health` answered in 0.042 s, 0.006 s and 0.005 s, and `/api/sessions` in 0.003 s. Before the worker change the same probe blocked every request |
+| Providers page on a warm cache | 0.007 s after `daemon start` (the snapshot is warmed at boot) |
+| Providers and Activity load | Both render real rows on first open. Before the fix each could stay on its skeleton for the whole freeze |
+| Screenshot set | 7 pages at 1440×900, light theme overview, 1100×760 compact overview. `scrollWidth` equals `innerWidth` at 1440 and 1280, so no horizontal overflow |
+| Screenshot data | Isolated demo profile: its own `state.db`, port 49161 and log directory; 12 invented sessions and 16 invented audit rows, no real workspace path, prompt or provider call |
+
+What this pass did **not** check: motion timing was judged from single frames, not recorded video, and the UI was driven by script, not by hand. Keyboard paths, the confirm dialog, and every interactive control were not re-tested in this pass.
+
 ### Known limitations at this candidate
 
 - The installer and executable are **not Authenticode-signed**. SmartScreen may warn until a certificate is available.

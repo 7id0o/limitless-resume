@@ -1,11 +1,14 @@
 import { spawn } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
 import type { Store } from "../persist/store.ts";
 import type { SessionManager } from "../supervisor/manager.ts";
 import type { Logger } from "../core/types.ts";
 import { getAdapter, listAdapters } from "../providers/registry.ts";
 import { capabilityMatrixFor } from "../providers/capabilities.ts";
+import type { ProviderProbe } from "../providers/types.ts";
 import { DEFAULT_CONFIG_PATH, type AppConfig, resolveHome } from "../config/config.ts";
 import { VERSION } from "../core/version.ts";
 import { installLoginAutostart, uninstallLoginAutostart } from "../daemon/autostart.ts";
@@ -19,6 +22,44 @@ import { startControlPlane, type ControlPlaneHandle, type RunSpecInput } from ".
  * against the same store/manager the CLI already uses. No second supervisor
  * process is ever created by the UI.
  */
+
+type ProbeOutcome = ProviderProbe | Error;
+
+/**
+ * Adapter probes call `spawnSync`, which blocks the thread that runs them. On a
+ * slow machine one refresh froze the control plane, the SSE stream and every
+ * other API call for seconds. Run the probes in a worker instead, so the daemon
+ * keeps answering. Returns undefined when the worker cannot start, and the
+ * caller falls back to an in-process probe.
+ */
+async function probeOffThread(jobs: Array<{ id: string; bin?: string }>): Promise<Map<string, ProbeOutcome> | undefined> {
+  if (jobs.length === 0) return new Map();
+  let worker: Worker;
+  try {
+    const entry = fileURLToPath(new URL("../providers/probeWorker.js", import.meta.url));
+    if (!existsSync(entry)) return undefined;
+    worker = new Worker(entry, { workerData: { jobs } });
+  } catch {
+    return undefined;
+  }
+  const timeout = setTimeout(() => { void worker.terminate(); }, 40_000);
+  timeout.unref();
+  try {
+    const rows = await new Promise<Array<{ id: string; ok: boolean; probe?: ProviderProbe; error?: string }>>((resolveRows, rejectRows) => {
+      worker.once("message", (message) => resolveRows(message as Array<{ id: string; ok: boolean; probe?: ProviderProbe; error?: string }>));
+      worker.once("error", rejectRows);
+      worker.once("exit", (code) => rejectRows(new Error(`provider probe worker exited with code ${code}`)));
+    });
+    const out = new Map<string, ProbeOutcome>();
+    for (const row of rows) out.set(row.id, row.ok && row.probe ? row.probe : new Error(row.error ?? "probe failed"));
+    return out;
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timeout);
+    void worker.terminate();
+  }
+}
 
 export function controlDirFor(config: AppConfig): string {
   return resolveHome(config.background.logDir.replace(/\/+$/, ""));
@@ -179,7 +220,12 @@ export async function startDaemonControlPlane(
       if (!refresh && providerCache && Date.now() - providerCache.atMs < PROVIDER_CACHE_MS) {
         return providerCache.data;
       }
-      const data = await Promise.all(listAdapters().map(async (a): Promise<Record<string, unknown>> => {
+      const adapters = listAdapters();
+      const jobs = adapters
+        .filter(a => config.providers[a.id]?.enabled !== false)
+        .map(a => ({ id: a.id as string, bin: config.providers[a.id]?.bin }));
+      const offThread = await probeOffThread(jobs);
+      const data = await Promise.all(adapters.map(async (a): Promise<Record<string, unknown>> => {
         const pc = config.providers[a.id];
         if (pc?.enabled === false) {
           const m = capabilityMatrixFor(a.id);
@@ -190,7 +236,9 @@ export async function startDaemonControlPlane(
           };
         }
         try {
-          const p = await a.probe(pc?.bin);
+          const outcome = offThread?.get(a.id);
+          if (outcome instanceof Error) throw outcome;
+          const p = outcome ?? await a.probe(pc?.bin);
           const matrix = capabilityMatrixFor(a.id);
           return {
             provider: a.id,
@@ -242,5 +290,8 @@ export async function startDaemonControlPlane(
     log: line => log.warn(line),
   });
   log.info(`control plane listening on 127.0.0.1:${handle.port}`);
+  // Warm the provider snapshot now, off-thread. The first Providers page then
+  // opens with real numbers instead of five seconds of skeletons.
+  void deps.providerDiagnostics().catch(() => { /* the page can still refresh */ });
   return handle;
 }
