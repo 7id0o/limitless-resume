@@ -85,7 +85,7 @@ function ProviderCard(props: { p: ProviderInfo }) {
   return (
     <article class={"card provider-card" + (p.installed && !disabled ? " available" : "")}>
       <div class="provider-head">
-        <span class="provider-glyph large">{providerGlyph(p.provider)}</span>
+        <span class="provider-glyph large" data-provider={p.provider}>{providerGlyph(p.provider)}</span>
         <div class="provider-title">
           <h2>{providerName(p.provider, p.displayName)}</h2>
           <div class="provider-meta"><span class={"status-text " + (disabled ? "unavailable" : p.installed ? "supported" : "unavailable")}>{status}</span>{p.version && <span>v{p.version}</span>}{version && <span>adapter: {version}</span>}</div>
