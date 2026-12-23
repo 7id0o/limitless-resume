@@ -20,6 +20,7 @@ All notable changes are recorded here. The project follows semantic versioning f
 - `daemon status` now names the real guardian outcome after a manual stop instead of saying the guardian never ran.
 - The guardian records the daemon identity captured before a status check can remove a stale pid file, so a crash replacement starts instead of being blocked.
 - Control-plane requests time out after 20 seconds, and the launcher shows the error with a Retry action instead of an endless “Detecting…” state.
+- The mock agent answers `--version` in every scenario without consuming a turn, like a real CLI. The daemon probes provider CLIs at startup, and a probe that consumed a turn made the two-window recovery test fail about half the time. The provider-argument test now asserts the documented two-window contract instead of relying on that lost turn.
 
 ### Changed
 

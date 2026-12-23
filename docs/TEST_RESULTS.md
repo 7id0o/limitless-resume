@@ -65,6 +65,23 @@ After restart 2 the guardian also reported the daemon from the earlier session a
 
 What this pass did **not** check: motion timing was judged from single frames, not recorded video, and the UI was driven by script, not by hand. Keyboard paths, the confirm dialog, and every interactive control were not re-tested in this pass.
 
+### Release artifacts check — 2026-12-23
+
+| Check | Result |
+|---|---|
+| Full suite on the current tree | **Pass** — 66 files, 498 passed, 18 skipped, 0 failed; exit 0; 309.58 s |
+| Backend typecheck, UI typecheck, backend build, UI bundle | Pass — `ui/app.js` 116.4 kb minified |
+| Clean-room install of the tarball | Pass — `npm install -g --prefix <temp dir> limitless-resume-1.0.0-rc.2.tgz` added 5 packages; `limitless --version` printed `1.0.0-rc.2` |
+| `limitless doctor` from that install | Pass — Node, four provider CLIs, a fresh state database and read probes all reported; `doctor: no problems found` |
+| Installed files against the repo build | Identical `ui/app.js`, `ui/app.css` and `dist/`; the tarball holds no `tests/`, `mocks/`, database or log files |
+| Windows release zip | **Failed, then fixed.** The uploaded zip had no central directory: both Python `zipfile` and Info-ZIP refused to open it. It was rebuilt with the standard library and verified three ways — `testzip` returned no bad member, every member round-tripped to the same SHA-256, and Windows `Expand-Archive` extracted all four files |
+| Two-window recovery e2e (`multi-window-recovery`) | Stabilised. Before: 1 pass and 4 failures in 7 runs. After: 5 passes in 5 runs |
+| Provider argument e2e (`provider-args`) | Stabilised. Before: 3 failures in 3 runs. After: 3 passes in 3 runs |
+
+The two e2e failures had one cause. The daemon now reads provider CLI versions when it starts. `mocks/mock-agent.mjs` answered `--version` by running a normal turn in most scenarios, so that probe spent a quota turn and shifted every later turn: the two-window fixture collapsed to one window, and the argument fixture reported two resumes in a one-window run. The mock now answers `--version` without spending a turn, like a real CLI. `provider-args` then asserted against the documented two-window contract (window 2 reached, two resume operations) instead of the one-window arithmetic that only held while the probe consumed a turn. No assertion was dropped.
+
+What this pass did **not** check: the installer was not re-installed or uninstalled again, no live provider continuation was re-run, and nothing was clicked by hand. The zip hash changed, so the release asset must be uploaded again.
+
 ### Known limitations at this candidate
 
 - The installer and executable are **not Authenticode-signed**. SmartScreen may warn until a certificate is available.

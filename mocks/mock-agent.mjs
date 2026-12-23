@@ -50,12 +50,11 @@ if (argv[0] === "app-server" && argv.includes("--listen")) {
   runAppServer();
   await new Promise(() => {});
 }
-// Interactive fixtures must answer the provider probe (`--version`) without
-// consuming a mock turn — exactly like the real TUI. Otherwise a CLI-level
-// test's probe would paint the quota notice, increment `turns`, and the real
-// first invocation would already look like a resume.
-if (argv.includes("--version") &&
-    (scenario === "tui-quiet" || scenario === "tui-quota" || scenario === "tui-quota-live" || scenario === "tui-title")) {
+// Every fixture must answer the provider probe (`--version`) without consuming
+// a mock turn — exactly like the real CLIs do. Otherwise a probe paints the
+// quota notice and increments `turns`, so the real first invocation already
+// looks like a resume and a two-window fixture collapses into one turn.
+if (argv.includes("--version")) {
   console.log("codex-cli 0.0.0-mock");
   process.exit(0);
 }
