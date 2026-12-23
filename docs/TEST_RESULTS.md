@@ -30,15 +30,30 @@ The tree under test is the rc.2 release commit. The live profile was not changed
 | Installed desktop UI | Pass — 1096×759 physical window (864 CSS px); `scrollWidth 849 < 864`, no horizontal overflow; real live daemon data; `Auto recovery` and `Guard off` pills visible; Providers shows 4 installed of 6 adapters |
 | User state after install | Integrity `ok`; 54 sessions before and after; 0 missing session IDs; one `WAITING_FOR_USER` plan became `PAUSED` when the supervisor reconciled a host-rebooted owner, and no session was resumed or deleted. Pre-install copy SHA-256 `0d33934445fb184dce7c1f7f5d040d2b5115394f09f4e9906667a939cadac175` |
 | Logon autostart path | **Pass** — with a temporary `APPDATA`, `daemon install` wrote `LimitlessResumeDaemon.cmd` and `.vbs` with absolute node, script and config paths. Running the VBS from `C:\Windows\System32` started one guardian (pid 35276) and one daemon with no manual stop. A second launch kept the same pids. Killing the daemon produced a replacement and an `unexpected-exit` record. A manual stop ended the guardian.
-| Guardian logon logging | Pass — the Startup launcher appends guardian output to `guardian.log`; the simulated logon wrote its start and recovery lines |
+| Guardian logon logging | Pass — the launcher appends guardian output to `guardian.log`; the simulated logon wrote its start and recovery lines |
 | Browser UI capture set | Pass — 13 captures at 1440, 1920 and 1280 px; no horizontal overflow at any width; 0 unlabeled buttons and one `h1` on the audited Overview; skip link present |
 
 The full suite prints the known Node `ExperimentalWarning: SQLite`. It covers the new guardian crash test: a real daemon is killed, a replacement daemon is verified, a manual stop is honoured, and an unverified live pid blocks a competitor. No test was skipped or weakened for these results. The 18 skips are unchanged integration checks that need an unavailable or authenticated provider, or explicit live-billing approval.
 
+### Real Windows restart test — 2026-12-23
+
+Two full restarts were made on the development machine with login protection installed. The session state was snapshotted before each restart and compared after logon.
+
+| Check | Restart 1 (Startup folder) | Restart 2 (`HKCU\...\Run`) |
+|---|---|---|
+| Guardian started at logon with no manual step | **No** | **Yes** — pid 22272, 2 min 52 s after boot time |
+| Daemon started by the guardian | No | **Yes** — pid 22492, child of the guardian |
+| `daemon status` | guardian record from a previous boot | `RUNNING`, protected: daemon verified and ready |
+| Session rows | 54 rows: 45 CANCELLED, 4 COMPLETED, 3 WAITING_FOR_USER, 2 PAUSED; 0 changed, 0 missing | Same 54 rows; 0 changed, 0 missing |
+
+Restart 1 failed because this Windows build did not run the `.vbs` file in the user Startup folder, even though the same file worked when started by hand. The no-admin fallback was changed to a per-user `Run` entry that starts `wscript.exe //B` on `%LOCALAPPDATA%\LimitlessResume\guardian.vbs`, and restart 2 confirmed the chain: `Run` entry, `guardian.cmd`, guardian, daemon.
+
+After restart 2 the guardian also reported the daemon from the earlier session as an unexpected exit and started a replacement, which is the intended recovery path for a daemon that was killed by a restart.
+
 ### Known limitations at this candidate
 
 - The installer and executable are **not Authenticode-signed**. SmartScreen may warn until a certificate is available.
-- The live profile has no crash guardian installed (`loginAutostart=false`), so the installed UI correctly shows `Guard off`. Automatic recovery after a Windows restart is verified in an isolated profile, not by rebooting this machine.
+- Automatic recovery was verified with two real Windows restarts on the development host (see below). The restart proves the logon launcher, the guardian start, the daemon start and the state file. It does not prove a queued wake firing, because the newest wake rows in that profile were two months old.
 - Cursor CLI and Copilot CLI are absent. Claude, Gemini and OpenCode live continuation gates remain limited to checks that need no fresh paid quota.
 
 ## Release candidate 1.0.0-rc.1 — 2026-11-23

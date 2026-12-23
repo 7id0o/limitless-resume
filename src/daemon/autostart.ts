@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { resolveHome } from "../config/config.ts";
 
 /**
  * Login autostart plumbing (spec Phase 3). ONLY installed when the user
@@ -31,6 +32,26 @@ function startupFolder(): string {
     : join(homedir(), "AppData", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs", "Startup");
 }
 
+/**
+ * Where the no-admin launcher scripts live. NOT the Startup folder: a real
+ * Windows restart showed that this build skips a .vbs dropped there, while an
+ * HKCU Run entry is processed for the interactive user at every logon.
+ */
+function launcherDir(): string {
+  const base = process.env.LOCALAPPDATA?.trim() || join(homedir(), "AppData", "Local");
+  return join(base, "LimitlessResume");
+}
+
+const RUN_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const RUN_VALUE = "LimitlessResumeDaemon";
+
+function removeLegacyStartupScripts(): void {
+  for (const name of ["LimitlessResumeDaemon.vbs", "LimitlessResumeDaemon.cmd"]) {
+    const p = join(startupFolder(), name);
+    if (existsSync(p)) { try { rmSync(p); } catch { /* keep going */ } }
+  }
+}
+
 function run(cmd: string, args: string[]): AutostartResult {
   // IMPORTANT: shell:false. With shell:true, Windows argument re-quoting
   // mangles /TR values that contain quotes/spaces (schtasks sees '/c').
@@ -45,11 +66,13 @@ function run(cmd: string, args: string[]): AutostartResult {
 export function installLoginAutostart(configPath?: string, logDir?: string): AutostartResult {
   const node = process.execPath;
   const bin = resolve(binPath());
-  const guardianLog = logDir ? resolve(logDir, "guardian.log") : undefined;
+  // logDir comes from config and is often written as "~/..."; resolve() alone
+  // would treat "~" as a literal folder name next to the working directory.
+  const guardianLog = logDir ? join(resolveHome(logDir), "guardian.log") : undefined;
   if (guardianLog) mkdirSync(dirname(guardianLog), { recursive: true });
   // A login entry runs from an OS-chosen working directory (System32 on
   // Windows). A relative --config would silently target the wrong profile.
-  const absoluteConfig = configPath ? resolve(configPath) : undefined;
+  const absoluteConfig = configPath ? resolveHome(configPath) : undefined;
   // Referenced in ExecStart (systemd) — quote when the path has spaces so the
   // shell words stay single arguments.
   const shQ = (p: string) => (/[\s]/.test(p) && !p.startsWith('"') ? `"${p}"` : p);
@@ -70,22 +93,34 @@ export function installLoginAutostart(configPath?: string, logDir?: string): Aut
       // Put the real command in a .cmd launcher. WScript.Shell.Run's nested
       // quoting is easy to get subtly wrong when node, script and config all
       // contain spaces; a single quoted .cmd path is unambiguous at logon.
-      const cmdPath = join(startupFolder(), "LimitlessResumeDaemon.cmd");
+      const cmdPath = join(launcherDir(), "guardian.cmd");
       const cmdLines = [
         "@echo off",
         // The logon entry has no console. Append the guardian's own diagnostics
         // to the profile log so a logon failure can be diagnosed later.
         `"${node}" "${bin}"${absoluteConfig ? ` --config "${absoluteConfig}"` : ""} daemon guardian${guardianLog ? ` >> "${guardianLog}" 2>&1` : ""}`,
       ].join("\r\n") + "\r\n";
+      const vbsPath = join(launcherDir(), "guardian.vbs");
       const vbs = `CreateObject("WScript.Shell").Run """${cmdPath}""", 0, False\r\n`;
       try {
-        mkdirSync(startupFolder(), { recursive: true });
+        mkdirSync(launcherDir(), { recursive: true });
         writeFileSync(cmdPath, cmdLines, { encoding: "utf8" });
-        writeFileSync(join(startupFolder(), "LimitlessResumeDaemon.vbs"), vbs, { encoding: "utf8" });
+        writeFileSync(vbsPath, vbs, { encoding: "utf8" });
       } catch (e) {
-        return { ok: false, detail: `${r.detail}; Startup-folder fallback failed: ${e}` };
+        return { ok: false, detail: `${r.detail}; launcher write failed: ${e}` };
       }
-      return { ok: true, detail: "user Startup-folder guardian installed (no admin rights required; scheduled task unavailable in this session)" };
+      // No admin rights needed: an HKCU Run value is processed for this user at
+      // every logon, and Windows does not skip it the way it skipped the script
+      // in the Startup folder on this build.
+      const runAdd = run("reg", ["add", RUN_KEY, "/v", RUN_VALUE, "/t", "REG_SZ", "/d", `wscript.exe //B "${vbsPath}"`, "/f"]);
+      if (!runAdd.ok) return { ok: false, detail: `${runAdd.detail}; scheduled task unavailable (${r.detail})` };
+      const readBack = run("reg", ["query", RUN_KEY, "/v", RUN_VALUE]);
+      if (!readBack.ok || !readBack.detail.includes("wscript.exe")) {
+        return { ok: false, detail: `Run entry could not be verified: ${readBack.detail}` };
+      }
+      // Remove the older Startup-folder pair so one logon cannot start it twice.
+      removeLegacyStartupScripts();
+      return { ok: true, detail: "user Run entry installed (no admin rights required; scheduled task unavailable in this session)" };
     }
     case "linux": {
       const unitDir = join(homedir(), ".config/systemd/user");
@@ -117,14 +152,15 @@ export function uninstallLoginAutostart(): AutostartResult {
   switch (process.platform) {
     case "win32": {
       const r = run("schtasks", ["/Delete", "/F", "/TN", "LimitlessResumeDaemon"]); // not present is fine
-      const vbs = join(startupFolder(), "LimitlessResumeDaemon.vbs");
-      const cmd = join(startupFolder(), "LimitlessResumeDaemon.cmd");
-      let removedStartup = false;
-      if (existsSync(vbs)) { try { rmSync(vbs); removedStartup = true; } catch { /* keep going */ } }
-      if (existsSync(cmd)) { try { rmSync(cmd); removedStartup = true; } catch { /* keep going */ } }
-      if (removedStartup) return { ok: true, detail: "Startup-folder guardian scripts removed" };
+      const runDel = run("reg", ["delete", RUN_KEY, "/v", RUN_VALUE, "/f"]);
+      const removedRun = runDel.ok;
+      let removedFiles = false;
+      for (const p of [join(launcherDir(), "guardian.vbs"), join(launcherDir(), "guardian.cmd"), join(startupFolder(), "LimitlessResumeDaemon.vbs"), join(startupFolder(), "LimitlessResumeDaemon.cmd")]) {
+        if (existsSync(p)) { try { rmSync(p); removedFiles = true; } catch { /* keep going */ } }
+      }
+      if (removedRun || removedFiles) return { ok: true, detail: "login autostart entry removed" };
       if (r.ok) return { ok: true, detail: "scheduled task deleted" };
-      return { ok: true, detail: "task not present and no Startup script found (nothing to remove)" };
+      return { ok: true, detail: "no task, Run entry or launcher found (nothing to remove)" };
     }
     case "linux": {
       const unit = join(homedir(), ".config/systemd/user/limitless-resume.service");
