@@ -12,7 +12,8 @@ All notable changes are recorded here. The project follows semantic versioning f
 
 ### Fixed
 
-- Windows login autostart falls back to a `.cmd` launcher plus a hidden VBS entry in the user Startup folder when a scheduled task cannot be created. Both use absolute config and binary paths, and the launcher appends guardian output to `guardian.log` so a logon failure can be diagnosed.
+- Windows login autostart falls back to a per-user `HKCU\...\Run` entry (`wscript.exe //B` starting `%LOCALAPPDATA%\LimitlessResume\guardian.vbs`) when a logon scheduled task cannot be created. A real restart showed that this Windows build does not run a `.vbs` placed in the Startup folder. The launcher uses absolute config and binary paths and appends guardian output to `guardian.log` so a logon failure can be diagnosed.
+- Installing the autostart entry no longer creates a literal `~` folder next to the working directory when `background.logDir` is written as `~/...`. The log path is expanded first.
 - `daemon status` now names the real guardian outcome after a manual stop instead of saying the guardian never ran.
 - The guardian records the daemon identity captured before a status check can remove a stale pid file, so a crash replacement starts instead of being blocked.
 - Provider probes are cached for 60 seconds and the Providers Refresh action forces a new probe. This removes the multi-second block that delayed the launcher and other API calls.
