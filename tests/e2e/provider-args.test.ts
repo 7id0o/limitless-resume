@@ -197,11 +197,14 @@ describe("provider argument pass-through — real CLI subprocesses", () => {
       // session identity: one thread only, never reshuffled
       const rec = fx.store.getSession(id)!;
       expect(rec.sessionRef).toBeTruthy();
-      // QUOTA-TWICE contract: exactly ONE automatic resumption
-      // (quota → wake → resumed child completes) — the resumed invocation's
-      // exact argv (asserted above) proves the flags survived the resumption.
-      expect(rec.resumeCount).toBe(1);
-      expect(fx.store.countResumeOps(id)).toBe(1);
+      // QUOTA-TWICE contract: two quota windows, so exactly ONE automatic
+      // resumption per window (quota 1 → wake → quota 2 → wake → completes).
+      // Both deliveries are the resumed invocation's argv captured above, so
+      // the flags survived every resumption, including the one after a window
+      // change. A third resume would mean a duplicate delivery.
+      expect(rec.usageWindow).toBe(2);
+      expect(rec.resumeCount).toBe(2);
+      expect(fx.store.countResumeOps(id)).toBe(2);
     } finally {
       delete process.env.LIMITLESS_MOCK_RESET_SECONDS;
     }
