@@ -1,14 +1,28 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, fmtDateTime, fmtDuration, subscribe, type SessionRecord } from "../api";
 import {
-  EmptyState, Icon, PageHeader, ReadinessBadge, StateBadge, copyText, errorText,
-  modelFromArgs, projectName, providerGlyph, providerName, useUI, type IconName,
+  Icon, PageHeader, StateBadge, copyText, errorText,
+  modelFromArgs, projectName, providerGlyph, providerName, useUI,
 } from "../shared";
 import { TERMINAL } from "../sessionView";
 import type { Nav } from "../app";
 
 interface EventRow { id: number; atMs: number; kind: string; confidence: number; source: string; summary: string }
 interface AuditRow { atMs: number; actor: string; action: string; detail?: string }
+
+function plainNote(s: SessionRecord): string {
+  if (s.status?.readiness === "waiting-original-tui") return "The agent window is still open. Close it, or let Limitless send the message there when the reset passes.";
+  if (s.state === "WAITING_FOR_RESET" || s.state === "RATE_LIMITED") {
+    if (s.status && !s.status.recoveryArmed) return "Automatic resume needs a check. Look at the reset time and local time limit below.";
+    return s.resetAtMs ? "Limitless will continue the same conversation after the reset." : "No reset time was given. Limitless checks again later.";
+  }
+  if (s.state === "RUNNING" || s.state === "RESUMING" || s.state === "CHECKING_AVAILABILITY") return "Limitless is watching this session for a quota limit.";
+  if (s.state === "PAUSED") return "Supervision stopped. Resume when you are ready.";
+  if (s.state === "COMPLETED") return "The task finished.";
+  if (s.state === "CANCELLED") return "This session was cancelled. The conversation stays in the agent's own history.";
+  if (s.state === "FAILED") return s.stateReason ?? "The agent or recovery failed.";
+  return s.stateReason ?? "";
+}
 
 export function SessionDetail(props: { id: string; now: number; nav: Nav; onChange: () => void }) {
   const [s, setS] = useState<SessionRecord | null>(null);
@@ -20,6 +34,9 @@ export function SessionDetail(props: { id: string; now: number; nav: Nav; onChan
   const [resetLocal, setResetLocal] = useState("");
   const [showBudget, setShowBudget] = useState(false);
   const [budgetHours, setBudgetHours] = useState("24");
+  const [message, setMessage] = useState({ text: "Continue", allow: false });
+  const [editingMessage, setEditingMessage] = useState(false);
+  const [messageDraft, setMessageDraft] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const ui = useUI();
 
@@ -31,6 +48,10 @@ export function SessionDetail(props: { id: string; now: number; nav: Nav; onChan
 
   useEffect(() => {
     load();
+    void api.settings().then(r => {
+      const resume = (r.config as { resume?: { continuationMessage?: string; allowPtyInjection?: boolean } }).resume ?? {};
+      setMessage({ text: (resume.continuationMessage ?? "").trim() || "Continue", allow: resume.allowPtyInjection === true });
+    }).catch(() => {});
     return subscribe(name => { if (name === "sessions-changed") load(); }, () => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.id]);
@@ -45,17 +66,20 @@ export function SessionDetail(props: { id: string; now: number; nav: Nav; onChan
   const canStop = !terminal && s.state !== "PAUSED";
   const canArchive = !s.status?.agentRunning && !s.archivedAtMs && !["INITIALIZING", "RUNNING", "RESUMING", "CHECKING_AVAILABILITY", "RATE_LIMITED", "WAITING_FOR_RESET"].includes(s.state);
   const reconnect = `limitless resume ${s.id}`;
-  const mode = s.taskPrompt || s.masterArgv?.includes("--headless") ? "Headless task" : s.masterArgv ? "Native interactive" : "Not recorded";
+  const mode = s.taskPrompt || s.masterArgv?.includes("--headless") ? "Background task" : s.masterArgv ? "Terminal window" : "Not recorded";
+  const waiting = s.state === "WAITING_FOR_RESET" || s.state === "RATE_LIMITED";
+  const customMessage = (s.continuationMessage ?? "").trim();
+  const effectiveMessage = customMessage || message.text;
 
   const act = async (action: "pause" | "resume" | "cancel" | "archive") => {
     if (action === "cancel" || action === "pause") {
       const ok = await ui.confirm(action === "cancel" ? {
         title: "Cancel this session?",
-        body: <><p>This explicitly terminates the supervised process tree and writes <b>CANCELLED</b>. The provider conversation remains in provider history, but LIMITLESS RESUME will stop recovering it.</p><p class="hint">Choose <b>Stop supervision</b> instead to keep the session resumable.</p></>,
+        body: <><p>This stops the supervised agent and marks the session <b>CANCELLED</b>. The conversation stays in the agent's own history, but Limitless stops recovering it.</p><p class="hint">Choose <b>Stop supervision</b> instead to keep it resumable.</p></>,
         confirmLabel: "Cancel session", danger: true,
       } : {
         title: "Stop supervision?",
-        body: <><p>The agent process will be stopped and the wake timer cancelled. The session is parked as <b>PAUSED</b>; you can resume the same conversation later.</p></>,
+        body: <><p>The agent process will be stopped and the timer cancelled. The session stays resumable later.</p></>,
         confirmLabel: "Stop supervision",
       });
       if (!ok) return;
@@ -76,7 +100,7 @@ export function SessionDetail(props: { id: string; now: number; nav: Nav; onChan
 
   const saveReset = async () => {
     const atMs = new Date(resetLocal).getTime();
-    if (!Number.isFinite(atMs)) { ui.notify("err", "Choose a future date and time."); return; }
+    if (!Number.isFinite(atMs)) { ui.notify("err", "Choose a date and time."); return; }
     try {
       const r = await api.setResetTime(s.id, atMs);
       ui.notify("ok", r.detail);
@@ -114,9 +138,9 @@ export function SessionDetail(props: { id: string; now: number; nav: Nav; onChan
     }
     const proposed = s.budgetExpiresAtMs + extendMs;
     const ok = await ui.confirm({
-      title: "Extend this session's LOCAL supervision budget?",
-      body: <><p>Provider quota reset: <b>{fmtDateTime(status?.providerResetAtMs ?? s.resetAtMs)}</b> (provider schedule, unchanged)</p><p>Provider-safe wake: <b>{fmtDateTime(status?.providerSafeWakeAtMs ?? s.nextWakeAtMs)}</b></p><p>Current local budget: <b>{fmtDateTime(s.budgetExpiresAtMs)}</b></p><p>Proposed local budget: <b>{fmtDateTime(proposed)}</b></p>{stillBeforeWake && <p class="text-warn"><b>The proposed LOCAL deadline is still before the provider-safe wake; that wake will pause rather than resume. This is not a provider reset.</b></p>}{!stillBeforeWake && stillShortOfRecovery && <p class="text-warn"><b>This covers the wake but not the full recovery window ({fmtDateTime(requiredCoverage)} recommended). The continuation may have little time after waking.</b></p>}<p>The provider conversation, provider reset time, wake time and retry counters are unchanged. This does not start or resume work{s.state === "PAUSED" ? "; the session stays paused until you resume it" : ""}.</p></>,
-      confirmLabel: "Extend local budget",
+      title: "Extend the local time limit?",
+      body: <><p>Current local limit: <b>{fmtDateTime(s.budgetExpiresAtMs)}</b></p><p>New local limit: <b>{fmtDateTime(proposed)}</b></p>{stillBeforeWake && <p class="text-warn"><b>The new limit is still before the reset. Recovery will pause instead of running.</b></p>}{!stillBeforeWake && stillShortOfRecovery && <p class="text-warn"><b>This covers the reset but not the full recovery window ({fmtDateTime(requiredCoverage)} recommended).</b></p>}<p>The provider reset time, follow-up time, and retries stay the same. This does not start work{s.state === "PAUSED" ? "; the session stays paused until you resume it" : ""}.</p></>,
+      confirmLabel: "Extend limit",
     });
     if (!ok) return;
     setBusy("budget");
@@ -140,230 +164,202 @@ export function SessionDetail(props: { id: string; now: number; nav: Nav; onChan
     catch (e) { ui.notify("err", errorText(e)); }
   };
 
+  const saveMessage = async () => {
+    setBusy("message");
+    try {
+      const r = await api.setSessionMessage(s.id, messageDraft);
+      ui.notify("ok", r.detail);
+      setEditingMessage(false);
+      load();
+      props.onChange();
+    } catch (e) { ui.notify("err", errorText(e)); }
+    finally { setBusy(null); }
+  };
+
   return (
     <div class="page detail-page">
-      <button class="back-link" onClick={() => props.nav("overview")}><Icon name="arrow-left" size={14} />All sessions</button>
+      <button class="back-link" onClick={() => props.nav("sessions")}><Icon name="arrow-left" size={14} />All sessions</button>
       <PageHeader
-        eyebrow={`${providerName(s.provider, s.displayName)} · ${s.id.slice(0, 8)}`}
         title={projectName(s.workspace)}
-        subtitle={<span class="detail-sub"><StateBadge state={s.state} />{status?.readiness && <ReadinessBadge readiness={status.readiness} />}<span class="mono path">{s.workspace}</span></span>}
+        subtitle={<span class="detail-sub"><span>{providerName(s.provider, s.displayName)}</span><span class="mono">{s.id.slice(0, 8)}</span><StateBadge state={s.state} /><span class="mono path">{s.workspace}</span></span>}
         actions={<>
           <button class="btn" onClick={() => void openFolder()}><Icon name="folder" size={14} />Open folder</button>
-          <button class="btn" onClick={() => void copy(reconnect, "Reconnect command")}><Icon name="copy" size={14} />Copy reconnect</button>
+          <button class="btn" onClick={() => void copy(reconnect, "Command")}><Icon name="copy" size={14} />Copy command</button>
         </>}
       />
 
       <section class="detail-hero">
         <div class="detail-hero-main">
-          <span class="provider-glyph large" data-provider={s.provider}>{providerGlyph(s.provider)}</span>
+          <span class="provider-glyph large">{providerGlyph(s.provider)}</span>
           <div>
             <div class="detail-next">{nextAction(s, props.now)}</div>
-            <p>{status?.recoveryNote ?? s.stateReason ?? "No supervision note is available."}</p>
+            <p>{plainNote(s)}</p>
           </div>
         </div>
         <div class="detail-hero-actions">
           {canResume && <button class="btn primary" disabled={!!busy} onClick={() => void act("resume")}><Icon name="play" size={14} />Resume now</button>}
-          {canStop && <button class="btn" disabled={!!busy} onClick={() => void act("pause")}><Icon name="pause" size={14} />Stop supervision</button>}
-          {terminal
-            ? <span class="terminal-note"><Icon name={s.state === "COMPLETED" ? "check" : "stop"} size={14} />{s.state === "COMPLETED" ? "Task completed" : s.state === "CANCELLED" ? "Explicitly cancelled" : "Failed"}</span>
-            : <button class="btn danger" disabled={!!busy} onClick={() => void act("cancel")}><Icon name="x" size={14} />Cancel</button>}
+          {canStop && <button class="btn" disabled={!!busy} onClick={() => void act("pause")}><Icon name="pause" size={14} />Stop</button>}
+          {!terminal && <button class="btn danger" disabled={!!busy} onClick={() => void act("cancel")}><Icon name="x" size={14} />Cancel</button>}
+          {canArchive && <button class="btn ghost" disabled={!!busy} onClick={() => void act("archive")}><Icon name="archive" size={14} />Archive</button>}
         </div>
       </section>
 
-      {(s.state === "WAITING_FOR_RESET" || status?.needsKind === "quota-time") && !terminal && (
-        <div class="banner banner-warn">
-          <Icon name="clock" size={17} />
-          <div><b>Quota reset evidence.</b> {s.resetAtMs
-            ? `${fmtDateTime(s.resetAtMs)} (${s.resetBasis === "user-provided" ? "provided by you — not provider-confirmed" : s.resetBasis ?? "provider-reported"}).`
-            : "No provider timestamp was supplied. Any automatic check is an estimate, never a fabricated reset."}</div>
-          <button class="btn sm" onClick={() => setShowReset(v => !v)}>Set verified time</button>
-        </div>
-      )}
-      {status?.budgetCoverage === "expires-before-wake" && !terminal && (
-        <div class="banner banner-warn">
-          <Icon name="alert" size={17} />
-          <div><b>Local supervision budget does not reach the provider-safe wake.</b> Provider quota reset {fmtDateTime(status.providerResetAtMs ?? s.resetAtMs)} · provider-safe wake {fmtDateTime(status.providerSafeWakeAtMs ?? s.nextWakeAtMs)} · local budget {fmtDateTime(s.budgetExpiresAtMs)}. These are separate deadlines; no automatic extension was made.</div>
-          <button class="btn sm" onClick={openBudget}>Cover reset + recovery</button>
-        </div>
-      )}
-      {showReset && (
-        <div class="card inline-form">
-          <label class="field"><span>Verified reset time in {Intl.DateTimeFormat().resolvedOptions().timeZone}</span>
-            <input type="datetime-local" value={resetLocal} onInput={e => setResetLocal((e.target as HTMLInputElement).value)} />
-          </label>
-          <button class="btn primary" onClick={() => void saveReset()}>Record time</button>
-          <button class="btn" onClick={() => setShowReset(false)}>Cancel</button>
-        </div>
-      )}
-
-      <section class="detail-stats">
-        <Stat label="Resume attempts" value={String(s.resumeCount)} />
-        <Stat label="Retries this window" value={String(s.retryCount)} />
-        <Stat label="Usage windows" value={String(s.usageWindow ?? 0)} />
-        <Stat label="Provider version" value={s.providerVersion ? `v${s.providerVersion}` : "Unknown"} />
-        <Stat label="Model" value={modelFromArgs(s.adapterArgs) ?? "Provider default"} />
-      </section>
-
-      <div class="detail-grid">
-        <div class="detail-column">
-          <section class="card">
-            <div class="card-head"><div><h2>Recovery plan</h2><p>What will happen, and what is deliberately blocked.</p></div><Icon name="clock" size={17} /></div>
-            <dl class="facts">
-              <dt>Automatic recovery</dt><dd class={status?.recoveryArmed ? "text-ok" : ""}>{status?.recoveryNote ?? "Status unavailable"}</dd>
-              <dt>Next eligible continuation</dt><dd>{status?.recoveryArmed && s.nextWakeAtMs ? `${fmtDateTime(s.nextWakeAtMs)} · in ${fmtDuration(s.nextWakeAtMs - props.now)}` : "Not armed"}</dd>
-              <dt>Provider quota reset</dt><dd>{s.resetAtMs ? `${fmtDateTime(s.resetAtMs)} (${s.resetBasis ?? "provider"})` : s.resetBasis === "conservative-policy" ? "No timestamp — bounded estimate only" : "None recorded"}</dd>
-              <dt>Provider-safe wake</dt><dd>{fmtDateTime(status?.providerSafeWakeAtMs ?? s.nextWakeAtMs)}</dd>
-              <dt>Wake reason</dt><dd>{s.wakeReason ?? "—"}</dd>
-              <dt>Local supervision budget</dt><dd>{s.budgetExpiresAtMs ? `${fmtDateTime(s.budgetExpiresAtMs)} — local cap, not the provider quota deadline` : "No local cap configured"}</dd>
-              <dt>Budget coverage</dt><dd class={status?.budgetCoverage === "expires-before-wake" ? "text-warn" : status?.budgetCoverage === "short-recovery-window" ? "text-warn" : ""}>{status?.budgetCoverage === "covered" ? `Covered through ${fmtDateTime(status.requiredBudgetDeadlineMs)}` : status?.budgetCoverage === "expires-before-wake" ? `Short ${fmtDuration(shortfallMs)} before the wake` : status?.budgetCoverage === "short-recovery-window" ? `Covers the wake; ${fmtDuration(shortfallMs)} short of the recovery window` : status?.budgetCoverage === "no-budget" ? "No local cap recorded (legacy/unlimited policy)" : "Not scheduled"}</dd>
-              <dt>Exact conversation ID</dt><dd>{s.sessionRef ?? <span class="text-warn">Not captured. Automatic continuation cannot be armed without it.</span>}</dd>
-            </dl>
-            {!terminal && s.budgetExpiresAtMs && (
+      {!terminal && (
+        <section class="card detail-plan">
+          <div class="card-head"><div><h2>Next step</h2><p>What Limitless will do for this session.</p></div><Icon name="clock" size={17} /></div>
+          <div class="plan-grid">
+            <div><span>Resets</span><b>{s.resetAtMs ? fmtDateTime(s.resetAtMs) : waiting ? "Not known yet" : "—"}</b></div>
+            <div><span>Continues</span><b>{waiting && s.nextWakeAtMs ? `${fmtDateTime(s.nextWakeAtMs)} · in ${fmtDuration(s.nextWakeAtMs - props.now)}` : "—"}</b></div>
+            <div class="plan-message">
+              <span>Message</span>
+              <b class="message-chip">“{effectiveMessage}”</b>
+              <small>{customMessage ? "Custom for this window" : "Default from Settings"}{message.allow ? " · typed in the agent window" : ""}</small>
+              {!editingMessage && <button class="link-btn" onClick={() => { setMessageDraft(customMessage); setEditingMessage(true); }}>Change for this window</button>}
+            </div>
+          </div>
+          {editingMessage && (
+            <div class="message-editor">
+              <label class="field"><span>Message for this window</span>
+                <textarea rows={2} maxLength={2000} value={messageDraft} placeholder={message.text}
+                  onInput={e => setMessageDraft((e.target as HTMLTextAreaElement).value)} />
+                <small class="hint">Limitless types this into this window after the reset. Leave empty to use the Settings default (“{message.text}”).</small>
+              </label>
+              <div class="message-actions">
+                <button class="btn sm primary" disabled={busy === "message"} onClick={() => void saveMessage()}>{busy === "message" ? "Saving…" : "Save message"}</button>
+                <button class="btn sm" onClick={() => setEditingMessage(false)}>Cancel</button>
+              </div>
+            </div>
+          )}
+          {waiting && !showReset && (
+            <button class="btn sm" onClick={() => setShowReset(true)}>Set reset time</button>
+          )}
+          {showReset && (
+            <div class="inline-form">
+              <label class="field"><span>Reset time in {Intl.DateTimeFormat().resolvedOptions().timeZone}</span>
+                <input type="datetime-local" value={resetLocal} onInput={e => setResetLocal((e.target as HTMLInputElement).value)} />
+              </label>
+              <button class="btn primary" onClick={() => void saveReset()}>Save time</button>
+              <button class="btn" onClick={() => setShowReset(false)}>Cancel</button>
+            </div>
+          )}
+          {budgetBlocked && (
+            <div class="notice">
+              <span class="notice-mark"><Icon name="clock" size={15} /></span>
+              <div class="notice-copy"><b>The local time limit ends before the reset</b><span>Extend it if you want recovery to run on its own.</span></div>
+              <button class="btn sm" onClick={openBudget}>Extend time</button>
+            </div>
+          )}
+          {showBudget && s.budgetExpiresAtMs && (
+            <div class="budget-form">
+              <label class="field"><span>Extra time (hours)</span>
+                <input type="number" min="0.0167" max="720" step="1" value={budgetHours} onInput={e => setBudgetHours((e.target as HTMLInputElement).value)} />
+              </label>
+              <div class="budget-preview">
+                <span>Current limit: <b>{fmtDateTime(s.budgetExpiresAtMs)}</b></span>
+                <span>New limit: <b>{fmtDateTime(proposedDeadline)}</b></span>
+                <span>Still before reset: <b>{stillBeforeWake ? "Yes" : "No"}</b></span>
+              </div>
               <div class="budget-actions">
-                <button class="btn sm" disabled={!!busy} onClick={openBudget}>
-                  {showBudget ? "Hide budget extension" : "Extend local budget"}
-                </button>
+                {shortfallMs > 0 && <button class="btn sm" onClick={() => setBudgetHours(String(suggestedHours))}>Use suggested ({suggestedHours}h)</button>}
+                <button class="btn sm" onClick={() => setShowBudget(false)}>Close</button>
+                <button class="btn sm primary" disabled={!!busy} onClick={() => void saveBudget()}>Extend</button>
               </div>
-            )}
-            {showBudget && s.budgetExpiresAtMs && (
-              <div class="inline-form budget-form">
-                <label class="field"><span>Extension in hours</span>
-                  <input type="number" min="0.0167" max="720" step="1" value={budgetHours} onInput={e => setBudgetHours((e.target as HTMLInputElement).value)} />
-                </label>
-                <div class="budget-preview">
-                  <span>Provider reset: <b>{fmtDateTime(status?.providerResetAtMs ?? s.resetAtMs)}</b></span>
-                  <span>Provider-safe wake: <b>{fmtDateTime(status?.providerSafeWakeAtMs ?? s.nextWakeAtMs)}</b></span>
-                  <span>Current local: <b>{fmtDateTime(s.budgetExpiresAtMs)}</b></span>
-                  <span>Proposed local: <b>{fmtDateTime(proposedDeadline)}</b></span>
-                  <span>Coverage target: <b>{fmtDateTime(requiredCoverage)}</b></span>
-                  {shortfallMs > 0 && <span>Shortfall: <b>{fmtDuration(shortfallMs)}</b></span>}
-                </div>
-                {shortfallMs > 0 && <button class="btn sm" disabled={!!busy} onClick={() => setBudgetHours(String(suggestedHours))}>Use coverage target ({suggestedHours}h)</button>}
-                {stillBeforeWake && (
-                  <p class="text-warn">The proposed LOCAL deadline is still before the provider-safe wake; that wake will pause rather than resume.</p>
-                )}
-                {!stillBeforeWake && stillShortOfRecovery && (
-                  <p class="text-warn">The proposed LOCAL deadline covers the wake but not the full recovery window.</p>
-                )}
-                <p class="hint">Explicit authorization is required. This changes only the local runtime cap; the provider quota reset, wake time, conversation ID and retry state stay unchanged. A paused session stays paused.</p>
-                <button class="btn primary" disabled={!!busy} onClick={() => void saveBudget()}>Review and extend</button>
-                <button class="btn" disabled={!!busy} onClick={() => setShowBudget(false)}>Cancel</button>
-              </div>
-            )}
-          </section>
-
-          <section class="card">
-            <div class="card-head"><div><h2>Activity</h2><p>Structured events from the provider stream and supervisor.</p></div><span class="count-chip">{events.length}</span></div>
-            {events.length === 0 ? <EmptyState icon="activity" title="No events yet">The agent has not produced a classified event for this session.</EmptyState> : (
-              <ol class="timeline">
-                {events.slice().reverse().slice(0, 40).map(e => (
-                  <li key={e.id}>
-                    <span class={"timeline-dot kind-" + e.kind.replace(/_/g, "-").toLowerCase()} />
-                    <div class="timeline-body">
-                      <div><b>{humanKind(e.kind)}</b><span class="event-confidence">{Math.round(e.confidence * 100)}%</span></div>
-                      <p>{e.summary}</p>
-                      <small>{fmtDateTime(e.atMs)} · {e.source}</small>
-                    </div>
-                  </li>
-                ))}
-              </ol>
-            )}
-            {events.length > 40 && <p class="hint">Showing the 40 most recent events.</p>}
-          </section>
-
-          <section class="card">
-            <div class="card-head">
-              <div><h2>Agent log</h2><p>Live tail with secret redaction. Rendering is bounded to 2,000 lines.</p></div>
-              <button class="btn sm" onClick={() => setShowLogs(v => !v)}>{showLogs ? "Hide" : "View logs"}</button>
             </div>
-            {showLogs ? s.logPath ? <LogViewer id={s.id} /> : <EmptyState icon="terminal" title="No log file">Interactive sessions inherit the terminal stream; a persistent log exists only for headless or detached runs.</EmptyState> : <p class="hint">{s.logPath ?? "No persistent log for this session."}</p>}
-          </section>
+          )}
+        </section>
+      )}
+
+      <details class="card advanced-card">
+        <summary>Session details <span>{providerName(s.provider, s.displayName)} · {mode}</span></summary>
+        <div class="advanced-body">
+          <dl class="facts">
+            <dt>Conversation ID</dt><dd>{s.sessionRef ? <button class="copy-value" onClick={() => void copy(s.sessionRef!, "Conversation ID")}>{s.sessionRef}</button> : "Not found — automatic resume cannot start without it"}</dd>
+            <dt>Provider</dt><dd>{providerName(s.provider, s.displayName)}{s.providerVersion ? ` · v${s.providerVersion}` : ""}</dd>
+            <dt>Session ID</dt><dd><button class="copy-value" onClick={() => void copy(s.id, "Session ID")}>{s.id}</button></dd>
+            <dt>Mode</dt><dd>{mode}</dd>
+            <dt>Model</dt><dd>{modelFromArgs(s.adapterArgs) ?? "Agent default"}</dd>
+            <dt>Agent process</dt><dd>{s.status?.agentRunning ? `Running${s.status.childPid ? ` · pid ${s.status.childPid}` : ""}` : "Not running"}</dd>
+            <dt>Agent arguments</dt><dd>{s.adapterArgs?.length ? s.adapterArgs.join(" ") : "Default"}</dd>
+            <dt>Resumes</dt><dd>{s.resumeCount} · {s.retryCount} retries · window {s.usageWindow ?? 0}</dd>
+            <dt>Local time limit</dt><dd>{s.budgetExpiresAtMs ? fmtDateTime(s.budgetExpiresAtMs) : "None"}</dd>
+            <dt>Created</dt><dd>{fmtDateTime(s.createdAtMs)}</dd>
+            <dt>Last activity</dt><dd>{fmtDateTime(s.updatedAtMs)}</dd>
+            {s.lastError && <><dt>Last error</dt><dd class="text-danger">{s.lastError}</dd></>}
+            {s.archivedAtMs && <><dt>Archived</dt><dd>{fmtDateTime(s.archivedAtMs)}</dd></>}
+          </dl>
+          {!terminal && s.budgetExpiresAtMs && !showBudget && (
+            <button class="btn sm" disabled={!!busy} onClick={openBudget}>Extend local time limit</button>
+          )}
         </div>
+      </details>
 
-        <aside class="detail-column side">
-          <section class="card">
-            <div class="card-head"><div><h2>Session</h2><p>Identity and project.</p></div><Icon name="terminal" size={17} /></div>
-            <dl class="facts">
-              <dt>Provider</dt><dd>{providerName(s.provider, s.displayName)}</dd>
-              <dt>Execution</dt><dd>{mode}</dd>
-              <dt>Project</dt><dd class="path">{s.workspace}</dd>
-              <dt>Session ID</dt><dd><button class="copy-value" onClick={() => void copy(s.id, "Session ID")}>{s.id}</button></dd>
-              <dt>Created</dt><dd>{fmtDateTime(s.createdAtMs)}</dd>
-              <dt>Last activity</dt><dd>{fmtDateTime(s.updatedAtMs)}</dd>
-              {s.archivedAtMs && <><dt>Archived</dt><dd>{fmtDateTime(s.archivedAtMs)}</dd></>}
-            </dl>
-          </section>
+      <details class="card advanced-card">
+        <summary>Activity <span>{events.length} event{events.length === 1 ? "" : "s"}</span></summary>
+        <div class="advanced-body">
+          {events.length === 0 ? <p class="hint">No events yet for this session.</p> : (
+            <ol class="timeline">
+              {events.slice().reverse().slice(0, 40).map(e => (
+                <li key={e.id}>
+                  <span class={"timeline-dot kind-" + e.kind.replace(/_/g, "-").toLowerCase()} />
+                  <div class="timeline-body">
+                    <div><b>{humanKind(e.kind)}</b><span class="event-confidence">{Math.round(e.confidence * 100)}%</span></div>
+                    <p>{e.summary}</p>
+                    <small>{fmtDateTime(e.atMs)} · {e.source}</small>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          )}
+        </div>
+      </details>
 
-          <section class="card">
-            <div class="card-head"><div><h2>Process</h2><p>Verified at the OS level.</p></div><Icon name="activity" size={17} /></div>
-            <dl class="facts">
-              <dt>Agent process</dt><dd>{s.status?.agentRunning ? <span class="text-ok">Running{s.status.childPid ? ` · pid ${s.status.childPid}` : ""}</span> : "Not running"}</dd>
-              <dt>Task reference</dt><dd>{s.taskRef ?? "—"}</dd>
-              <dt>Provider arguments</dt><dd>{s.adapterArgs?.length ? s.adapterArgs.join(" ") : "Provider defaults"}</dd>
-              <dt>Resume operation</dt><dd>{s.resumeOpState ?? "None"}</dd>
-              <dt>Last error</dt><dd class={s.lastError ? "text-danger" : ""}>{s.lastError ?? "None"}</dd>
-            </dl>
-            <p class="hint"><Icon name="shield" size={12} /> Secret-shaped arguments are redacted at the control-plane boundary. Credentials belong to the provider CLI.</p>
-          </section>
+      <details class="card advanced-card">
+        <summary>Agent log <span>{s.logPath ? "Available" : "Not saved"}</span></summary>
+        <div class="advanced-body">
+          {s.logPath ? (
+            <>
+              <button class="btn sm" onClick={() => setShowLogs(v => !v)}>{showLogs ? "Hide log" : "Show log"}</button>
+              {showLogs && <LogViewer id={s.id} />}
+            </>
+          ) : <p class="hint">Terminal sessions share the terminal stream. A saved log exists only for background or detached runs.</p>}
+        </div>
+      </details>
 
-          <section class="card manage-card">
-            <div class="card-head"><div><h2>Manage</h2><p>Every action is verified by the owning supervisor.</p></div><Icon name="shield" size={17} /></div>
-            <div class="manage-actions">
-              <ManageAction icon="folder" title="Open project folder" note="Uses the workspace stored with this session." onClick={() => void openFolder()} />
-              <ManageAction icon="copy" title="Copy session ID" note="Safe identifier for diagnostics." onClick={() => void copy(s.id, "Session ID")} />
-              <ManageAction icon="terminal" title="Copy reconnect command" note={reconnect} onClick={() => void copy(reconnect, "Reconnect command")} mono />
-              {canArchive && <ManageAction icon="archive" title="Archive session" note="Removes it from active views. Nothing is deleted." onClick={() => void act("archive")} />}
-            </div>
-            <p class="hint">Stopping supervision stops the supervised process and keeps the session resumable. Cancelling marks it terminal.</p>
-          </section>
-
-          <details class="card advanced-card">
-            <summary>Audit trail <span>{audit.length}</span></summary>
-            {audit.length === 0 ? <p class="hint">No audit entries for this session.</p> : (
-              <ul class="audit-list">
-                {audit.slice().reverse().map((a, i) => (
-                  <li key={i}><span>{fmtDateTime(a.atMs)}</span><b>{a.action}</b><p>{a.detail ?? a.actor}</p></li>
-                ))}
-              </ul>
-            )}
-          </details>
-        </aside>
-      </div>
+      <details class="card advanced-card">
+        <summary>History <span>{audit.length} record{audit.length === 1 ? "" : "s"}</span></summary>
+        <div class="advanced-body">
+          {audit.length === 0 ? <p class="hint">No history for this session.</p> : (
+            <ul class="audit-list">
+              {audit.slice().reverse().map((a, i) => (
+                <li key={i}><span>{fmtDateTime(a.atMs)}</span><b>{a.action}</b><p>{a.detail ?? a.actor}</p></li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </details>
     </div>
   );
 }
 
-function Stat(props: { label: string; value: string }) {
-  return <div class="stat"><span>{props.label}</span><b>{props.value}</b></div>;
-}
-
-function ManageAction(props: { icon: IconName; title: string; note: string; onClick: () => void; mono?: boolean }) {
-  return (
-    <button class="manage-action" onClick={props.onClick}>
-      <span class="manage-icon"><Icon name={props.icon} size={15} /></span>
-      <span><b>{props.title}</b><small class={props.mono ? "mono" : ""}>{props.note}</small></span>
-      <Icon name="chevron" size={14} />
-    </button>
-  );
-}
-
 function nextAction(s: SessionRecord, now: number): string {
-  if (s.status?.readiness === "waiting-original-tui") return "Waiting for the original TUI";
+  if (s.status?.readiness === "waiting-original-tui") return "Waiting for the open window";
   if (s.state === "WAITING_FOR_RESET" && s.nextWakeAtMs) {
-    if (!s.status?.recoveryArmed) return "Recovery needs attention";
+    if (!s.status?.recoveryArmed) return "Automatic resume needs a check";
     const left = s.nextWakeAtMs - now;
-    return left > 0 ? `Next continuation in ${fmtDuration(left)}` : "Continuation eligible now";
+    return left > 0 ? `Continues in ${fmtDuration(left)}` : "Ready to continue";
   }
-  if (s.state === "RUNNING") return "Agent running under supervision";
-  if (s.state === "PAUSED") return "Supervision stopped — session preserved";
+  if (s.state === "RUNNING" || s.state === "RESUMING" || s.state === "CHECKING_AVAILABILITY") return "Agent is running";
+  if (s.state === "PAUSED") return "Supervision stopped";
+  if (s.state === "WAITING_FOR_USER") return "Needs your input";
   if (s.state === "COMPLETED") return "Task completed";
-  if (s.state === "CANCELLED") return "Session cancelled explicitly";
-  if (s.state === "FAILED") return "Agent or recovery failed";
-  return s.status?.needsUser ? "Your input is required" : s.stateReason ?? "No next action";
+  if (s.state === "CANCELLED") return "Session cancelled";
+  if (s.state === "FAILED") return "Something failed";
+  return s.stateReason ?? "No next action";
 }
 
 function humanKind(kind: string): string {
-  return kind.toLowerCase().replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+  const text = kind.toLowerCase().replace(/_/g, " ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 function LogViewer(props: { id: string }) {
@@ -396,7 +392,7 @@ function LogViewer(props: { id: string }) {
 
   return (
     <>
-      <p class="hint mono">{path ?? "Log file becomes available when the provider starts writing."}</p>
+      <p class="hint mono">{path ?? "The log becomes available when the agent writes to it."}</p>
       <div class="logviewer" ref={box} onScroll={() => {
         const el = box.current;
         if (el) follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;

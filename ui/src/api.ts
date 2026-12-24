@@ -41,6 +41,7 @@ export interface SessionRecord {
   updatedAtMs: number;
   masterArgv?: string;
   adapterArgs?: string[];
+  continuationMessage?: string;
   logPath?: string;
   taskRef?: string;
   taskPrompt?: string;
@@ -169,6 +170,10 @@ export const api = {
     method: "POST",
     body: { extendMs },
   }),
+  setSessionMessage: (id: string, message: string) => req<{ ok: boolean; detail: string; message: string }>("/api/session/" + id + "/message", {
+    method: "POST",
+    body: { message },
+  }),
   archive: (id: string) => req<{ ok: boolean; detail: string }>("/api/session/" + id + "/archive", { method: "POST" }),
   archiveMany: (ids: string[]) => req<{ archived: string[]; rejected: Array<{ id: string; detail: string }> }>("/api/sessions/archive", { method: "POST", body: { ids } }),
   launch: (spec: { provider: string; workspace: string; prompt?: string; adapterArgs?: string[]; budgetMs?: number }) =>
@@ -203,7 +208,7 @@ export function fmtTime(ms?: number): string {
 }
 export function fmtDateTime(ms?: number): string {
   if (!ms) return "—";
-  return new Date(ms).toLocaleString();
+  return new Date(ms).toLocaleString(undefined, { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 export function fmtDuration(ms: number): string {
   if (!Number.isFinite(ms)) return "—";

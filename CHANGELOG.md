@@ -2,6 +2,27 @@
 
 All notable changes are recorded here. The project follows semantic versioning for its public CLI and desktop UI.
 
+## 1.0.0-rc.3 — 2026-12-24
+
+### Added
+
+- Prefix launch for every provider: put `limitless` before an agent command and its arguments go to the agent. For example, `limitless codex --yolo --no-daemon resume <thread-id>` starts the same Codex command under supervision. Unknown flags and everything after the agent arguments are forwarded verbatim; limit flags before the agent arguments still work.
+- Per-window continuation message. Open a session and select **Change for this window** under **Next step → Message**. A saved message for one window takes priority over the default message. Leave it empty to use the default again.
+- `POST /api/session/:id/message` and the `continuation_message` SQLite column store the per-window message. Existing databases migrate in place.
+
+### Changed
+
+- The continuation is sent one minute after the reset by default. `postResetExtraDelayMs` stays `60000` and the `resumeSafetyMarginMs` default is now `0`. **Extra safety margin** moved to **Advanced settings**.
+- **Settings → Recovery → Message after reset** is now **Default message after reset** and explains that a per-window message takes priority.
+- The desktop UI uses a quieter graphite and mint system: removed ambient grid, glows, the orbit empty-state mark and sparkle icons; replaced them with flat marks, calmer heading weights and one accent action. The compact header uses icon-only navigation and has no horizontal overflow at 360 px.
+- Launcher command preview uses the new prefix form. Settings links for FAQ and Troubleshooting now point to the correct file names.
+- Documentation screenshots, README, and the User guide were updated for the prefix command, per-window message, and timing defaults.
+
+### Verification
+
+- Added tests for prefix argument forwarding, global flag hoisting, per-window message storage and precedence, and the new timing default.
+- Full test results and release artifacts are recorded in `docs/TEST_RESULTS.md`.
+
 ## 1.0.0-rc.2 — 2026-12-22
 
 ### Added

@@ -133,6 +133,52 @@ describe("quota classification (§1.7)", () => {
     expect(ev?.resetAtMs).toBe(resetAt * 1000);
   });
 
+  // Live codex 0.180.0 shape: windows are nested objects with
+  // { used_percent, window_minutes, resets_at }.
+  it("codex 0.180 nested rate_limits: a full secondary window wins with its own reset", () => {
+    const primaryReset = Math.floor(Date.now() / 1000) + 3600;
+    const secondaryReset = Math.floor(Date.now() / 1000) + 10080 * 60;
+    const line = JSON.stringify({
+      type: "rate_limits",
+      rate_limits: {
+        limit_id: "codex",
+        primary: { used_percent: 94, window_minutes: 300, resets_at: primaryReset },
+        secondary: { used_percent: 100, window_minutes: 10080, resets_at: secondaryReset },
+        plan_type: "plus",
+      },
+    });
+    const ev = classify("codex", line, extractStructured("codex", line).candidates);
+    expect(ev?.kind).toBe("QUOTA_EXHAUSTED");
+    expect(ev?.resetAtMs).toBe(secondaryReset * 1000);
+  });
+
+  it("codex 0.180 nested rate_limits with no full window stays INFO", () => {
+    const line = JSON.stringify({
+      type: "rate_limits",
+      rate_limits: {
+        primary: { used_percent: 40, window_minutes: 300, resets_at: Math.floor(Date.now() / 1000) + 300 },
+        secondary: { used_percent: 55, window_minutes: 10080, resets_at: Math.floor(Date.now() / 1000) + 10080 * 60 },
+      },
+    });
+    const ev = classify("codex", line, extractStructured("codex", line).candidates);
+    expect(ev?.kind).toBe("INFO");
+    expect(ev?.summary).toMatch(/no exhaustion/);
+  });
+
+  it("live codex 0.180 limit line: bare error type is classified, dated reset parses, label is not opencode", () => {
+    const now = new Date();
+    const reset = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 2, 9, 12, 0);
+    const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][reset.getMonth()];
+    const message = `You\u2019ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at ${month} ${reset.getDate()}th, ${reset.getFullYear()} 9:12 AM.`;
+    const line = JSON.stringify({ type: "error", message });
+    const ev = classify("codex", line, extractStructured("codex", line).candidates);
+    expect(ev?.kind).toBe("QUOTA_EXHAUSTED");
+    expect(ev?.requiresReset).toBe(true);
+    expect(ev?.summary).not.toMatch(/opencode/i);
+    const parsed = ev?.raw ? parseResetTime(ev.raw, Date.now(), { wallClockAssumesLocal: true }) : undefined;
+    expect(parsed?.atMs).toBe(reset.getTime());
+  });
+
   it("HTTP 429 with retry-after is transient, not subscription exhaustion", () => {
     const line = JSON.stringify({
       type: "turn.failed",

@@ -1,8 +1,9 @@
 import { useEffect, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { api, type Health } from "../api";
-import { Icon, PageHeader, errorText, useUI, type IconName } from "../shared";
+import { Icon, PageHeader, errorText, useUI } from "../shared";
 import type { Theme } from "../theme";
+import type { Nav } from "../app";
 
 interface SettingsConfig {
   autoResume?: boolean;
@@ -17,7 +18,7 @@ interface SettingsConfig {
     maxRetriesPerInterruption?: number; maxUsageWindows?: number; noResetTimeDelayMs?: number;
     backoffMultiplier?: number; maxBackoffMs?: number; autoResumeWithoutReset?: boolean;
   };
-  resume?: { reopenTui?: boolean; handoffOpenTui?: boolean; handoffIdleMs?: number; allowPtyInjection?: boolean };
+  resume?: { reopenTui?: boolean; handoffOpenTui?: boolean; handoffIdleMs?: number; allowPtyInjection?: boolean; continuationMessage?: string };
   notifications?: { terminal?: boolean; native?: boolean };
   logging?: { level?: string; fileDir?: string };
   concurrency?: { maxActiveSessions?: number };
@@ -26,7 +27,7 @@ interface SettingsConfig {
   defaults?: { provider?: string; workspace?: string; mode?: "native" | "unattended" };
 }
 
-export function Settings(props: { theme: Theme; setTheme: (t: Theme) => void }) {
+export function Settings(props: { theme: Theme; setTheme: (t: Theme) => void; nav: Nav }) {
   const [config, setConfig] = useState<SettingsConfig | null>(null);
   const [path, setPath] = useState("");
   const [health, setHealth] = useState<Health>();
@@ -46,7 +47,7 @@ export function Settings(props: { theme: Theme; setTheme: (t: Theme) => void }) 
   };
   useEffect(load, []);
 
-  const patch = async (body: Record<string, unknown>, message = "Settings saved and applied live.") => {
+  const patch = async (body: Record<string, unknown>, message = "Settings saved.") => {
     try {
       await api.patchSettings(body);
       const fresh = await api.settings();
@@ -64,24 +65,24 @@ export function Settings(props: { theme: Theme; setTheme: (t: Theme) => void }) 
   const toggleLongRunning = async (enabled: boolean) => {
     if (enabled) {
       const ok = await ui.confirm({
-        title: "Enable longer-running supervision?",
-        body: <><p>This explicitly raises the local supervision budget beyond the standard {((config.maxUnattendedMs ?? 72 * 3_600_000) / 3_600_000).toFixed(0)}h cap.</p><p>It does not bypass provider quotas, approvals, retries, or usage-window limits. The budget remains bounded and is never extended automatically.</p></>,
-        confirmLabel: "Enable long-running cap",
+        title: "Allow longer running supervision?",
+        body: <><p>This raises the local time limit above the standard {((config.maxUnattendedMs ?? 72 * 3_600_000) / 3_600_000).toFixed(0)}h cap.</p><p>It does not bypass provider quotas, approvals, retries, or usage-window limits. The limit stays bounded and is never extended by itself.</p></>,
+        confirmLabel: "Enable longer limit",
       });
       if (!ok) return;
     }
     await patch(
       { unattendedExtendedMaxMs: enabled ? 7 * 24 * 3_600_000 : 0 },
-      enabled ? "Long-running local supervision cap enabled explicitly." : "Long-running cap disabled; the standard cap applies.",
+      enabled ? "Longer supervision limit enabled." : "Longer limit disabled; the standard limit applies.",
     );
   };
 
   const toggleAutostart = async (enabled: boolean) => {
     if (enabled) {
       const ok = await ui.confirm({
-        title: "Keep the supervisor protected?",
-        body: <><p>This installs a per-user login entry (a Windows scheduled task or Startup script; systemd user service or LaunchAgent elsewhere) that runs the crash guardian.</p><p>It starts one daemon at logon and restarts it only after an unexpected exit. A manual stop is respected for the current Windows session. No admin rights are requested, and you can remove it here at any time.</p></>,
-        confirmLabel: "Install startup entry",
+        title: "Keep Limitless ready after login?",
+        body: <><p>This adds a per-user login entry that starts the small background guardian. It starts one daemon at login and restarts it only after an unexpected exit.</p><p>A manual stop is respected. No admin rights are requested, and you can remove it here at any time.</p></>,
+        confirmLabel: "Start at login",
       });
       if (!ok) return;
     }
@@ -90,7 +91,7 @@ export function Settings(props: { theme: Theme; setTheme: (t: Theme) => void }) 
       if (!r.ok) throw new Error(r.detail);
       await patch(
         { background: { ...background, loginAutostart: enabled } },
-        enabled ? "Login startup entry installed and preference saved." : "Login startup entry removed.",
+        enabled ? "Start at login is on." : "Start at login is off.",
       );
     } catch (e) {
       ui.notify("err", errorText(e));
@@ -106,64 +107,38 @@ export function Settings(props: { theme: Theme; setTheme: (t: Theme) => void }) 
 
   return (
     <div class="page settings-page">
-      <PageHeader eyebrow="Preferences" title="Settings"
-        subtitle={<>Changes are validated and applied live by the daemon, then written to <span class="mono">{path}</span>.</>} />
+      <PageHeader title="Settings" subtitle="Changes apply right away." />
 
       <div class="settings-layout">
-        <div class="settings-nav" aria-label="Settings sections">
+        <nav class="settings-nav" aria-label="Settings sections">
           <a href="#recovery">Recovery</a>
-          <a href="#handoff">Interactive handoff</a>
-          <a href="#launch">Launch defaults</a>
-          <a href="#desktop">Desktop & notifications</a>
+          <a href="#launch">New sessions</a>
+          <a href="#app">Desktop</a>
           <a href="#advanced">Advanced</a>
-          <a href="#about">About</a>
-        </div>
+          <a href="#system">System</a>
+        </nav>
 
         <div class="settings-content">
-          <SettingsSection id="recovery" icon="clock" title="Quota recovery" note="Automatic continuation is always explicit opt-in. A waiting session sends no provider requests.">
-            <SettingRow title="Automatic resumption" note="When a verified quota resets, resume the exact conversation without asking. Off by default." control={
-              <Switch checked={config.autoResume === true} onChange={v => void patch({ autoResume: v }, v ? "Automatic recovery enabled. Use it deliberately." : "Automatic recovery disabled. Sessions will wait for you.")} />
+          <SettingsSection id="recovery" title="Recovery" note="What Limitless does after a quota reset.">
+            <SettingRow title="Resume automatically" note="Wait for the reset, then continue the same conversation." control={
+              <Switch checked={config.autoResume === true} onChange={v => void patch({ autoResume: v }, v ? "Automatic recovery is on." : "Automatic recovery is off. Sessions wait for you.")} />
             } />
-            {config.autoResume && (
-              <div class="banner banner-info compact"><Icon name="shield" size={15} /><div>Automatic recovery requires an exact conversation ID, a supported provider path, and no human-action block. Approvals are never answered for you.</div></div>
-            )}
-            <div class="setting-grid">
-              <DurationRow label="Safety margin after reset" note="Extra time after the provider's stated deadline." value={config.resumeSafetyMarginMs ?? 120_000} onSave={v => void patch({ resumeSafetyMarginMs: v })} />
-              <DurationRow label="Extra post-reset delay" note="Applied once per interruption. Default one minute." value={config.postResetExtraDelayMs ?? 60_000} onSave={v => void patch({ postResetExtraDelayMs: v })} />
-              <DurationRow label="Local recovery window after wake" note="Local supervision time, not a provider deadline. Used to check whether the cap covers one governed recovery." value={config.unattendedRecoveryWindowMs ?? 6 * 3_600_000} onSave={v => void patch({ unattendedRecoveryWindowMs: v })} />
-              <NumberRow label="Retries per interruption" note="Bounds repeated recovery after another quota hit." value={retry.maxRetriesPerInterruption ?? 3} min={1} max={50} onSave={v => void patch({ retry: { ...retry, maxRetriesPerInterruption: v } })} />
-              <NumberRow label="Usage windows per session" note="Stops after this many provider quota windows." value={retry.maxUsageWindows ?? 5} min={1} max={50} onSave={v => void patch({ retry: { ...retry, maxUsageWindows: v } })} />
-            </div>
             <div class="setting-divider" />
-            <SettingRow title="Recover when no reset time is supplied" note="Use bounded, clearly labeled estimated checks. Never presented as a provider-confirmed reset." control={
-              <Switch checked={retry.autoResumeWithoutReset !== false} onChange={v => void patch({ retry: { ...retry, autoResumeWithoutReset: v } })} />
+            <ContinuationField
+              value={resume.continuationMessage ?? ""}
+              onSave={v => void patch({ resume: { ...resume, continuationMessage: v } }, v ? "Continuation message saved." : "Default message restored.")}
+            />
+            <SettingRow title="Send the message into the open agent window" note="When the agent window is still open, Limitless types the message above there and presses Enter. No second agent starts." control={
+              <Switch checked={resume.allowPtyInjection === true} onChange={v => void patch({ resume: { ...resume, allowPtyInjection: v } })} />
             } />
             <div class="setting-grid">
-              <DurationRow label="First estimated check" note="Then bounded exponential backoff." value={retry.noResetTimeDelayMs ?? 1_800_000} onSave={v => void patch({ retry: { ...retry, noResetTimeDelayMs: v } })} />
-              <NumberRow label="Backoff multiplier" note="Between 1× and 10×." value={retry.backoffMultiplier ?? 2} min={1} max={10} step={0.5} onSave={v => void patch({ retry: { ...retry, backoffMultiplier: v } })} />
-              <DurationRow label="Maximum backoff" note="Upper bound for estimated checks." value={retry.maxBackoffMs ?? 28_800_000} onSave={v => void patch({ retry: { ...retry, maxBackoffMs: v } })} />
+              <DurationRow label="Wait after reset" note="Limitless sends the message this long after the reset time. Default: 1 minute." value={config.postResetExtraDelayMs ?? 60_000} onSave={v => void patch({ postResetExtraDelayMs: v })} />
             </div>
           </SettingsSection>
 
-          <SettingsSection id="handoff" icon="terminal" title="Interactive handoff" note="Controls what happens when a quota-blocked TUI remains open.">
-            <SettingRow title="Reopen the provider TUI after reset" note="Restore the same conversation in a terminal instead of a hidden headless continuation. Requires an identified conversation and a PTY." control={
-              <Switch checked={resume.reopenTui === true} onChange={v => void patch({ resume: { ...resume, reopenTui: v } })} />
-            } />
-            <SettingRow title="Allow verified idle TUI handoff" note="Opt-in and safety-gated. After quota evidence and a quiet period, the one blocked TUI may be terminated and its exact conversation reopened. Never applies to active output or approvals." control={
-              <Switch checked={resume.handoffOpenTui === true} onChange={v => {
-                void patch({ resume: { ...resume, handoffOpenTui: v, ...(v ? { reopenTui: true } : {}) } }, v ? "Idle handoff enabled. It still requires verified quota evidence and a quiet window." : "Idle handoff disabled.");
-              }} />
-            } />
+          <SettingsSection id="launch" title="New sessions" note="Defaults for the New session screen.">
             <div class="setting-grid">
-              <DurationRow label="Required quiet period" note="No agent output for this long before handoff can act. Minimum 5 seconds." value={resume.handoffIdleMs ?? 60_000} onSave={v => void patch({ resume: { ...resume, handoffIdleMs: Math.max(5_000, v) } })} minMs={5_000} />
-              <NumberRow label="Maximum active sessions" note="Applies to launches and recovery." value={config.concurrency?.maxActiveSessions ?? 5} min={1} max={50} onSave={v => void patch({ concurrency: { maxActiveSessions: v } })} />
-            </div>
-            {resume.handoffOpenTui && <div class="banner banner-warn compact"><Icon name="alert" size={15} /><div><b>Idle handoff is enabled.</b> It tree-terminates a verified quota-blocked TUI after the quiet period, verifies it is dead, then reopens the exact conversation. It cannot run while output or an approval prompt is active.</div></div>}
-          </SettingsSection>
-
-          <SettingsSection id="launch" icon="spark" title="Launch defaults" note="Prefill the New Session screen. These settings never start an agent by themselves.">
-            <div class="setting-grid">
-              <label class="field"><span>Default provider</span>
+              <label class="field"><span>Default agent</span>
                 <select value={defaults.provider ?? "codex"} onChange={e => void patch({ defaults: { ...defaults, provider: (e.target as HTMLSelectElement).value } })}>
                   <option value="codex">OpenAI Codex CLI</option><option value="claude">Anthropic Claude Code</option><option value="gemini">Google Gemini CLI</option>
                   <option value="opencode">OpenCode</option><option value="cursor">Cursor CLI</option><option value="copilot">GitHub Copilot CLI</option>
@@ -171,18 +146,18 @@ export function Settings(props: { theme: Theme; setTheme: (t: Theme) => void }) 
               </label>
               <label class="field"><span>Default mode</span>
                 <select value={defaults.mode ?? "native"} onChange={e => void patch({ defaults: { ...defaults, mode: (e.target as HTMLSelectElement).value as "native" | "unattended" } })}>
-                  <option value="native">Native interactive terminal</option>
-                  <option value="unattended">Headless task</option>
+                  <option value="native">Open a terminal</option>
+                  <option value="unattended">Run a task in the background</option>
                 </select>
               </label>
             </div>
-            <label class="field"><span>Default project directory <em>optional</em></span>
+            <label class="field"><span>Default project <em>optional</em></span>
               <div class="field-inline">
                 <input class="mono" type="text" value={workspace} placeholder="C:\Projects\my-app" onInput={e => setWorkspace((e.target as HTMLInputElement).value)} />
                 <button class="btn" onClick={() => void patch({ defaults: { ...defaults, workspace: workspace.trim() } }, "Default project saved.")}>Save</button>
               </div>
             </label>
-            <SettingRow title="Appearance" note="Theme is remembered on this device and stored in the daemon config." control={
+            <SettingRow title="Appearance" note="Remembered on this computer." control={
               <div class="inline-toggle">
                 <button class={"btn sm" + (props.theme === "dark" ? " selected" : "")} onClick={() => props.setTheme("dark")}><Icon name="moon" size={13} />Dark</button>
                 <button class={"btn sm" + (props.theme === "light" ? " selected" : "")} onClick={() => props.setTheme("light")}><Icon name="sun" size={13} />Light</button>
@@ -190,75 +165,93 @@ export function Settings(props: { theme: Theme; setTheme: (t: Theme) => void }) 
             } />
           </SettingsSection>
 
-          <SettingsSection id="desktop" icon="settings" title="Desktop & notifications" note="The desktop shell is only a viewer. Closing it never stops the daemon or its agents.">
-            <SettingRow title="Native desktop notifications" note="Quota reached, recovery scheduled, continuation, intervention, completion, and failure. No provider content or secrets are included." control={
+          <SettingsSection id="app" title="Desktop" note="Notifications and background protection.">
+            <SettingRow title="Desktop notifications" note="Quota reached, recovery, continuation, completion, and failures. No prompts or secrets are included." control={
               <Switch checked={config.notifications?.native === true} onChange={v => void patch({ notifications: { ...config.notifications, native: v } })} />
             } />
-            <SettingRow title="Terminal notifications" note="Headless and daemon notices to stderr. Hidden while a full-screen TUI owns the terminal." control={
-              <Switch checked={config.notifications?.terminal !== false} onChange={v => void patch({ notifications: { ...config.notifications, terminal: v } })} />
-            } />
-            <SettingRow title="Crash recovery & login protection" note="Installs a per-user guardian that starts one daemon at login and restarts it only after an unexpected exit. Manual stops are respected; persisted wake times survive crashes and restarts." control={
+            <SettingRow title="Start at login" note="Keeps the daemon ready after login and restarts it only after an unexpected stop." control={
               <Switch checked={background.loginAutostart === true} onChange={v => void toggleAutostart(v)} />
             } />
-            <SettingRow title="Browser fallback" note="If the desktop shell is absent, `limitless ui` may open the loopback UI in the default browser." control={
+            <SettingRow title="Open the browser when the desktop app is missing" note="Used only when you run the UI from a terminal." control={
               <Switch checked={uiCfg.controlPlane?.webFallback !== false} onChange={v => void patch({ ui: { ...uiCfg, controlPlane: { ...uiCfg.controlPlane, webFallback: v } } })} />
             } />
           </SettingsSection>
 
-          <SettingsSection id="advanced" icon="shield" title="Advanced safety" note="These modes trade automation for control. Leave them off unless you are testing recovery.">
-            <SettingRow title="Manual-only mode" note="Never resume automatically, even when auto-resume is enabled." control={
-              <Switch checked={config.manualOnly === true} onChange={v => void patch({ manualOnly: v })} />
-            } />
-            <SettingRow title="Dry run" note="Build and log the recovery plan without spawning a continuation." control={
-              <Switch checked={config.dryRun === true} onChange={v => void patch({ dryRun: v })} />
-            } />
-            <div class="setting-grid">
-              <DurationRow label="Standard unattended cap" note="Local per-session hard cap (default 72h). It is reset-aware within this limit, but never extended silently." value={config.maxUnattendedMs ?? 72 * 3_600_000} onSave={v => void patch({ maxUnattendedMs: v })} />
-              <label class="field"><span>Logging level</span>
-                <select value={config.logging?.level ?? "info"} onChange={e => void patch({ logging: { ...config.logging, level: (e.target as HTMLSelectElement).value } })}>
-                  <option value="debug">Debug</option><option value="info">Info</option><option value="warn">Warn</option><option value="error">Error</option>
-                </select>
-              </label>
-            </div>
-            {(config.maxUnattendedMs ?? 72 * 3_600_000) === 0 ? (
-              <div class="banner banner-error compact"><Icon name="alert" size={15} /><div><b>The local supervision cap is disabled (0).</b> This is an explicit unlimited local policy; provider reset limits, retry limits and usage-window limits still apply. Set a positive cap unless you deliberately want this.</div></div>
-            ) : (config.maxUnattendedMs ?? 72 * 3_600_000) < 72 * 3_600_000 ? (
-              <div class="banner banner-warn compact"><Icon name="alert" size={15} /><div><b>The standard local cap is shorter than 72h.</b> A multi-day provider quota window may outlive it. Limitless will warn at the quota wait and will not extend the cap unless you explicitly authorize it.</div></div>
-            ) : null}
-            <div class="setting-divider" />
-            <SettingRow title="Longer-running supervision cap" note="Explicit opt-in. Keeps the same bounded retries, provider quota checks, and approval rules; allows a local cap beyond the standard 72h." control={
-              <Switch checked={(config.unattendedExtendedMaxMs ?? 0) > 0} onChange={v => void toggleLongRunning(v)} />
-            } />
-            {(config.unattendedExtendedMaxMs ?? 0) > 0 && (
+          <details class="settings-section settings-advanced" id="advanced">
+            <summary>
+              <div><b>Advanced settings</b><span>Retries, idle handoff, safety modes, local time limits, logging</span></div>
+              <Icon name="chevron" size={16} />
+            </summary>
+            <div class="card settings-card">
               <div class="setting-grid">
-                <DurationRow label="Long-running cap" note="Explicit extended local cap. Maximum 30 days; no automatic extension." value={config.unattendedExtendedMaxMs ?? 7 * 24 * 3_600_000} onSave={v => void patch({ unattendedExtendedMaxMs: v })} minMs={60_000} />
+                <DurationRow label="Extra safety margin" note="Optional buffer added before the wait after reset. Default: 0." value={config.resumeSafetyMarginMs ?? 0} onSave={v => void patch({ resumeSafetyMarginMs: v })} />
+                <DurationRow label="Local recovery window" note="Local time after the wake, not a provider deadline." value={config.unattendedRecoveryWindowMs ?? 6 * 3_600_000} onSave={v => void patch({ unattendedRecoveryWindowMs: v })} />
+                <NumberRow label="Retries per interruption" note="Bounds repeated recovery after another quota hit." value={retry.maxRetriesPerInterruption ?? 3} min={1} max={50} onSave={v => void patch({ retry: { ...retry, maxRetriesPerInterruption: v } })} />
+                <NumberRow label="Usage windows per session" note="Stops after this many quota windows." value={retry.maxUsageWindows ?? 5} min={1} max={50} onSave={v => void patch({ retry: { ...retry, maxUsageWindows: v } })} />
+                <NumberRow label="Maximum active sessions" note="Applies to launches and recovery." value={config.concurrency?.maxActiveSessions ?? 5} min={1} max={50} onSave={v => void patch({ concurrency: { maxActiveSessions: v } })} />
               </div>
-            )}
-            <div class="fact-box">
-              <div><span>Log directory</span><code>{config.logging?.fileDir ?? "~/.limitless-resume/logs"}</code></div>
-              <div><span>State database</span><code>{health?.statePath ?? "—"}</code></div>
-              <div><span>Daemon</span><code>pid {health?.daemonPid ?? "?"} · v{health?.version ?? "?"}</code></div>
-              <div><span>Crash guardian</span><code>{health?.supervisor?.guardian.running ? `pid ${health.supervisor.guardian.pid} · ${health.supervisor.guardian.phase ?? "active"}` : health?.supervisor?.guardian.installed ? "enabled · not running" : "not installed"}</code></div>
+              <div class="setting-divider" />
+              <SettingRow title="Recover when no reset time is given" note="Use bounded, clearly labeled estimated checks. Never shown as a provider-confirmed reset." control={
+                <Switch checked={retry.autoResumeWithoutReset !== false} onChange={v => void patch({ retry: { ...retry, autoResumeWithoutReset: v } })} />
+              } />
+              <div class="setting-grid">
+                <DurationRow label="First estimated check" note="Then bounded exponential backoff." value={retry.noResetTimeDelayMs ?? 1_800_000} onSave={v => void patch({ retry: { ...retry, noResetTimeDelayMs: v } })} />
+                <NumberRow label="Backoff multiplier" note="Between 1× and 10×." value={retry.backoffMultiplier ?? 2} min={1} max={10} step={0.5} onSave={v => void patch({ retry: { ...retry, backoffMultiplier: v } })} />
+                <DurationRow label="Maximum backoff" note="Upper bound for estimated checks." value={retry.maxBackoffMs ?? 28_800_000} onSave={v => void patch({ retry: { ...retry, maxBackoffMs: v } })} />
+              </div>
+              <div class="setting-divider" />
+              <SettingRow title="Reopen the agent window after reset" note="Restore the same conversation in a terminal instead of a hidden background run." control={
+                <Switch checked={resume.reopenTui === true} onChange={v => void patch({ resume: { ...resume, reopenTui: v } })} />
+              } />
+              <SettingRow title="Allow idle window handoff" note="Opt-in. After quota evidence and a quiet period, the blocked window may be closed and the same conversation reopened. Never runs while output or an approval is active." control={
+                <Switch checked={resume.handoffOpenTui === true} onChange={v => void patch({ resume: { ...resume, handoffOpenTui: v, ...(v ? { reopenTui: true } : {}) } }, v ? "Idle handoff is on." : "Idle handoff is off.")} />
+              } />
+              <div class="setting-grid">
+                <DurationRow label="Required quiet period" note="No agent output for this long before handoff can act. Minimum 5 seconds." value={resume.handoffIdleMs ?? 60_000} onSave={v => void patch({ resume: { ...resume, handoffIdleMs: Math.max(5_000, v) } })} minMs={5_000} />
+                <label class="field"><span>Logging level</span>
+                  <select value={config.logging?.level ?? "info"} onChange={e => void patch({ logging: { ...config.logging, level: (e.target as HTMLSelectElement).value } })}>
+                    <option value="debug">Debug</option><option value="info">Info</option><option value="warn">Warn</option><option value="error">Error</option>
+                  </select>
+                </label>
+              </div>
+              <div class="setting-divider" />
+              <SettingRow title="Manual only" note="Never resume automatically, even when automatic recovery is on." control={
+                <Switch checked={config.manualOnly === true} onChange={v => void patch({ manualOnly: v })} />
+              } />
+              <SettingRow title="Dry run" note="Build and log the recovery plan without starting a continuation." control={
+                <Switch checked={config.dryRun === true} onChange={v => void patch({ dryRun: v })} />
+              } />
+              <div class="setting-grid">
+                <DurationRow label="Standard local time limit" note="Per-session limit (default 72h). Never extended by itself." value={config.maxUnattendedMs ?? 72 * 3_600_000} onSave={v => void patch({ maxUnattendedMs: v })} />
+              </div>
+              <SettingRow title="Longer running supervision" note="Explicit opt-in for a local limit above 72h. Same retries, quotas, and approval rules apply." control={
+                <Switch checked={(config.unattendedExtendedMaxMs ?? 0) > 0} onChange={v => void toggleLongRunning(v)} />
+              } />
+              {(config.unattendedExtendedMaxMs ?? 0) > 0 && (
+                <div class="setting-grid">
+                  <DurationRow label="Longer limit" note="Maximum 30 days; never extended by itself." value={config.unattendedExtendedMaxMs ?? 7 * 24 * 3_600_000} onSave={v => void patch({ unattendedExtendedMaxMs: v })} minMs={60_000} />
+                </div>
+              )}
             </div>
-            <p class="hint">Archiving history never deletes the provider conversation. LIMITLESS RESUME does not automatically purge logs or sessions; remove archived rows only with an explicit database workflow.</p>
-          </SettingsSection>
+          </details>
 
-          <SettingsSection id="about" icon="database" title="About this build" note="Identity of the process serving this window.">
+          <SettingsSection id="system" title="System" note="Check agents, recent actions, and support details.">
+            <div class="system-links">
+              <button class="btn" onClick={() => props.nav("providers")}><Icon name="providers" size={14} />Providers</button>
+              <button class="btn" onClick={() => props.nav("activity")}><Icon name="activity" size={14} />Activity</button>
+              <button class="btn" onClick={() => props.nav("diagnostics")}><Icon name="diagnostics" size={14} />Diagnostics</button>
+            </div>
             <dl class="facts">
               <dt>Version</dt><dd>{health?.version ?? "unknown"}</dd>
               <dt>Profile</dt><dd>{health?.profile === "isolated" ? "Isolated test profile" : "Default profile"}</dd>
-              <dt>Control plane</dt><dd>127.0.0.1:{health?.uiPort ?? "?"}</dd>
-              <dt>Config file</dt><dd>{path || "—"}</dd>
-              <dt>State database</dt><dd>{health?.statePath ?? "—"}</dd>
-              <dt>Daemon executable</dt><dd>{health?.daemonExecutable ?? "—"}</dd>
-              <dt>Session history</dt><dd>{health?.totalSessions ?? 0} persisted rows</dd>
+              <dt>Config file</dt><dd class="mono">{path || "—"}</dd>
+              <dt>State database</dt><dd class="mono">{health?.statePath ?? "—"}</dd>
             </dl>
             <div class="about-actions">
               <a class="btn" href="https://github.com/7id0o/limitless-resume" target="_blank" rel="noreferrer"><Icon name="external" size={13} />Repository</a>
-              <a class="btn" href="https://github.com/7id0o/limitless-resume/blob/main/docs/faq.md" target="_blank" rel="noreferrer"><Icon name="external" size={13} />FAQ</a>
-              <a class="btn" href="https://github.com/7id0o/limitless-resume/blob/main/docs/troubleshooting.md" target="_blank" rel="noreferrer"><Icon name="external" size={13} />Troubleshooting</a>
+              <a class="btn" href="https://github.com/7id0o/limitless-resume/blob/main/docs/FAQ.md" target="_blank" rel="noreferrer"><Icon name="external" size={13} />FAQ</a>
+              <a class="btn" href="https://github.com/7id0o/limitless-resume/blob/main/docs/TROUBLESHOOTING.md" target="_blank" rel="noreferrer"><Icon name="external" size={13} />Troubleshooting</a>
             </div>
-            <p class="hint">Local-first. No telemetry. Provider credentials stay in the provider CLI.</p>
           </SettingsSection>
         </div>
       </div>
@@ -266,11 +259,10 @@ export function Settings(props: { theme: Theme; setTheme: (t: Theme) => void }) 
   );
 }
 
-function SettingsSection(props: { id: string; icon: IconName; title: string; note: string; children: ComponentChildren }) {
+function SettingsSection(props: { id: string; title: string; note: string; children: ComponentChildren }) {
   return (
     <section class="settings-section" id={props.id}>
       <div class="settings-head">
-        <span class="settings-icon"><Icon name={props.icon} size={17} /></span>
         <div><h2>{props.title}</h2><p>{props.note}</p></div>
       </div>
       <div class="card settings-card">{props.children}</div>
@@ -280,6 +272,30 @@ function SettingsSection(props: { id: string; icon: IconName; title: string; not
 
 function SettingRow(props: { title: string; note: string; control: ComponentChildren }) {
   return <div class="setting-row"><div><b>{props.title}</b><p>{props.note}</p></div><div class="setting-control">{props.control}</div></div>;
+}
+
+function ContinuationField(props: { value: string; onSave: (value: string) => void }) {
+  const [draft, setDraft] = useState(props.value);
+  useEffect(() => setDraft(props.value), [props.value]);
+  const clean = draft.trim();
+  const dirty = clean !== props.value.trim();
+  const effective = clean || "Continue";
+  return (
+    <div class="continuation-field">
+      <label class="field"><span>Default message after reset</span>
+        <textarea rows={2} maxLength={2000} value={draft} placeholder="Continue"
+          onInput={e => setDraft((e.target as HTMLTextAreaElement).value)} />
+        <small class="hint">Used by every window unless you set its own message. Limitless types it into the open agent window after the quota resets. Leave empty to use “Continue”.</small>
+      </label>
+      <div class="continuation-preview">
+        <span>Will send</span>
+        <code>{effective}</code>
+        {dirty
+          ? <button class="btn sm primary" onClick={() => props.onSave(clean)}>Save message</button>
+          : <span class="saved-note"><Icon name="check" size={12} />Saved</span>}
+      </div>
+    </div>
+  );
 }
 
 function Switch(props: { checked: boolean; onChange: (checked: boolean) => void }) {

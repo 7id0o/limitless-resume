@@ -90,4 +90,50 @@ describe.skipIf(!isPtyAvailable())("CLI interactive identity precreation", () =>
       store.close();
     }
   }, 40_000);
+
+  it("forwards `codex --yolo --no-daemon resume <id>` verbatim after the provider name", async () => {
+    const ref = "7c1e5a52-3b7e-4b1f-9a26-2f6d0f7a9e11";
+    const pty = require_("node-pty") as { spawn: (file: string, args: string[], opts: Record<string, unknown>) => PtyProc };
+    const child = pty.spawn(process.execPath, [
+      BIN,
+      "--config", cfgPath,
+      "--state-file", statePath,
+      "codex",
+      "--yolo",
+      "--no-daemon",
+      "resume",
+      ref,
+    ], {
+      name: "xterm-256color",
+      cols: 120,
+      rows: 30,
+      cwd: root,
+      env: { ...process.env, NODE_SQLITE_WARN: "0", LIMITLESS_MOCK_SLEEP_MS: "800" },
+    });
+
+    let output = "";
+    child.onData(data => { output = (output + data).slice(-20_000); });
+
+    const exit = await new Promise<PtyExit>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        try { child.kill(); } catch {}
+        reject(new Error(`CLI did not exit within 30s. Output tail:\n${output}`));
+      }, 30_000);
+      child.onExit(info => { clearTimeout(timer); resolve(info); });
+    });
+    expect(exit.exitCode, output).toBe(0);
+
+    const store = new Store(statePath, { readOnly: true });
+    try {
+      const session = store.findSessions().find(s => s.sessionRef === ref);
+      expect(session, output).toBeDefined();
+      expect(session!.provider).toBe("codex");
+      expect(session!.adapterArgs).toEqual(["--yolo", "--no-daemon"]);
+      expect(session!.masterArgv).toContain("--yolo");
+      expect(session!.masterArgv).toContain("--no-daemon");
+      expect(session!.masterArgv).toContain(`resume ${ref}`);
+    } finally {
+      store.close();
+    }
+  }, 40_000);
 });

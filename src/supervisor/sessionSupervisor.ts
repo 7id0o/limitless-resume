@@ -43,6 +43,12 @@ export interface SupervisorContext {
    * CLI supplies the real terminal/PTY attach; absent → headless delivery.
    */
   reattachInteractive?: (spec: LaunchSpec) => Promise<InteractiveAttach>;
+  /**
+   * Optional: re-read the user's delivery settings (continuation message and
+   * PTY-injection toggle) from disk at send time, so a long-running CLI
+   * supervisor applies Settings changes without a restart.
+   */
+  reloadResumeDeliverySettings?: () => { continuationMessage?: string; allowPtyInjection?: boolean } | undefined;
 }
 
 /**
@@ -92,6 +98,10 @@ export class SessionSupervisor {
   private childKiller?: () => void;
   /** Handle for verified control-plane termination (cancel/pause). */
   private activeProc?: { exited: Promise<{ code: number | null; signal: string | null }> };
+  /** Live interactive attach currently owning the terminal (for same-window Continue). */
+  private activeAttach?: InteractiveAttach;
+  /** Resume op sent by typing into the open TUI; confirmed by later output. */
+  private pendingTuiConfirm?: string;
   /** Set synchronously by stop/forceStop so an in-flight launch cannot resurrect the session. */
   private stopping = false;
   /** Pending CLI wait: resolved with the newly attached TUI (or undefined to exit). */
@@ -289,6 +299,8 @@ export class SessionSupervisor {
     const { store } = this.ctx;
     const token = ++this.childToken;
     this.activeChildPid = attach.pid;
+    this.activeAttach = attach;
+    this.pendingTuiConfirm = undefined;
     this.interactiveAccumulator = undefined; // one accumulator per child generation
     this.activeProc = { exited: new Promise(resolve => attach.onExit(exit => resolve(exit))) };
     if (attach.pid) store.updateSession(this.session.id, { detachPid: attach.pid });
@@ -305,6 +317,19 @@ export class SessionSupervisor {
       const s = String(chunk);
       this.lastAgentOutputAtMs = this.ctx.clock.nowMs();
       this.outputBytes += s.length;
+      // A same-window "Continue" delivery is confirmed by output arriving in
+      // the still-open TUI afterwards (same evidence rule as headless streams).
+      if (this.pendingTuiConfirm && this.outputBytes > CONFIRM_MIN_OUTPUT_BYTES) {
+        const opId = this.pendingTuiConfirm;
+        this.pendingTuiConfirm = undefined;
+        const op = this.ctx.store.resumeOp(opId);
+        if (op && op.state === "sent-unconfirmed") {
+          this.ctx.coordinator.markConfirmed(op);
+          if (this.res.state === "RESUMING") {
+            this.apply({ state: "RUNNING", reason: "resumed agent output observed; continuation confirmed" });
+          }
+        }
+      }
       // Interactive TUIs redraw heavily; classify per line but only react to strong signals.
       this.feedInteractiveText(s);
     });
@@ -339,6 +364,8 @@ export class SessionSupervisor {
     this.interactiveTailPoll = tailPoll;
     attach.onExit(info => {
       if (token !== this.childToken) return;
+      if (this.activeAttach === attach) this.activeAttach = undefined;
+      this.pendingTuiConfirm = undefined;
       this.stopInteractiveTailPoll();
       this.flushInteractiveTail(); // classify a newline-less final screen before flushing (§3)
       this.flushInteractive(); // emit any buffered interruption tail (§3)
@@ -1688,10 +1715,34 @@ export class SessionSupervisor {
     await this.deliverResume();
   }
 
+  /** Apply the latest saved delivery settings when a live loader is available. */
+  private syncDeliverySettings(): void {
+    const latest = this.ctx.reloadResumeDeliverySettings?.();
+    if (!latest) return;
+    this.ctx.config.resume = {
+      ...this.ctx.config.resume,
+      ...(latest.continuationMessage !== undefined ? { continuationMessage: latest.continuationMessage } : {}),
+      ...(latest.allowPtyInjection !== undefined ? { allowPtyInjection: latest.allowPtyInjection } : {}),
+    };
+  }
+
+  /**
+   * Effective continuation text for THIS window: per-session override first,
+   * then the global Settings message, then the provider default. Both values
+   * are re-read at send time so edits apply without restarting.
+   */
+  private effectiveContinuation(fallback: string): string {
+    this.syncDeliverySettings();
+    let liveSession: string | undefined;
+    try { liveSession = this.ctx.store.getSession(this.res.id)?.continuationMessage; } catch { /* store unavailable: use in-memory */ }
+    const perWindow = (liveSession ?? this.res.continuationMessage ?? "").trim();
+    return perWindow || this.ctx.config.resume.continuationMessage.trim() || fallback;
+  }
+
   private async deliverResume(): Promise<void> {
     const { adapter, coordinator, config } = this.ctx;
     const res = this.res;
-    const cont = adapter.continuationPrompt();
+    const cont = this.effectiveContinuation(adapter.continuationPrompt());
     // A fresh delivery attempt supersedes any previous live-child refusal: the
     // follow-through flag below is only meaningful until the next attempt (or a
     // new child generation) begins.
@@ -1722,6 +1773,14 @@ export class SessionSupervisor {
       }
     }
     const originalChildPid = this.activeChildPid ?? res.detachPid;
+    // Same-window continuation: the user's interactive TUI is still open at
+    // the quota reset. Type the continuation message (default "Continue") into
+    // that same window instead of spawning a second agent or killing the TUI.
+    // Requires explicit opt-in (resume.allowPtyInjection) and a provider that
+    // declares PTY injection.
+    if (originalChildPid && isPidAlive(originalChildPid) && this.canInjectContinueIntoTui(originalChildPid)) {
+      if (this.deliverTuiContinue(originalChildPid)) return;
+    }
     if (originalChildPid && isPidAlive(originalChildPid)) {
       // Explicit opt-in safe handoff. This is deliberately narrow: only an
       // interactive TUI owned by THIS supervisor, only after a verified quota
@@ -1753,7 +1812,7 @@ export class SessionSupervisor {
 
     // Gemini requires an EXACT session index match — never "latest" (§1.6).
     if (adapter.id === "gemini") {
-      const spec = geminiResumeSpec(adapter, res, config, this.adapterArgsForLaunch());
+      const spec = geminiResumeSpec(adapter, res, config, this.adapterArgsForLaunch(), cont);
       if (!spec) {
         if (this.humanize({
           kind: "UNKNOWN_ERROR", confidence: 1, source: "inference",
@@ -1798,6 +1857,75 @@ export class SessionSupervisor {
       adapterArgs: this.adapterArgsForLaunch(),
     });
     await this.launchResume(resumeSpec);
+  }
+
+  /** Same-window Continue requires explicit PTY-injection opt-in + live attach. */
+  private canInjectContinueIntoTui(pid: number): boolean {
+    this.syncDeliverySettings();
+    const { adapter, config } = this.ctx;
+    if (!config.resume.allowPtyInjection) return false;
+    if (adapter.capabilities.ptyInjection !== true) return false;
+    if (!this.activeAttach) return false;
+    if (this.activeChildPid !== pid || !isPidAlive(pid)) return false;
+    return true;
+  }
+
+  /**
+   * Deliver the continuation into the already-open provider TUI by typing the
+   * message (default "Continue") and Enter. The text appears in the agent's
+   * own input box and conversation, so the user sees exactly what was sent.
+   * No second process is started and no log or status line is written to the
+   * user's provider screen.
+   */
+  private deliverTuiContinue(pid: number): boolean {
+    const { adapter, store, coordinator } = this.ctx;
+    const res = this.res;
+    const attach = this.activeAttach;
+    if (!attach) return false;
+    // Newlines are flattened for TUI typing: raw line breaks would submit or
+    // split the message before the paced Enter.
+    const word = this.effectiveContinuation("Continue").replace(/\s*\r?\n\s*/g, " ");
+    const op = coordinator.commit(res, [adapter.id, "tui", word], "pty-injection");
+    store.updateSession(res.id, {
+      retryCount: res.retryCount + 1,
+      lastError: undefined,
+      lastKind: undefined,
+      resetAtMs: undefined,
+      resetBasis: undefined,
+      nextWakeAtMs: undefined,
+      wakeReason: undefined,
+      manualWake: false,
+    });
+    store.setSessionFingerprint(res.id, null);
+    if (res.resetAtMs !== undefined) {
+      // The open TUI still shows the old quota banner after it scrolls; treat
+      // that replay as history, not as a fresh interruption.
+      this.satisfiedQuotaResetAtMs = res.resetAtMs;
+      store.updateSession(res.id, { satisfiedResetAtMs: res.resetAtMs });
+    }
+    try {
+      // Write the whole message once, then Enter after the TUI has had time to
+      // draw it in its input box. Pacing the Enter keeps the text visible even
+      // for a long custom message.
+      attach.write(word);
+      const enterDelay = Math.min(1_500, 150 + word.length * 5);
+      const enter = setTimeout(() => {
+        try { attach.write("\r"); } catch { /* pty gone */ }
+      }, enterDelay);
+      enter.unref?.();
+    } catch (e) {
+      coordinator.markSupersededOrAbandoned(op, "abandoned");
+      store.audit("resume-tui-write-failed", `session=${res.id} pid=${pid}: ${(e as Error).message}`);
+      return false;
+    }
+    this.pendingTuiConfirm = op.id;
+    coordinator.markDelivered(op);
+    store.audit("resume-delivered-tui-continue", `session=${res.id} op=${op.id} pid=${pid} prompt=${JSON.stringify(word)}`);
+    this.ctx.notifier.notify("resume-successful", `sent "${reasonShort(word)}" into the open ${adapter.displayName} window`);
+    if (!this.apply({ state: "RUNNING", reason: `sent ${JSON.stringify(reasonShort(word))} into the open provider window` })) {
+      this.log.warn("continuation was sent, but the RUNNING transition was rejected", { sessionId: res.id, state: this.res.state });
+    }
+    return true;
   }
 
   /** Interactive TUI reattach is available only when every gate is explicit. */
@@ -2279,9 +2407,10 @@ function geminiResumeSpec(
   adapter: ProviderAdapter,
   res: SessionRecord,
   config: AppConfig,
-  adapterArgs?: string[]
+  adapterArgs?: string[],
+  continuationOverride?: string
 ): { argv: string[]; cwd: string; usePty: boolean; streamFormat: "jsonl" | "text" } | undefined {
-  const cont = adapter.continuationPrompt();
+  const cont = continuationOverride?.trim() || config.resume.continuationMessage.trim() || adapter.continuationPrompt();
   const g = adapter as ProviderAdapter & { resolveResumeIndex?(ws: string, uuid: string): string | undefined };
   if (!g.resolveResumeIndex || !res.sessionRef) return undefined;
   const idx = g.resolveResumeIndex(res.workspace, res.sessionRef);

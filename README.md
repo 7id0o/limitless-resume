@@ -17,6 +17,18 @@ limitless copilot               # GitHub Copilot CLI, when installed
 
 `limitless <provider>` opens the provider's real terminal — colours, resizing, raw input, slash commands, model selection and approval prompts are the provider's own. Supervision happens beside it.
 
+Put `limitless` in front of a provider command to forward the provider's arguments:
+
+```bash
+limitless codex --yolo --no-daemon resume 01a2163b-e3cf-79d1-8cd6-206802e16aaf
+limitless claude --dangerously-skip-permissions
+limitless gemini --model gemini-2.5-pro
+```
+
+Any argument Limitless does not own is forwarded as a separate argv value. Once the agent arguments start, all remaining tokens — including `-p` or `--config` — go to the agent verbatim. Limitless launch flags (`--headless`, `--detach`, `--workspace`, `--prompt`, `--budget-ms`) are read when they come before the agent arguments, and `--auto-resume` still works in this form. Put `--config` and `--state-file` before the provider name.
+
+To start every new window with its own continuation message, open the session in the desktop UI and use **Change for this window**.
+
 The desktop companion is a viewer, not a second supervisor:
 
 ```bash
@@ -105,7 +117,7 @@ Or install the packed package:
 
 ```bash
 npm pack
-npm install -g ./limitless-resume-1.0.0-rc.2.tgz
+npm install -g ./limitless-resume-1.0.0-rc.3.tgz
 ```
 
 ## Start supervising
@@ -123,13 +135,14 @@ Automatic continuation is **opt-in**:
 limitless codex --auto-resume
 ```
 
-Pass provider arguments after `--`:
+Pass provider arguments directly after the provider name:
 
 ```bash
-limitless codex --auto-resume -- --model gpt-5.2
+limitless codex --auto-resume --model gpt-5.2
+limitless codex --auto-resume --yolo --no-daemon resume 01a2163b-e3cf-79d1-8cd6-206802e16aaf
 ```
 
-Windows PowerShell 5.1 can consume a bare `--`. Quote it:
+The older `--` separator still works. Windows PowerShell 5.1 can consume a bare `--`; quote it:
 
 ```powershell
 limitless codex --auto-resume '--' --model gpt-5.2
@@ -179,7 +192,8 @@ The UI includes:
 
 - live session overview with verified process state and recovery readiness;
 - searchable, filterable sessions and safe multi-select archive;
-- session detail with reset evidence, resume ledger, audit trail, bounded log tail and project folder access;
+- session detail with reset evidence, resume ledger, audit trail, bounded log tail, project folder access and a per-window continuation message;
+- a default continuation message for new windows, with a per-window message that takes priority;
 - launcher flow: **provider → project → open native terminal**, with no required initial prompt;
 - optional headless task mode with a runtime budget;
 - grouped settings for recovery, handoff, launch defaults, notifications, theme and advanced safety;
@@ -200,7 +214,7 @@ Outputs:
 
 ```
 desktop/tauri/src-tauri/target/release/limitless-resume-ui.exe
-desktop/tauri/src-tauri/target/release/bundle/nsis/Limitless Resume UI_1.0.0-rc.2_x64-setup.exe
+desktop/tauri/src-tauri/target/release/bundle/nsis/Limitless Resume UI_1.0.0-rc.3_x64-setup.exe
 ```
 
 The installer is per-user and **unsigned** in this repository. SmartScreen or endpoint protection may warn. Release builds should be signed in CI; never disable security software to work around a warning.
@@ -221,8 +235,8 @@ The file lives at `~/.limitless-resume/config.json`. Important defaults:
 | `autoResume` | `false` | Explicit opt-in for unattended continuation |
 | `manualOnly` | `false` | Force every recovery to wait for a human |
 | `dryRun` | `false` | Compute and log a plan without delivering it |
-| `resumeSafetyMarginMs` | `120000` | Extra wait after a stated reset |
-| `postResetExtraDelayMs` | `60000` | One-time delay after the margin |
+| `resumeSafetyMarginMs` | `0` | Optional extra margin before the stated reset time; advanced use only |
+| `postResetExtraDelayMs` | `60000` | Wait before sending the continuation after the reset; default one minute |
 | `retry.maxRetriesPerInterruption` | `3` | Continuations allowed per interruption |
 | `retry.maxUsageWindows` | `5` | Quota windows allowed per session |
 | `maxUnattendedMs` | `259200000` | Standard per-session local supervision cap (72h). Reset-aware within the cap at the first quota wait; never extended silently. |
@@ -233,6 +247,7 @@ The file lives at `~/.limitless-resume/config.json`. Important defaults:
 | `resume.handoffOpenTui` | `false` | Opt-in safe handoff for a verified idle, quota-blocked TUI |
 | `resume.handoffIdleMs` | `60000` | Required quiet period before handoff (minimum 5s) |
 | `resume.allowPtyInjection` | `false` | Last-resort keystroke delivery; not used for approvals |
+| `resume.continuationMessage` | `""` | Default message after a reset; empty uses the provider default (`Continue` for an open TUI). A per-window message set in the UI takes priority. |
 | `defaults.provider` | `codex` | Launcher prefill only |
 | `defaults.workspace` | `""` | Launcher prefill only |
 | `defaults.mode` | `native` | `native` or `unattended` |

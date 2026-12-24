@@ -89,6 +89,39 @@ function codexThreadOptions(args: string[]): {
   return { model, sandbox, approvalPolicy };
 }
 
+/**
+ * Recognise the native `codex [flags] resume <thread-id>` form inside
+ * forwarded adapter args (e.g. `limitless codex -- --yolo resume <id>`).
+ * The explicit thread id becomes the supervised identity, and the `resume <id>`
+ * pair is removed from the persisted flags so exact-session continuation
+ * (`codex <flags> exec resume <id> ...`) never carries a nested `resume`.
+ * A bare `resume` without an id (interactive picker) is reported as received
+ * with no id, because the exact conversation is unknown before the picker runs.
+ */
+export function splitExplicitCodexResume(args: string[]): {
+  adapterArgs: string[];
+  sessionRef?: string;
+  receivedResume: boolean;
+} {
+  const adapterArgs: string[] = [];
+  let sessionRef: string | undefined;
+  let receivedResume = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "resume" && !receivedResume) {
+      receivedResume = true;
+      const next = args[i + 1];
+      if (next !== undefined && !next.startsWith("-")) {
+        sessionRef = next;
+        i++;
+      }
+      continue;
+    }
+    adapterArgs.push(arg);
+  }
+  return { adapterArgs, sessionRef, receivedResume };
+}
+
 export class CodexAdapter implements ProviderAdapter {
   id = "codex" as const;
   displayName = "OpenAI Codex CLI";

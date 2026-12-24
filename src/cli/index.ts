@@ -7,6 +7,7 @@ import { SessionManager } from "../supervisor/manager.ts";
 import { RealClock } from "../core/clock.ts";
 import { StructuredLogger } from "../logging/logger.ts";
 import { getAdapter, listAdapters, listTier2 } from "../providers/registry.ts";
+import { splitExplicitCodexResume } from "../providers/codex.ts";
 import { CAPABILITY_KEYS, CAPABILITY_LABELS, capabilityMatrixFor } from "../providers/capabilities.ts";
 import { runDashboard, type DashboardAction } from "../dashboard/dashboard.ts";
 import { SessionSupervisor } from "../supervisor/sessionSupervisor.ts";
@@ -34,11 +35,13 @@ import { VERSION } from "../core/version.ts";
 
 const PROVIDER_IDS = ["codex", "claude", "gemini", "opencode", "cursor", "copilot"] as const;
 
-function makeLogger(cfg: AppConfig): StructuredLogger {
+function makeLogger(cfg: AppConfig, quiet = false): StructuredLogger {
   return new StructuredLogger({
     level: cfg.logging.level,
     file: resolveHome(cfg.logging.fileDir) + "/limitless.log",
-    quiet: false,
+    // While an interactive provider TUI owns the terminal, console logging
+    // would overwrite its screen. Logs still go to the log file.
+    quiet,
   });
 }
 
@@ -150,7 +153,7 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
       return;
     }
     const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile);
-    const mgr = new SessionManager(config, store, new RealClock(), makeLogger(config));
+    const mgr = new SessionManager(config, store, new RealClock(), makeLogger(config), { configPath });
     const { pid, logFile } = mgr.detachRun(spec, { configPath, stateFile: program.opts().stateFile });
     store.close();
     console.error(`Detached: supervisor pid ${pid}, logs: ${logFile}`);
@@ -158,9 +161,9 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
     return;
   }
 
-  const log = makeLogger(config);
+  const log = makeLogger(config, interactive);
   const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile);
-  const mgr = new SessionManager(config, store, new RealClock(), log);
+  const mgr = new SessionManager(config, store, new RealClock(), log, { configPath });
 
   if (interactive) {
     const adapter = getAdapter(provider);
@@ -189,6 +192,43 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
       config.notifications = { ...config.notifications, terminal: false };
       console.error("(supervisor event notifications go to the log/UI while a live TUI runs here; see: limitless logs <id>)");
     }
+    // `limitless codex -- --yolo resume <id>` supervises an EXISTING Codex
+    // conversation. Precreating a new thread here would append a second
+    // `resume <new-id>` after the user's args. Carry the explicit id as this
+    // session's identity and persist only the provider flags instead.
+    let launchArgs = agentArgs ?? [];
+    let explicitRef: string | undefined;
+    if (provider === "codex") {
+      const parsed = splitExplicitCodexResume(launchArgs);
+      if (parsed.receivedResume && !parsed.sessionRef) {
+        console.error("A bare `codex resume` picker cannot be supervised because the exact conversation is not known yet. Pass the conversation id: limitless codex --yolo --no-daemon resume <thread-id>");
+        process.exitCode = 1;
+        store.close();
+        return;
+      }
+      explicitRef = parsed.sessionRef;
+      launchArgs = parsed.adapterArgs;
+    }
+    if (explicitRef) {
+      const prior = store.findSessions({ includeArchived: true })
+        .filter(s => s.sessionRef === explicitRef && !isTerminal(s.state));
+      for (const old of prior) {
+        if (old.detachPid && isPidAlive(old.detachPid)) {
+          console.error(`Conversation ${explicitRef} is already in use by session ${old.id.slice(0, 8)} (${old.state}, pid ${old.detachPid}). Close that window first, or cancel that session.`);
+          process.exitCode = 1;
+          store.close();
+          return;
+        }
+        store.updateSession(old.id, {
+          state: "CANCELLED",
+          stateReason: "superseded by a new supervised launch of the same conversation",
+          nextWakeAtMs: undefined,
+          wakeReason: undefined,
+          manualWake: false,
+        });
+        store.audit("session-superseded", `session=${old.id} by new explicit resume of ${explicitRef}; no live child process`);
+      }
+    }
     const session = store.createSession({
       provider,
       providerVersion: probe.version,
@@ -199,12 +239,17 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
     });
     // Argument fidelity (release Part 5.3): explicitly supplied provider args
     // must survive resumption of THIS session too — persist them at launch.
-    if (spec.adapterArgs && spec.adapterArgs.length > 0) {
-      store.updateSession(session.id, { adapterArgs: [...spec.adapterArgs] });
+    if (launchArgs.length > 0) {
+      store.updateSession(session.id, { adapterArgs: [...launchArgs] });
     }
     console.error(`Launching ${adapter.displayName}${probe.version ? ` (${probe.version})` : ""} — supervising session ${session.id.slice(0, 8)}`);
     if (config.autoResume) {
-      console.error("Interactive TUI note: if this TUI reports a quota while it stays open, no second agent will be started. Close the TUI when safe and the saved exact-session plan resumes automatically; for fully unattended recovery, use --headless.");
+      const word = config.resume.continuationMessage.trim() || "Continue";
+      if (config.resume.allowPtyInjection) {
+        console.error(`Interactive TUI note: if this TUI reports a quota while it stays open, no second agent is started. After the reset and delay, LIMITLESS types ${JSON.stringify(word)} into this same window and presses Enter.`);
+      } else {
+        console.error("Interactive TUI note: if this TUI reports a quota while it stays open, no second agent will be started. Close the TUI when safe and the saved exact-session plan resumes automatically; for fully unattended recovery, use --headless.");
+      }
     }
     if (provider === "claude") {
       // First-run onboarding stays interactive and human-controlled: LIMITLESS
@@ -217,18 +262,25 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
     const ticker = startResetTicker(() => {
       try { return store.getSession(session.id); } catch { return undefined; }
     });
-    const sessionRef = await precreateSessionRef({
-      adapter,
-      store,
-      sessionId: session.id,
-      workspace,
-      adapterArgs: agentArgs ?? [],
-      binOverride: config.providers[provider]?.bin,
-      log,
-    });
+    let sessionRef: string | undefined;
+    if (explicitRef) {
+      sessionRef = explicitRef;
+      store.updateSession(session.id, { sessionRef: explicitRef });
+      console.error(`Resuming existing Codex conversation ${explicitRef} under supervision`);
+    } else {
+      sessionRef = await precreateSessionRef({
+        adapter,
+        store,
+        sessionId: session.id,
+        workspace,
+        adapterArgs: launchArgs,
+        binOverride: config.providers[provider]?.bin,
+        log,
+      });
+    }
     const specFull = adapter.launch({
       workspace, prompt, mode: "interactive",
-      adapterArgs: agentArgs ?? [], binOverride: config.providers[provider]?.bin,
+      adapterArgs: launchArgs, binOverride: config.providers[provider]?.bin,
       sessionRef,
     });
     store.updateSession(session.id, { masterArgv: specFull.argv.join(" ") });
@@ -404,6 +456,9 @@ export function buildProgram(): Command {
     .option("--auto-resume", "enable automatic resumption for this invocation (explicit opt-in)")
     .option("--reopen-tui", "re-open the agent's interactive TUI when an automatic resume fires (opt-in)")
     .option("--handoff-open-tui", "EXPLICIT OPT-IN: after a verified idle quota block, terminate that TUI and reopen the exact conversation (never during output)");
+  // Let `limitless codex --yolo --no-daemon resume <id>` forward every token
+  // after the provider name verbatim to that provider CLI.
+  program.enablePositionalOptions();
 
   /* ---------------- guided launch (bare `limitless`) ---------------- */
   program
@@ -453,13 +508,16 @@ export function buildProgram(): Command {
   for (const id of PROVIDER_IDS) {
     program
       .command(id)
-      .description(`launch ${id} under supervision (shorthand for run --provider ${id})`)
+      .description(`launch ${id} under supervision; everything after \`${id}\` goes to ${id} verbatim`)
       .option("-w, --workspace <dir>", "working directory (default: cwd)")
       .option("-p, --prompt <text>", "initial task instructions for the agent")
       .option("--headless", "non-interactive execution")
       .option("--detach", "keep supervising in the background")
       .option("--budget-ms <n>", "unattended runtime budget in ms", Number)
-      .argument("[agentargs...]", "extra arguments forwarded to the provider CLI")
+      .argument("[agentargs...]", `provider CLI arguments, verbatim (example: limitless ${id} --yolo --no-daemon resume <id>)`)
+      .allowUnknownOption(true)
+      .allowExcessArguments(true)
+      .passThroughOptions()
       .action(async (agentArgs: string[], cmdOpts: Record<string, unknown>) => {
         await runAction(id, cmdOpts as RunOpts, agentArgs, program);
       });
@@ -720,7 +778,7 @@ export function buildProgram(): Command {
 
       // A REAL supervised process must own this session until it terminates.
       const sStore = loadOrCreateStore(stateFile);
-      const mgr = new SessionManager(config, sStore, new RealClock(), makeLogger(config));
+      const mgr = new SessionManager(config, sStore, new RealClock(), makeLogger(config), { configPath: program.opts().config });
       await mgr.resumeManual(sid);
       console.error(`resumed ${id} — supervising until the session completes (Ctrl+C to stop in the foreground)`);
       const watch = setInterval(() => {
@@ -1330,7 +1388,7 @@ export async function resumeSessionExternal(
     await waitForClaim(store, id, 35_000);
     return;
   }
-  const mgr = new SessionManager(config, store, new RealClock(), deps.logger ?? makeLogger(config));
+  const mgr = new SessionManager(config, store, new RealClock(), deps.logger ?? makeLogger(config), { configPath: deps.configPath });
   const { pid } = mgr.detachResume(id, { configPath: deps.configPath, stateFile: deps.stateFile, bin: deps.bin });
   void deps.configPath; void deps.stateFile; void deps.bin; void deps.logger;
   await waitForClaim(store, id, 15_000, pid);
@@ -1401,7 +1459,7 @@ async function controlSession(
  * re-executes with them appended). Hoist them to the front before parsing
  * (spec §1.2 fix).
  */
-function hoistGlobals(argv: string[]): string[] {
+export function hoistGlobals(argv: string[]): string[] {
   // The bin entry passes the full process.argv (node + script first); keep
   // those two entries leading so commander's implicit slicing stays valid.
   const isExecPath = (a: string): boolean => /^[A-Za-z]:[\\/]/.test(a) || a === "node" || a === process.execPath;
@@ -1411,17 +1469,29 @@ function hoistGlobals(argv: string[]): string[] {
   const rest: string[] = [];
   const globalFlags = new Set(["--config", "--state-file", "--auto-resume", "--reopen-tui", "--handoff-open-tui"]);
   const booleanGlobals = new Set(["--auto-resume", "--reopen-tui", "--handoff-open-tui"]);
+  const beforeCommandOnly = new Set(["--config", "--state-file"]);
+  let commandSeen = false;
+  let providerShortcut = false;
   let i = 0;
   while (i < user.length) {
-    const a = user[i];
-    if (globalFlags.has(a)) {
+    const a = user[i]!;
+    // A provider shortcut forwards everything after the provider name to that
+    // provider, including its own `--config` flag. Limitless path globals go
+    // before the provider name (e.g. `limitless --config c.json codex ...`).
+    // Other commands (daemon run-internal, guardian) still hoist them.
+    const keepProviderConfig = providerShortcut && beforeCommandOnly.has(a);
+    if (globalFlags.has(a) && !keepProviderConfig) {
       globals.push(a);
-      if (!booleanGlobals.has(a) && i + 1 < user.length) { globals.push(user[i + 1]); i++; }
+      if (!booleanGlobals.has(a) && i + 1 < user.length) { globals.push(user[i + 1]!); i++; }
       i++;
       continue;
     }
     if (a === "--") { rest.push(...user.slice(i)); break; }
     rest.push(a);
+    if (!commandSeen && !a.startsWith("-")) {
+      commandSeen = true;
+      providerShortcut = (PROVIDER_IDS as readonly string[]).includes(a);
+    }
     i++;
   }
   return [...pre, ...globals, ...rest];

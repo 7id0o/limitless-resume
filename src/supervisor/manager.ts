@@ -8,7 +8,7 @@ import { Scheduler } from "../scheduler/scheduler.ts";
 import { ResumeCoordinator } from "../resume/coordinator.ts";
 import { Notifier } from "../notify/notify.ts";
 import { getAdapter } from "../providers/registry.ts";
-import type { AppConfig } from "../config/config.ts";
+import { loadConfig, type AppConfig } from "../config/config.ts";
 import { SessionSupervisor, type SupervisorContext } from "./sessionSupervisor.ts";
 import { isTerminal } from "../core/stateMachine.ts";
 import type { ProviderId } from "../detect/rules.ts";
@@ -41,13 +41,16 @@ export class SessionManager {
   readonly store: Store;
   readonly clock: Clock;
   readonly log: Logger;
+  private readonly configPath?: string;
 
   constructor(
     readonly config: AppConfig,
     store: Store,
     clock?: Clock,
-    log?: Logger
+    log?: Logger,
+    opts: { configPath?: string } = {}
   ) {
+    this.configPath = opts.configPath;
     this.config = config;
     this.clock = clock ?? new RealClock();
     this.log = log ?? ((() => { throw new Error("log required"); })() as Logger);
@@ -68,6 +71,14 @@ export class SessionManager {
       adapter: getAdapter(provider),
       coordinator: this.coordinator,
       interactive,
+      reloadResumeDeliverySettings: this.configPath
+        ? () => {
+            try {
+              const latest = loadConfig(this.configPath).config.resume;
+              return { continuationMessage: latest.continuationMessage, allowPtyInjection: latest.allowPtyInjection };
+            } catch { return undefined; }
+          }
+        : undefined,
     };
   }
 

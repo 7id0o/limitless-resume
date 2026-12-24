@@ -65,9 +65,8 @@ export function Diagnostics(props: { nav: Nav }) {
   return (
     <div class="page diagnostics-page">
       <PageHeader
-        eyebrow="Support"
         title="Diagnostics"
-        subtitle="A sanitized projection of app identity, runtime, database health, recovery counts and audit history. It never includes prompts, provider argv, logs, workspace paths or credentials."
+        subtitle="Safe details to share when asking for help. No prompts, logs, workspace paths, or credentials."
         actions={
           <>
             <button class="btn" onClick={() => void copy()} disabled={!bundle}><Icon name="copy" size={14} />Copy bundle</button>
@@ -141,7 +140,7 @@ export function Diagnostics(props: { nav: Nav }) {
           </section>
 
           <section class="card diagnostic-links">
-            <div class="card-head"><div><h2>More context</h2><p>Provider capabilities and live activity are separate diagnostic surfaces.</p></div><Icon name="spark" size={17} /></div>
+            <div class="card-head"><div><h2>More context</h2><p>Provider capabilities and live activity are separate diagnostic surfaces.</p></div><Icon name="activity" size={17} /></div>
             <div class="diagnostic-link-row">
               <button class="btn" onClick={() => props.nav("providers")}><Icon name="providers" size={14} />Provider matrix</button>
               <button class="btn" onClick={() => props.nav("activity")}><Icon name="activity" size={14} />Activity log</button>

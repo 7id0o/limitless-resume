@@ -42,8 +42,8 @@ export function Providers() {
   const pending = loading && list.length === 0;
   return (
     <div class="page">
-      <PageHeader eyebrow="Compatibility" title="Providers"
-        subtitle="Detected from the CLIs installed on this machine. Every capability is reported separately — an executable on PATH is never proof that exact-conversation recovery works."
+      <PageHeader title="Providers"
+        subtitle="Agents found on this computer and what each one can do."
         actions={<button class="btn" disabled={loading} onClick={() => load(true)}><Icon name="refresh" size={14} class={loading ? "spin" : undefined} />Refresh</button>} />
 
       <div class="provider-summary" aria-busy={pending}>

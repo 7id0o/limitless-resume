@@ -22,6 +22,7 @@ export function filterSessions(sessions: SessionRecord[], filter: DashboardFilte
     if (filter === "history") {
       if (!isHistory(s)) return false;
     } else {
+      if (isHistory(s)) return false;
       if (s.archivedAtMs || s.status?.archived) return false;
       if (filter === "running" && !isRunning(s)) return false;
       if (filter === "waiting" && (isRunning(s) || !isWaiting(s))) return false;

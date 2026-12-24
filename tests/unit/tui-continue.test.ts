@@ -1,0 +1,213 @@
+/**
+ * Same-window interactive continuation: at quota reset the still-open provider
+ * TUI receives ONLY "Continue" + Enter; no second agent is started, no long
+ * prompt is pasted, and the supervisor never writes log lines to that screen.
+ */
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawn } from "node:child_process";
+import { Store, isPidAlive } from "../../src/persist/store.ts";
+import { SessionSupervisor, type InteractiveAttach, type SupervisorContext } from "../../src/supervisor/sessionSupervisor.ts";
+import { RealClock } from "../../src/core/clock.ts";
+import { Scheduler } from "../../src/scheduler/scheduler.ts";
+import { StructuredLogger } from "../../src/logging/logger.ts";
+import { Notifier } from "../../src/notify/notify.ts";
+import { getAdapter } from "../../src/providers/registry.ts";
+import { ResumeCoordinator } from "../../src/resume/coordinator.ts";
+import { killTreePid } from "../../src/supervisor/treeKill.ts";
+import { testConfig } from "../e2e/helpers.ts";
+import type { SessionRecord } from "../../src/core/types.ts";
+
+let root: string;
+let store: Store;
+const spawnedPids: number[] = [];
+const log = new StructuredLogger({ level: "error", quiet: true, timestamps: false });
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "limitless-tui-continue-"));
+  store = new Store(join(root, "state.db"));
+});
+
+afterEach(async () => {
+  store.close();
+  for (const pid of spawnedPids) { await killTreePid(pid, 3_000); }
+  spawnedPids.length = 0;
+  try { rmSync(root, { recursive: true, force: true }); } catch { /* busy handles */ }
+});
+
+function buildCtx(allowPtyInjection: boolean): SupervisorContext {
+  const clock = new RealClock();
+  const cfg = testConfig(root, "codex", process.execPath);
+  cfg.autoResume = true;
+  cfg.resume = { ...cfg.resume, allowPtyInjection };
+  return {
+    store,
+    clock,
+    scheduler: new Scheduler(clock, log),
+    log,
+    notifier: new Notifier(cfg),
+    config: cfg,
+    adapter: getAdapter("codex"),
+    coordinator: new ResumeCoordinator(store, log, clock),
+    interactive: true,
+  };
+}
+
+function spawnLiveProcess(): number {
+  const child = spawn(process.execPath, ["-e", "setInterval(()=>{},1000);"], { stdio: "ignore" });
+  spawnedPids.push(child.pid!);
+  return child.pid!;
+}
+
+function makeWaitingSession(workspace: string): SessionRecord {
+  const s = store.createSession({
+    provider: "codex",
+    displayName: "OpenAI Codex CLI",
+    workspace,
+    state: "WAITING_FOR_RESET",
+  });
+  store.updateSession(s.id, {
+    sessionRef: "thr_tui_continue_01",
+    resetAtMs: Date.now() - 60_000,
+    resetBasis: "provider-local-clock",
+    nextWakeAtMs: Date.now() - 1_000,
+    wakeReason: "quota",
+  });
+  return store.getSession(s.id)!;
+}
+
+function captureAttach(pid: number): InteractiveAttach & { writes: string[]; raw: (s: string) => void } {
+  const writes: string[] = [];
+  let rawCb: ((chunk: Buffer | string) => void) | undefined;
+  return {
+    pid,
+    write: (d: string) => { writes.push(d); },
+    onRaw: (cb: (chunk: Buffer | string) => void) => { rawCb = cb; },
+    onExit: () => {},
+    cleanup: () => {},
+    raw: (s: string) => rawCb?.(s),
+    writes,
+  };
+}
+
+describe("same-window Continue after reset", () => {
+  it("types only Continue + Enter into the live TUI and starts no second agent", async () => {
+    const ws = mkdtempSync(join(root, "ws-"));
+    const ctx = buildCtx(true);
+    const session = makeWaitingSession(ws);
+    const childPid = spawnLiveProcess();
+    const attach = captureAttach(childPid);
+    const sup = new SessionSupervisor(ctx, session);
+    (sup as unknown as { wireAttach(a: InteractiveAttach): void }).wireAttach(attach);
+
+    await (sup as unknown as { wakeCheck(r: string): Promise<void> }).wakeCheck("quota-reset");
+    await new Promise(r => setTimeout(r, 200));
+
+    expect(attach.writes).toEqual(["Continue", "\r"]);
+    await new Promise(r => setTimeout(r, 250));
+    const after = store.getSession(session.id)!;
+    expect(attach.writes).toEqual(["Continue", "\r"]);
+    expect(after.state).toBe("RUNNING");
+    expect(after.retryCount).toBe(1);
+    expect(after.nextWakeAtMs).toBeUndefined();
+    expect(after.resetAtMs).toBeUndefined();
+    const op = store.resumeOp(after.resumeOpId!);
+    expect(op?.deliveryMode).toBe("pty-injection");
+    expect(op?.state).toBe("sent-unconfirmed");
+    // The original child was never replaced or killed.
+    expect(isPidAlive(childPid)).toBe(true);
+    expect(store.countResumeOps(session.id)).toBe(1);
+
+    // Later output in the same TUI confirms the delivery.
+    attach.raw("x".repeat(60));
+    expect(store.getSession(session.id)!.resumeOpState).toBe("confirmed");
+    expect(store.getSession(session.id)!.resumeCount).toBe(1);
+  });
+
+  it("types the configured custom continuation message instead of Continue", async () => {
+    const ws = mkdtempSync(join(root, "ws-"));
+    const ctx = buildCtx(true);
+    ctx.config.resume = { ...ctx.config.resume, continuationMessage: "Keep going from the last verified step." };
+    const session = makeWaitingSession(ws);
+    const childPid = spawnLiveProcess();
+    const attach = captureAttach(childPid);
+    const sup = new SessionSupervisor(ctx, session);
+    (sup as unknown as { wireAttach(a: InteractiveAttach): void }).wireAttach(attach);
+
+    await (sup as unknown as { wakeCheck(r: string): Promise<void> }).wakeCheck("quota-reset");
+    await new Promise(r => setTimeout(r, 350));
+
+    expect(attach.writes).toEqual(["Keep going from the last verified step.", "\r"]);
+    const after = store.getSession(session.id)!;
+    expect(after.state).toBe("RUNNING");
+    expect(store.countResumeOps(session.id)).toBe(1);
+  });
+
+  it("flattens newlines in a multi-line custom message before typing", async () => {
+    const ws = mkdtempSync(join(root, "ws-"));
+    const ctx = buildCtx(true);
+    ctx.config.resume = { ...ctx.config.resume, continuationMessage: "Line one.\n\nLine two.\r\nLine three." };
+    const session = makeWaitingSession(ws);
+    const childPid = spawnLiveProcess();
+    const attach = captureAttach(childPid);
+    const sup = new SessionSupervisor(ctx, session);
+    (sup as unknown as { wireAttach(a: InteractiveAttach): void }).wireAttach(attach);
+
+    await (sup as unknown as { wakeCheck(r: string): Promise<void> }).wakeCheck("quota-reset");
+    await new Promise(r => setTimeout(r, 500));
+
+    expect(attach.writes).toEqual(["Line one. Line two. Line three.", "\r"]);
+  });
+
+  it("re-reads the saved continuation message at send time", async () => {
+    const ws = mkdtempSync(join(root, "ws-"));
+    const ctx = buildCtx(true);
+    ctx.config.resume = { ...ctx.config.resume, continuationMessage: "Old message." };
+    ctx.reloadResumeDeliverySettings = () => ({ continuationMessage: "Fresh from settings.", allowPtyInjection: true });
+    const session = makeWaitingSession(ws);
+    const childPid = spawnLiveProcess();
+    const attach = captureAttach(childPid);
+    const sup = new SessionSupervisor(ctx, session);
+    (sup as unknown as { wireAttach(a: InteractiveAttach): void }).wireAttach(attach);
+
+    await (sup as unknown as { wakeCheck(r: string): Promise<void> }).wakeCheck("quota-reset");
+    await new Promise(r => setTimeout(r, 250));
+
+    expect(attach.writes).toEqual(["Fresh from settings.", "\r"]);
+  });
+
+  it("uses the per-window message before the global message", async () => {
+    const ws = mkdtempSync(join(root, "ws-"));
+    const ctx = buildCtx(true);
+    ctx.config.resume = { ...ctx.config.resume, continuationMessage: "Global message." };
+    const session = makeWaitingSession(ws);
+    store.updateSession(session.id, { continuationMessage: "Message for this window." });
+    const childPid = spawnLiveProcess();
+    const attach = captureAttach(childPid);
+    const sup = new SessionSupervisor(ctx, session);
+    (sup as unknown as { wireAttach(a: InteractiveAttach): void }).wireAttach(attach);
+
+    await (sup as unknown as { wakeCheck(r: string): Promise<void> }).wakeCheck("quota-reset");
+    await new Promise(r => setTimeout(r, 800));
+
+    expect(attach.writes).toEqual(["Message for this window.", "\r"]);
+  });
+
+  it("keeps the old refusal when PTY injection is not enabled", async () => {
+    const ws = mkdtempSync(join(root, "ws-"));
+    const ctx = buildCtx(false);
+    const session = makeWaitingSession(ws);
+    const childPid = spawnLiveProcess();
+    const attach = captureAttach(childPid);
+    const sup = new SessionSupervisor(ctx, session);
+    (sup as unknown as { wireAttach(a: InteractiveAttach): void }).wireAttach(attach);
+
+    await (sup as unknown as { wakeCheck(r: string): Promise<void> }).wakeCheck("quota-reset");
+    await new Promise(r => setTimeout(r, 200));
+
+    expect(attach.writes).toEqual([]);
+    expect(store.getSession(session.id)!.state).toBe("WAITING_FOR_USER");
+  });
+});

@@ -61,9 +61,8 @@ export function Activity(props: { nav: Nav }) {
   return (
     <div class="page activity-page">
       <PageHeader
-        eyebrow="Audit"
         title="Activity"
-        subtitle="Durable supervisor audit events. Secrets are redacted at the log boundary; this stream is local to your state database."
+        subtitle="Recent actions from Limitless on this computer. Secret values are hidden."
         actions={
           <>
             <button class="btn" onClick={load} disabled={loading}><Icon name="refresh" size={14} class={loading ? "spin" : undefined} />Refresh</button>
