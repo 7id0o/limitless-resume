@@ -1,5 +1,5 @@
 /**
- * Final-stabilization §3 regressions (TEST E): the real Codex multiline quota
+ * Final-stabilization regressions (TEST E): the real Codex multiline quota
  * message must yield exactly ONE QUOTA_EXHAUSTED event whose reset time
  * ("try again at 10:28 PM") is correctly ASSOCIATED with the quota event —
  * through chunk boundaries, ANSI codes, CRLF and terminal redraws.

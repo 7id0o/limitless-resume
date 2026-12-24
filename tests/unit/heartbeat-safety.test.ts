@@ -1,5 +1,5 @@
 /**
- * Final-stabilization §2/§4 supervisor-level regressions:
+ * Final-stabilization supervisor-level regressions:
  *  - a heartbeat persistence failure NEVER crashes the tick or stops the loop;
  *  - the quota-reset timer survives heartbeat failures (independent reasons);
  *  - persistent persistence failure enters the documented degraded state (no
@@ -95,7 +95,7 @@ describe("TEST C/D: heartbeat persistence failures never crash the supervisor", 
     store.claimSession(session.id, { heartbeatMs: 15_000 });
 
     // an independent quota-reset plan exists BEFORE the failures
-    ctx.scheduler.schedule(session.id, clock.nowMs() + 60_000, "quota-reset", () => {}); // eslint-disable-line @typescript-eslint/no-empty-function
+    ctx.scheduler.schedule(session.id, clock.nowMs() + 60_000, "quota-reset", () => {});
 
     await expect(sup.heartbeatTick()).resolves.toBeUndefined(); // no crash, no throw
     await expect(sup.heartbeatTick()).resolves.toBeUndefined();

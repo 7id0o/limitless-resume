@@ -60,7 +60,7 @@ describe("scheduler", () => {
     expect(sched.pending("long")).toBeUndefined();
   });
 
-  it("timers are keyed by reason: a heartbeat never replaces a pending wake (§1.8)", async () => {
+  it("timers are keyed by reason: a heartbeat never replaces a pending wake", async () => {
     const clock = new FakeClock();
     const log = new StructuredLogger({ level: "error", quiet: true, timestamps: false });
     const sched = new Scheduler(clock, log);

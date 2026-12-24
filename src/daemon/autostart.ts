@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { resolveHome } from "../config/config.ts";
 
 /**
- * Login autostart plumbing (spec Phase 3). ONLY installed when the user
+ * Login autostart plumbing. Installed only when the user
  * explicitly opts in (`limitless setup` question or direct command).
  *
  * Platform behavior:

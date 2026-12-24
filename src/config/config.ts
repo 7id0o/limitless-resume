@@ -5,7 +5,7 @@ import os from "node:os";
 import { DEFAULT_UNATTENDED_MAX_MS, DEFAULT_UNATTENDED_RECOVERY_WINDOW_MS, MAX_UNATTENDED_MS } from "../core/unattended.ts";
 
 /**
- * Configuration (spec §13). Defaults are conservative:
+ * Configuration. Defaults are conservative:
  *  - automatic resumption requires explicit opt-in (`autoResume: true` or `--auto-resume`)
  *  - a manual-only mode and a dry-run mode are always available
  *  - PTY input injection is disabled by default everywhere
@@ -62,7 +62,7 @@ export const ConfigSchema = z.object({
   /**
    * Explicit opt-in for longer-running supervision. Zero disables the
    * extended policy. A positive value raises the effective cap (never beyond
-   * MAX_UNATTENDED_MS); setting it is a deliberate configuration action.
+   * MAX_UNATTENDED_MS); setting it is an explicit configuration choice.
    */
   unattendedExtendedMaxMs: z.number().int().min(0).max(MAX_UNATTENDED_MS).default(0),
   /**
@@ -133,7 +133,7 @@ export const ConfigSchema = z.object({
   }).default({ provider: "codex", workspace: "", mode: "native" }),
 
   /**
-   * Desktop UI companion (Phase 5/6):
+   * Desktop UI companion:
    * the EXISTING daemon/CLI supervisor stays the one authoritative process;
    * the UI is a viewer over its loopback control interface.
    */
@@ -176,8 +176,8 @@ export function resolveHome(p: string): string {
 }
 
 /**
- * Effective auto-resume preference (release-blocker: detached re-exec must not
- * change permission).
+ * Effective auto-resume preference (the detached re-exec flag cannot change
+ * permission).
  *   - The user's SAVED setting is the baseline.
  *   - An explicit `--auto-resume` CLI override is honored (true wins).
  *   - The internal detached-launch re-execution flag (--detached-internal)
@@ -185,7 +185,7 @@ export function resolveHome(p: string): string {
  *     override does — and those survive the re-exec verbatim.
  */
 export function effectiveAutoResume(configured: boolean, flagOverride: boolean | undefined, detachedInternal?: boolean): boolean {
-  void detachedInternal; // deliberately ignored: internal flags have no authority
+  void detachedInternal; // internal flags have no authority
   return flagOverride === true ? true : configured;
 }
 

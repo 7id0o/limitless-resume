@@ -3,7 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import type { AppConfig } from "../config/config.ts";
 
 /**
- * Notification subsystem (spec §15): terminal log lines always; native OS
+ * Notification subsystem: terminal log lines always; native OS
  * notifications when available. Message-hygiene: never include prompt text,
  * tokens or errors that could contain secrets.
  */

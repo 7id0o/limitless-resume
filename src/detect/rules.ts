@@ -1,7 +1,7 @@
 import type { EventKind } from "../core/types.ts";
 
 /**
- * Versioned textual detection rules (spec §5). Structured provider events always
+ * Versioned textual detection rules. Structured provider events always
  * take precedence over these. Each rule carries a confidence; rules below
  * AUTO_RESUME_THRESHOLD never trigger automatic resumption.
  */
@@ -72,7 +72,7 @@ const SHARED_LIMIT_RULES: TextRule[] = [
   { kind: "QUOTA_EXHAUSTED", pattern: /limit will reset at/i, confidence: 0.9, wallClockLocal: true },
   { kind: "QUOTA_EXHAUSTED", pattern: /resets? (?:at|in)\b/i, confidence: 0.85, wallClockLocal: true },
   // "try again …" is inherently vague: automatic recovery ONLY when a reset
-  // time is resolvable from the same message (spec §1.7).
+  // time is resolvable from the same message.
   { kind: "QUOTA_EXHAUSTED", pattern: /try again (?:at|after|in)\b/i, confidence: 0.8, wallClockLocal: true, requiresReset: true },
   { kind: "QUOTA_EXHAUSTED", pattern: /upstream request failed.{0,120}429/i, confidence: 0.75, wallClockLocal: true },
   { kind: "QUOTA_EXHAUSTED", pattern: /\bhttp status 429\b/i, confidence: 0.75, wallClockLocal: true },

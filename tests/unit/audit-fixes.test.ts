@@ -1,5 +1,5 @@
 /**
- * Release-blocker unit regressions (audit defects 1b, 2b, 5, 13):
+ * Unit regressions for audit defects 1b, 2b, 5 and 13:
  * pure decision surfaces, exercised on the same branches the broken paths used.
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
@@ -69,7 +69,7 @@ describe("onceHandoff (defect 13: --once must hand off, not merely report)", () 
   });
   afterEach(() => store.close());
 
-  it("without a daemon it fails honestly instead of reporting a fake handoff", () => {
+  it("without a daemon it reports a failure instead of a fake handoff", () => {
     const s = store.createSession({ provider: "codex", displayName: "m", workspace: root, state: "WAITING_FOR_RESET" });
     const out = onceHandoff(store, s.id, { daemonRunning: false });
     expect(out.ok).toBe(false);

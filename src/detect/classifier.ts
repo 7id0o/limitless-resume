@@ -2,7 +2,7 @@ import type { ClassifiedEvent, EvidenceSource, EventKind } from "../core/types.t
 import { AUTH_FALSE_POSITIVE, AUTO_RESUME_THRESHOLD, RULESET_VERSION, STRUCTURED_ENVELOPE, normalizeApostrophes, rulesFor, type ProviderId, type TextRule } from "./rules.ts";
 
 /**
- * Rate-limit classifier (spec §5): structured provider events (trusted) take
+ * Rate-limit classifier: structured provider events (trusted) take
  * precedence, then HTTP headers, then versioned textual rules. Weak evidence
  * never triggers automatic resumption.
  */
@@ -125,7 +125,7 @@ export function classify(
           summary: `${rule.kind.toLowerCase().replace(/_/g, " ")} (rule: ${bounded(String(rule.pattern), 40)})`,
           // Preserve BOTH ends of the original output: reset-time parsers need
           // the surrounding tail ("try again at 7:27 PM"), not only the matched
-          // phrase, and not a head-truncated blob (spec §1.7).
+          // phrase, and not a head-truncated blob.
           raw: headTail(raw, 300, 300),
           requiresReset: rule.requiresReset,
           rulesetVersion: RULESET_VERSION,

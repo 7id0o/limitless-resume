@@ -1,6 +1,6 @@
 /**
- * Release-blocker e2e regressions (audit defects 1, 2, 4-local, 6, 9, 11,
- * 12, 14, 15, 16). Everything runs the REAL mock-agent child through the whole
+ * E2E regression tests for audit defects. Everything runs the REAL mock-agent
+ * child through the whole
  * supervisor path — no assertion on RunSpec alone; the accelerated virtual
  * clock keeps it fast. No real provider quota is used.
  */

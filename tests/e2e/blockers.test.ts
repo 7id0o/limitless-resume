@@ -1,5 +1,5 @@
 /**
- * Cross-process release-blocker e2e regressions:
+ * Cross-process e2e regressions:
  *  B1 — a SECOND REAL CLI PROCESS (`limitless resume`) cannot take ownership
  *       of a session from a demonstrably live owner whose heartbeat was made
  *       artificially stale (the exact audit reproduction, plus the live
@@ -188,7 +188,7 @@ describe("B1 — cross-process takeover of a live owner is refused", () => {
 describe("B2 — after a quota wake, the owner keeps heartbeating and answers control", () => {
   it("real supervised run: wake → resume attempt parks; heartbeat advances and cross-process pause works", async () => {
     // lossy-continue: fresh call → quota; the delivered continuation produces
-    // NO observable output and exits cleanly → the supervisor truthfully parks
+    // NO observable output and exits cleanly → the supervisor parks
     // in WAITING_FOR_USER (delivery unconfirmed). That is a NONTERMINAL state
     // AFTER the wake — exactly where the lost-heartbeat defect bit.
     const ws = mkdtempSync(join(root, "wake-ctl-"));
@@ -225,9 +225,9 @@ describe("B2 — after a quota wake, the owner keeps heartbeating and answers co
   });
 });
 
-/* ================= B3 + §4: the full simulated lifecycle ================= */
+/* ================= B3: the full simulated lifecycle ================= */
 
-describe("B3/§4 — full simulated lifecycle: two quota interruptions, exact continuations, completion", () => {
+describe("B3 — full simulated lifecycle: two quota interruptions, exact continuations, completion", () => {
   it("initial task → quota → wait → exact-session resume → quota AGAIN → resume → completion", async () => {
     const ws = mkdtempSync(join(root, "lifecycle-"));
     const bin = writeMockLauncher(ws, "codex", "quota-twice");

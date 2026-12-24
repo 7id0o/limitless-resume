@@ -8,12 +8,12 @@ import { isTerminal } from "../core/stateMachine.ts";
 import { MAX_UNATTENDED_MS } from "../core/unattended.ts";
 
 /**
- * Durable state (spec §8). node:sqlite with transactional writes. One active
+ * Durable state. node:sqlite with transactional writes. One active
  * supervisor *owner* per session; ownership uses host+pid(+owner process start
  * time)+heartbeat so a restart never yields two supervisors resuming the same
  * task.
  *
- * Concurrency design (final stabilization §1):
+ * Concurrency design:
  *  - WAL journal mode + bounded busy_timeout on every connection.
  *  - All multi-statement writes run through `withTransaction` (BEGIN IMMEDIATE
  *    → work → COMMIT, with a guaranteed ROLLBACK on any failure), so a failed
@@ -224,7 +224,7 @@ export interface BudgetExtension {
   sessionRef?: string;
 }
 
-/** Cross-process control-plane request (CLI → owning supervisor, Phase 2). */
+/** Cross-process control-plane request (CLI → owning supervisor). */
 export interface ControlRequest {
   id: string;
   sessionId: string;
@@ -262,7 +262,7 @@ export class Store {
   /** Guard for nested withTransaction calls (nested writes join the open txn). */
   private txDepth = 0;
 
-  /** Epoch ms at which THIS process started — ownership fencing token (§1.5). */
+  /** Epoch ms at which THIS process started — ownership fencing token. */
   readonly processStartMs = PROCESS_START_MS;
 
   constructor(file: string, opts: { readOnly?: boolean } = {}) {
@@ -272,7 +272,7 @@ export class Store {
     this.db = new DatabaseSync(this.file);
     // Bounded SQLite contention handling FIRST — every later statement (including
     // BEGIN IMMEDIATE below) waits up to this long for the write lock instead of
-    // failing instantly with "database is locked" (final stabilization §1.1).
+    // failing instantly with "database is locked".
     this.db.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS};`);
     if (!this.readOnly) {
       this.db.exec("PRAGMA journal_mode = WAL;");
@@ -295,7 +295,7 @@ export class Store {
   }
 
   /**
-   * Schema creation + column migration (§1.4):
+   * Schema creation + column migration:
    *  - runs inside BEGIN IMMEDIATE so concurrent process startups serialize
    *    (a contending writer waits via busy_timeout, then retries);
    *  - pure `IF NOT EXISTS` / ADD COLUMN DDL — idempotent, retry-safe, and
@@ -366,7 +366,7 @@ export class Store {
    *  - COMMIT on success;
    *  - ROLLBACK on any failure, so a constraint violation or contention error
    *    can never leave this connection half-open holding the lock that makes
-   *    OTHER processes' heartbeats fail with "database is locked" (§1.1-Problem B);
+   *    OTHER processes' heartbeats fail with "database is locked";
    *  - no internal retries: SQLite busy_timeout absorbs short contention and
    *    the heartbeat cadence retries at a higher level.
    */
@@ -446,7 +446,7 @@ export class Store {
   }
 
   /**
-   * Reliable closure (§1.3): any procedurally-open transaction is rolled back
+   * Reliable closure: any procedurally-open transaction is rolled back
    * first, then the handle is closed — supervisor teardown / Ctrl+C never
    * leaves a WAL lock pattern behind.
    */
@@ -567,7 +567,7 @@ export class Store {
     // a session with a LIVE same-host owner is never recoverable — even when
     // its heartbeat went stale (policy: stale heartbeat ≠ dead supervisor;
     // takeover of a demonstrably live process = the duplicate-supervisor
-    // release-blocker). Remote-host rows keep the heartbeat-only signal.
+    // conflict). Remote-host rows keep the heartbeat-only signal.
     return rows.map(rowToSession).filter(s => {
       const o = this.db.prepare(`SELECT * FROM ownership WHERE session_id = ?`).get(s.id) as Record<string, unknown> | undefined;
       return claimAllows(this.classifyOwnershipRow(o, this.host, heartbeatMs, now));
@@ -645,7 +645,7 @@ export class Store {
 
   /**
    * Explicit user-authorized extension of ONE session's unattended runtime
-   * cap. This is deliberately narrow: it never changes state, reset evidence,
+   * cap. This is narrow: it never changes state, reset evidence,
    * wake time, retry/window counters, or the provider conversation id, and it
    * never starts a continuation. A PAUSED/WAITING session stays exactly where
    * it was; the user must still resume explicitly. The conditional UPDATE makes
@@ -823,7 +823,7 @@ export class Store {
     if (rowHost === host) {
       const alive = isPidAlive(rowPid);
       if (!alive) return "owner-dead";
-      // Policy (release-blocker): a stale heartbeat alone must not transfer
+      // Policy: a stale heartbeat alone must not transfer
       // ownership from a DEMONSTRABLY LIVE process. Fresh or stale, a live
       // same-host owner is never contested — staleness alone cannot distinguish
       // "hung" from "about to wake", and a reused pid is indistinguishable
@@ -836,7 +836,7 @@ export class Store {
   }
 
   /**
-   * Claim exclusive supervision of a session (atomic, fenced — §1.5).
+   * Claim exclusive supervision of a session.
    *
    * The ENTIRE decision runs inside BEGIN IMMEDIATE: two competing processes
    * serialize on SQLite's write lock, so the old check-then-UPSERT window (both
@@ -896,7 +896,7 @@ export class Store {
   }
 
   /**
-   * Release ONLY ownership this process actually holds (§1.5): a stale/restarted
+   * Release ONLY ownership this process actually holds: a stale/restarted
    * process can never delete a newer supervisor's claim just because it knows
    * the session id.
    */
@@ -1056,7 +1056,7 @@ export class Store {
   }
 
   /**
-   * Verdict for every ownership row (diagnostics / doctor §11-item-7): never
+   * Verdict for every ownership row: never
    * deletes anything — the caller reports a targeted repair action per class
    * (dead → recovery adopts; alive-but-unresponsive → human intervention),
    * never a database wipe.

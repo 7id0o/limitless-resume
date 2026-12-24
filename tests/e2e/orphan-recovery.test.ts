@@ -1,6 +1,6 @@
 /**
- * Recovery-fix regressions (audit round: orphan discovery + promptless exact
- * restore). Everything exercises the FULL daemon discovery path —
+ * Recovery-fix regressions: orphan discovery and promptless exact restore.
+ * Everything exercises the FULL daemon discovery path —
  * store.findOrphanable() → manager.recoverAndSupervise() → supervisor
  * reconcileInterrupted() — against the REAL mock agent. Never
  * reconcileInterrupted() alone, never RunSpec-only assertions.

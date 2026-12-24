@@ -4,7 +4,7 @@ import type { Store } from "../persist/store.ts";
 import { isPidAlive } from "../persist/store.ts";
 
 /**
- * Resume coordinator (spec §7):
+ * Resume coordinator:
  *
  * Delivery policy is at-most-once by construction:
  *  1. A resume op is durably committed BEFORE launch ("committed").

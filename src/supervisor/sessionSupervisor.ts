@@ -22,7 +22,7 @@ import { precreateSessionRef } from "./identity.ts";
 import { assessUnattendedBudget, effectiveUnattendedCapMs, initialUnattendedBudgetDeadline } from "../core/unattended.ts";
 
 /**
- * Session supervisor engine (spec §7): owns one agent session. Runs the FSM,
+ * Session supervisor engine: owns one agent session. Runs the FSM,
  * watches the agent stream, keeps exactly one pending wake per session, and
  * delivers continuations only through provider-supported commands. Delivery is
  * at-most-once with explicit reconciliation (never blind re-send).
@@ -67,7 +67,7 @@ export interface InteractiveAttach {
 const LOW_CONFIDENCE_REPEAT_LIMIT = 3;
 /** bytes of agent output that count as "the resumed agent acted on our continuation" */
 const CONFIRM_MIN_OUTPUT_BYTES = 40;
-/** Consecutive persistence failures tolerated BEFORE the degraded state is entered (§2). */
+/** Consecutive persistence failures tolerated BEFORE the degraded state is entered. */
 const PERSISTENCE_FAILURE_LIMIT = 5;
 /** Backoff band for persistence-failure heartbeats (bounded, jittered). */
 const PERSISTENCE_RETRY_MIN_MS = 1_000;
@@ -111,7 +111,7 @@ export class SessionSupervisor {
   /** When the session reached a terminal state while its child was still alive. */
   private terminalAtMs?: number;
   /**
-   * Interactive terminal event accumulator (§3): reassembles multiline provider
+   * Interactive terminal event accumulator: reassembles multiline provider
    * interruption messages (the real Codex quota message spans two lines) across
    * chunks, ANSI codes and CRLF, deduplicates terminal redraws, and yields ONE
    * logical event with the associated reset time. Recreated per child launch.
@@ -160,7 +160,7 @@ export class SessionSupervisor {
   async  start(): Promise<void> {
     const { store, scheduler, clock } = this.ctx;
     if (!store.claimSession(this.session.id, { heartbeatMs: 15_000 })) {
-      // Ownership conflict (release-blocker): the OTHER supervisor's session
+      // Ownership conflict: the other supervisor's session
       // must not be mutated into FAILED just because we failed to claim it.
       const owner = store.ownerInfo(this.session.id);
       this.log.warn("refusing to start: session already owned by a live supervisor", { sessionId: this.session.id, ownerPid: owner?.pid });
@@ -217,7 +217,7 @@ export class SessionSupervisor {
       scheduler.schedule(this.session.id, clock.nowMs() + 100, "quota-reset", () => { void this.wakeCheck("manual resume requested"); });
     }
     if (res.state === "WAITING_FOR_RESET" || (res.state === "INITIALIZING" && res.sessionRef)) {
-      // Recovery path after supervisor restart (spec §9/§16-Test6).
+      // Recovery path after supervisor restart.
       // Restore the persisted quota-pause fingerprint (Bug 7): without it a
       // restarted supervisor would skip external-change detection entirely.
       const fpRaw = (this.res as SessionRecordWithMeta).fpAtQuota ?? (this.session as SessionRecordWithMeta).fpAtQuota;
@@ -367,8 +367,8 @@ export class SessionSupervisor {
       if (this.activeAttach === attach) this.activeAttach = undefined;
       this.pendingTuiConfirm = undefined;
       this.stopInteractiveTailPoll();
-      this.flushInteractiveTail(); // classify a newline-less final screen before flushing (§3)
-      this.flushInteractive(); // emit any buffered interruption tail (§3)
+      this.flushInteractiveTail(); // classify a newline-less final screen before flushing
+      this.flushInteractive(); // emit any buffered interruption tail
       store.audit("agent-exit", `session=${this.session.id} code=${info.code} signal=${info.signal}`);
       void this.onAgentExit(info, "interactive");
     });
@@ -412,11 +412,11 @@ export class SessionSupervisor {
     else if (attach) this.pendingReattach = attach; // wake raced the CLI exit loop
   }
 
-  /** Heartbeat tick serialization (§2): never two overlapping ticks for this session. */
+  /** Heartbeat tick serialization: never two overlapping ticks for this session. */
   private tickInFlight = false;
   /** Wake serialization: a quota-reset timer and the heartbeat watchdog may both
    * fire near-simultaneously — exactly ONE wakeCheck execution may run at a
-   * time, or two racing resume deliveries could be committed (§4). */
+   * time, or two racing resume deliveries could be committed. */
   private wakeInFlight = false;
   private persistenceFailures = 0;
   private degradedNotified = false;
@@ -437,7 +437,7 @@ export class SessionSupervisor {
           store.audit("persistence-recovered", `session=${this.session.id}`);
         }
       } catch (e) {
-        // Persistence error: NEVER fatal (§2). Classify, log once, retry on a
+        // Persistence error: NEVER fatal. Classify, log once, retry on a
         // bounded band, and keep every independent quota-reset timer running.
         this.persistenceFailures++;
         this.log.warn(
@@ -448,7 +448,7 @@ export class SessionSupervisor {
         scheduler.schedule(this.session.id, clock.nowMs() + delay, "heartbeat", () => { void this.heartbeatTick(); });
         if (this.persistenceFailures >= PERSISTENCE_FAILURE_LIMIT && !this.degradedNotified) {
           this.degradedNotified = true;
-          // Safe degraded state (§2): no continuation launches, no ownership
+          // Safe degraded state: no continuation launches, no ownership
           // assumptions, no rewrites — history and the quota plan stay durable;
           // probes continue every ~2s until SQLite becomes available again.
           try {
@@ -499,7 +499,7 @@ export class SessionSupervisor {
       }
       if (res.state === "WAITING_FOR_RESET" && res.nextWakeAtMs && clock.nowMs() >= res.nextWakeAtMs) {
         await this.wakeCheck("quota-reset-watchdog");
-        // Release-blocker: wakeCheck does NOT reliably re-arm the heartbeat on
+        // wakeCheck does not reliably re-arm the heartbeat on
         // every path (all of its exits return without scheduling). Without
         // this explicit re-arm, any overdue-quota wake leaves the supervised
         // session permanently unmonitored: no ownership heartbeat (CLI control
@@ -511,7 +511,7 @@ export class SessionSupervisor {
       this.rearmHeartbeat();
     } catch (e) {
       // Absolute backstop: a bug or OS error in any step (control plane, wake
-      // check, state write) must not terminate the supervisor process (§2).
+      // check, state write) must not terminate the supervisor process.
       this.log.error("heartbeat tick failed; supervisor stays alive and retries", { sessionId: this.session.id, error: (e as Error).message });
       try {
         scheduler.schedule(this.session.id, clock.nowMs() + PERSISTENCE_RETRY_MIN_MS, "heartbeat", () => { void this.heartbeatTick(); });
@@ -575,7 +575,7 @@ export class SessionSupervisor {
     scheduler.cancel(this.session.id);
     // Real teardown: tree-kill the supervised child and VERIFY it is gone;
     // releasing ownership without that would leak a running agent client
-    // (Phase 2: never report success on a DB write alone).
+    // (never report success on a DB write alone).
     const pid = this.activeChildPid;
     let verified = true;
     let detail = "no child process";
@@ -605,7 +605,7 @@ export class SessionSupervisor {
 
   /**
    * Restart reconciliation for a session left in a transitional state by a
-   * crashed/restarted supervisor (release-blocker: orphan recovery).
+   * crashed/restarted supervisor (orphan recovery).
    * Conservative ladder:
    *   1. the original child process was checked before anything is re-run;
    *   2. a still-alive child is NEVER duplicated — the session is parked for
@@ -710,7 +710,7 @@ export class SessionSupervisor {
   }
 
   /**
-   * Cross-process control plane (Phase 2): the CLI writes a control_requests
+   * Cross-process control plane: the CLI writes a control_requests
    * row; the OwNING supervisor — the authoritative process lifecycle owner —
    * executes it here from its ≤5s heartbeat tick and records a VERIFIED
    * outcome. The CLI never merely flips DB rows for a live owner.
@@ -788,7 +788,7 @@ export class SessionSupervisor {
       if (isPidAlive(pid)) { verified = false; detail += "; pid still alive"; }
     }
     if (!verified) {
-      // Failed-termination coherence (release-blocker): the DB must never say
+      // Failed-termination coherence: the DB must never say
       // the agent is stopped while the process is still alive. Keep the prior
       // state and ownership, record the failure, cancel every future wake, and
       // keep the heartbeat alive so a retried control request still reaches us.
@@ -848,7 +848,7 @@ export class SessionSupervisor {
 
     const opts = {
       workspace: this.res.workspace,
-      // Fresh headless launches MUST carry the original task (spec §1.1).
+      // Fresh headless launches MUST carry the original task.
       // In interactive attach mode the CLI already delivers the prompt.
       prompt: kind === "fresh" && !this.ctx.interactive
         ? (this.taskPrompt ?? this.res.taskPrompt)
@@ -921,7 +921,7 @@ export class SessionSupervisor {
       }
       this.feedLines(this.utf8acer?.final() ?? ""); // multi-byte tail, if any
       this.flushLines();
-      this.flushInteractive(); // emit any buffered interruption tail (§3)
+      this.flushInteractive(); // emit any buffered interruption tail
       void this.onAgentExit(info, mode);
     });
   }
@@ -948,7 +948,7 @@ export class SessionSupervisor {
   }
 
   /**
-   * Exception boundary for provider output (release-hardening Phase 4).
+   * Exception boundary for provider output.
    * `handleLine` runs synchronously inside a child-stream data callback: a
    * throw there is an UNCAUGHT EXCEPTION that terminates the whole supervisor
    * (observed: a SQLITE_BUSY fingerprint write inside prepareWait during a held
@@ -1013,7 +1013,7 @@ export class SessionSupervisor {
   /**
    * Interactive (TUI) streams arrive as ANSI-heavy redraws without a stable
    * line discipline. Keep line-aware classification, route through the
-   * multiline accumulator (§3), and never accumulate a giant buffer.
+   * multiline accumulator, and never accumulate a giant buffer.
    */
   private feedInteractiveText(chunk: string): void {
     let pending = (this.lineBuf + chunk).slice(-8000); // bounded redraw window
@@ -1040,9 +1040,10 @@ export class SessionSupervisor {
     // Interactive TUIs still emit structured identity events in their stream
     // (real Codex 0.16x prints `{"type":"thread.started","thread_id":…}` even
     // in TUI mode). Extracting the provider conversation id here gives the
-    // exact-session identification the recovery planner needs (release-blocker
-    // §3: no invented ids, no "latest session" guessing), while a bare reassembled quota line alone could never. The
-    // identity is PERSISTED via noteSessionRef before any wait state.
+    // exact-session identification the recovery planner needs: no invented ids
+    // and no "latest session" guessing. A bare reassembled quota line alone
+    // could never provide this. The identity is persisted via noteSessionRef
+    // before any wait state.
     if (line.includes("{\"") || line.includes("{ \"")) {
       for (const seg of splitStructuredSegments(line)) {
         const ext = this.ctx.adapter.parseStreamLine(seg);
@@ -1091,7 +1092,7 @@ export class SessionSupervisor {
     this.handleLinePty(rest);
   }
 
-  /** Emit any buffered interruption context (child exit path, §3). */
+  /** Emit any buffered interruption context. */
   private flushInteractive(): void {
     if (!this.interactiveAccumulator) return;
     const ev = this.interactiveAccumulator.flush();
@@ -1266,7 +1267,7 @@ export class SessionSupervisor {
           sessionId: res.id, resetAtMs: ev.resetAtMs, satisfiedResetAtMs: this.satisfiedQuotaResetAtMs });
         return;
       }
-      // Duplicate-terminal-event protection (§3/§4): while a quota wait is
+      // Duplicate-terminal-event protection: while a quota wait is
       // already planned, a repeated repaint of the same interruption must not
       // create a second recovery schedule or consume another usage window.
       // A LATER event with a DIFFERENT authoritative reset time safely UPDATES
@@ -1317,7 +1318,7 @@ export class SessionSupervisor {
         }
         return;
       }
-      // Spec §1.7: vague wording ("try again in 5m") without a parsable reset
+      // vague wording ("try again in 5m") without a parsable reset
       // time must never schedule an automatic recovery on its own.
       if (ev.requiresReset && !ev.resetAtMs) {
         const parsed = ev.raw ? parseResetTime(ev.raw, this.ctx.clock.nowMs(), { wallClockAssumesLocal: true }) : undefined;
@@ -1455,8 +1456,8 @@ export class SessionSupervisor {
       resetForPlan = resetAtMs;
       // The provider-declared basis is authoritative when the event carries it
       // (provider wall-clock reset times must NOT be mislabeled as unix
-      // epochs — release-blocker §3: the recorded basis is user-facing
-      // diagnostics and recovery evidence).
+      // epochs. The recorded basis is user-facing
+      // diagnostics and recovery evidence.
       basis = resetBasisHint ?? "absolute-unix-seconds";
     } else if (raw && kind === "QUOTA_EXHAUSTED" && (this.ctx.adapter.capabilities.structuredEvents === false || resetAtMs === undefined)) {
       // Text fallback: provider wall-clock reset time ("resets at 4:30 PM").
@@ -1493,7 +1494,7 @@ export class SessionSupervisor {
     // The effective eligibility deadline for PROVIDER reset times:
     // providerReset + safety margin + extra post-reset delay (60s default).
     // Conservative-policy waits (`at` right-shifted from now) respect their own
-    // self-imposed safety margin; the extra provider-reset delay doesn't apply — 
+    // self-imposed safety margin; the extra provider-reset delay doesn't apply —
     // they already can't fire early by defination.
     const withMargin = basis === "conservative-policy" ? at : at + cfg.resumeSafetyMarginMs + cfg.postResetExtraDelayMs;
     // Initialize the LOCAL cap from the provider plan (not from the provider
@@ -1516,7 +1517,7 @@ export class SessionSupervisor {
     // NEITHER of these is allowed to abort the recovery plan: the wait and its
     // wake time are already persisted above. Under SQLite contention a busy
     // fingerprint/event write used to throw out of the provider-output stream
-    // callback and KILL the daemon (release-hardening Phase 4 finding) — the
+    // callback and KILL the daemon — the
     // plan survived, but nothing was left alive to honor it.
     this.fpAtQuota = fingerprint(res.workspace);
     try {
@@ -1659,7 +1660,7 @@ export class SessionSupervisor {
     void reason; // scheduling reason is opaque to the check itself
     if (!this.apply({ state: "CHECKING_AVAILABILITY", reason: "wake fired" })) return;
 
-    // 1. budget guard (spec §13)
+    // 1. budget guard
     if (res.budgetExpiresAtMs && clock.nowMs() > res.budgetExpiresAtMs) {
       this.apply({ state: "PAUSED", reason: "unattended budget exhausted" });
       // Cancel only the quota wake: the heartbeat must survive so the paused
@@ -1748,7 +1749,7 @@ export class SessionSupervisor {
     // new child generation) begins.
     this.resumeAfterLiveChildExit = false;
 
-    // TWO-AGENTS GUARD (§4): never launch a second coding agent on the same
+    // TWO-AGENTS GUARD: never launch a second coding agent on the same
     // conversation while the ORIGINAL process is still alive (interactive TUI
     // that reported quota but stayed open). Spawning a non-interactive resume
     // here would create two live Codex/Claude/Gemini processes on one task.
@@ -1810,7 +1811,7 @@ export class SessionSupervisor {
 
 
 
-    // Gemini requires an EXACT session index match — never "latest" (§1.6).
+    // Gemini requires an EXACT session index match — never "latest".
     if (adapter.id === "gemini") {
       const spec = geminiResumeSpec(adapter, res, config, this.adapterArgsForLaunch(), cont);
       if (!spec) {
@@ -2077,7 +2078,7 @@ export class SessionSupervisor {
 
   /**
    * Effective eligibility + user-intent gate shared by every delivery path
-   * (§2.2). The continuation itself may not fire before nextWakeAtMs — the
+   * The continuation itself may not fire before nextWakeAtMs — the
    * deadline math (provider reset + safety margin + postResetExtraDelayMs) is
    * enforced here, on the LAST path into a spawn, for every delivery mode.
    * All pre-delivery safety gates above (budget, retries, workspace
@@ -2166,8 +2167,8 @@ export class SessionSupervisor {
     this.activeChildPid = undefined;
     // The child's exit was OBSERVED: clear the stored pid so the two-agents
     // guard can never false-positive on the same pid REUSED by an unrelated
-    // process later (release-blocker §3: quota-blocked interactive sessions
-    // whose TUI was closed must stay deliverable via the exact sessionRef).
+    // process later. A quota-blocked interactive session
+    // whose TUI was closed must stay deliverable via the exact sessionRef.
     if (res.detachPid) this.ctx.store.updateSession(res.id, { detachPid: undefined });
     // Explicit stop/cancel owns the final state. A child exit observed during
     // that teardown is NOT evidence of user cancellation and must never write
@@ -2229,7 +2230,7 @@ export class SessionSupervisor {
       return;
     }
     if (mode === "interactive") {
-      // Spec §1.8: an interactive TUI exit — normal quit, terminal-window
+      // an interactive TUI exit — normal quit, terminal-window
       // close, or Ctrl+C interrupting the provider's current operation — is
       // NOT task completion and NOT a LIMITLESS cancellation. Preserve the
       // exact conversation; the user may resume it explicitly. Explicit
@@ -2251,7 +2252,7 @@ export class SessionSupervisor {
       // A resume whose delivery was already CONFIRMED by observed agent output is
       // a normal run finishing — it must not be parked as an ambiguous delivery.
       if (res.state === "RESUMING" && res.resumeOpState !== "confirmed") {
-        // Ambiguous delivery (spec §16-Test11): no output observed; do NOT resend.
+        // Ambiguous delivery: no output observed; do NOT resend.
         if (this.humanize({
           kind: "UNKNOWN_ERROR", confidence: 1, source: "inference",
           summary: "resumed process exited without observable output; continuation delivery is unconfirmed — never re-sending automatically",

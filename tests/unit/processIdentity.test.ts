@@ -31,7 +31,7 @@ function probe(over: { alive?: boolean; startMs?: number; host?: string; now?: n
   };
 }
 
-describe("daemon identity classification (Phase 2)", () => {
+describe("daemon identity classification", () => {
   it("accepts a live process whose OS start time matches the record", () => {
     const v = classifyDaemonRecord(rec(), probe({ startMs: NOW - 60_000 + 200 }));
     expect(v).toEqual({ verdict: "running", verifiedBy: "start-time", ready: true });

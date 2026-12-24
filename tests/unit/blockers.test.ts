@@ -1,5 +1,5 @@
 /**
- * Final release-blocker regressions:
+ * Final regression tests:
  *  B1 — a LIVE owner is never taken over, even with an artificially stale
  *       heartbeat (store verdicts + findOrphanable + manager resumeManual).
  *  B2 — heartbeatTick() re-arms the heartbeat after EVERY wake outcome
@@ -210,7 +210,7 @@ describe("B2 — heartbeatTick re-arms the heartbeat after every wake outcome", 
     expect(store.getSession(session.id)!.state).toBe("PAUSED");
     expect(ctx.scheduler.pending(session.id, "quota-reset")).toBeUndefined(); // wake plan cancelled
     // The supervisor must stay reachable for pause/cancel/resume control of a
-    // nonterminal session (the release-blocker: no silently dead monitoring).
+    // nonterminal session (no silently dead monitoring).
     expect(ctx.scheduler.pending(session.id, "heartbeat")).toBeDefined();
   });
 

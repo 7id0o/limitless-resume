@@ -1,5 +1,5 @@
 /**
- * Phase 2 cross-process regressions: daemon process identity.
+ * Cross-process regressions: daemon process identity.
  *
  * These involve REAL OS processes:
  *   - the daemon is a detached `node bin/limitless.mjs daemon run-internal`
@@ -81,7 +81,7 @@ function plantRecord(over: { pid: number; startMs?: number; updatedAtMs?: number
   }, null, 2));
 }
 
-describe("daemon process identity (Phase 2, cross-process)", () => {
+describe("daemon process identity (cross-process)", () => {
   it("start → verified status → stop; the pid file carries a real start token", async () => {
     const start = cli(["daemon", "start"]);
     expect(start.status).toBe(0);

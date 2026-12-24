@@ -1,7 +1,7 @@
 /**
- * Provider capability matrix (product Phase 3.2 / 7.5).
+ * Provider capability matrix.
  *
- * This is deliberately NOT a single "supported" flag. A provider can launch an
+ * This is not a single "supported" flag. A provider can launch an
  * agent but be unable to restore the exact conversation, or restore it but not
  * while the TUI stays open. The GUI renders these statuses verbatim so an
  * installed executable is never mistaken for verified recovery.
@@ -195,7 +195,7 @@ export const PROVIDER_MATRIX: Record<string, ProviderMatrixEntry> = {
     },
     limitations: [
       "The Cursor Agent CLI (`cursor-agent`, formerly `agent`) is not installed in this environment. The adapter is built from current official docs (`-p`, `--output-format stream-json`, `--resume <chat-id>`) and is marked NOT VERIFIED until a real session is exercised.",
-      "GUI automation of the Cursor editor is deliberately out of scope.",
+      "GUI automation of the Cursor editor is out of scope.",
     ],
     evidence: [
       "Official docs: https://cursor.com/docs/cli/reference/parameters and /reference/output-format (system init carries session_id; result event is terminal).",

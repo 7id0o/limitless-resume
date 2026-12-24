@@ -1,6 +1,6 @@
 /**
  * Provider argument pass-through (release Part 5) — REAL CLI-through-child
- * verification (spec §11.4): every supported syntax forwards explicitly
+ * verification: every supported syntax forwards explicitly
  * supplied provider arguments EXACTLY, they are persisted with the session,
  * and they survive an automatic exact-session resumption.
  * Actual child-process capture (mock `echo-task` / `quota-twice` fixtures

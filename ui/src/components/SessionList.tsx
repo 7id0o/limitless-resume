@@ -1,8 +1,8 @@
 import { useMemo, useState } from "preact/hooks";
 import { api, fmtDuration, fmtTime, type SessionRecord } from "../api";
 import {
-  EmptyState, Icon, StateBadge, copyText, errorText,
-  modelFromArgs, projectName, providerGlyph, providerName, useUI,
+  EmptyState, StateBadge, copyText, errorText,
+  modelFromArgs, projectName, providerName, useUI,
 } from "../shared";
 import { filterSessions, isHistory, isRunning, TERMINAL, type DashboardFilter } from "../sessionView";
 import { summarizeSessions } from "../../../src/ui/sessionCounts.ts";
@@ -74,27 +74,25 @@ export function SessionExplorer(props: {
         <div class="explorer-tools">
           {filter === "history" && selectableHistory.length > 0 && (
             <button class="btn sm" disabled={!selected.size} onClick={() => void archiveSelected()}>
-              <Icon name="archive" size={13} />Archive selected ({selected.size})
+              Archive selected ({selected.size})
             </button>
           )}
           <div class="search-field">
-            <Icon name="search" size={15} />
             <input type="search" value={query} placeholder="Search sessions…" aria-label="Search sessions"
               onInput={e => setQuery((e.target as HTMLInputElement).value)} />
-            {query && <button aria-label="Clear search" onClick={() => setQuery("")}><Icon name="x" size={13} /></button>}
+            {query && <button class="link-btn" aria-label="Clear search" onClick={() => setQuery("")}>Clear</button>}
           </div>
         </div>
       </div>
 
       {visible.length === 0 ? (
-        <EmptyState icon={props.sessions.length ? "search" : "terminal"}
-          title={props.sessions.length ? "No matching sessions" : "No sessions yet"}>
+        <EmptyState title={props.sessions.length ? "No matching sessions" : "No sessions yet"}>
           {props.sessions.length
             ? "Try a different filter or clear the search."
             : <>Launch a native provider terminal under <b>New session</b>, or run <span class="mono">limitless codex</span> from a project directory.</>}
           {!props.sessions.length && (
             <button class="btn primary" onClick={() => props.nav("launcher")}>
-              <Icon name="plus" size={15} />Open a session
+              Open a session
             </button>
           )}
         </EmptyState>
@@ -165,7 +163,6 @@ export function SessionRow(props: {
         </label>
       )}
       <button class="session-open" onClick={() => nav("session", s.id)}>
-        <span class="provider-glyph" data-provider={s.provider} aria-hidden="true">{providerGlyph(s.provider)}</span>
         <span class="session-title">
           <span class="session-name">{providerName(s.provider, s.displayName)} <span class="project-tail">{projectName(s.workspace)}</span></span>
           <span class="session-sub">
@@ -181,32 +178,31 @@ export function SessionRow(props: {
           <span>{nextSummary(s, props.now)}</span>
           <small>{s.status?.recoveryArmed ? `${s.resumeCount} resume${s.resumeCount === 1 ? "" : "s"} · ${s.retryCount} retr${s.retryCount === 1 ? "y" : "ies"}` : lastActivity(s)}</small>
         </span>
-        <span class="session-chevron"><Icon name="chevron" size={15} /></span>
       </button>
 
       <div class="session-actions" onClick={e => e.stopPropagation()}>
         {needs && readiness !== "waiting-original-tui" && (
           <button class="btn sm accent" disabled={!!busy} onClick={e => void act("resume", e)} title="Resume this exact conversation now">
-            <Icon name="play" size={12} />Resume
+            Resume
           </button>
         )}
-        {canStop && <IconAction label="Stop supervision" icon="pause" busy={busy === "pause"} onClick={e => void act("pause", e)} />}
-        <IconAction label="Copy reconnect command" icon="copy" onClick={e => { e.stopPropagation(); void copy(`limitless resume ${s.id}`); }} />
-        {canArchive && <IconAction label="Archive from active list" icon="archive" busy={busy === "archive"} onClick={e => void act("archive", e)} />}
-        {!TERMINAL.has(s.state) && <IconAction label="Cancel session" icon="x" danger busy={busy === "cancel"} onClick={e => void act("cancel", e)} />}
+        {canStop && <RowAction label="Stop" title="Stop supervision" busy={busy === "pause"} onClick={e => void act("pause", e)} />}
+        <RowAction label="Copy" title="Copy reconnect command" onClick={e => { e.stopPropagation(); void copy(`limitless resume ${s.id}`); }} />
+        {canArchive && <RowAction label="Archive" title="Archive from active list" busy={busy === "archive"} onClick={e => void act("archive", e)} />}
+        {!TERMINAL.has(s.state) && <RowAction label="Cancel" title="Cancel session" danger busy={busy === "cancel"} onClick={e => void act("cancel", e)} />}
       </div>
     </article>
   );
 }
 
-function IconAction(props: {
-  label: string; icon: Parameters<typeof Icon>[0]["name"]; onClick: (e: MouseEvent) => void;
+function RowAction(props: {
+  label: string; title: string; onClick: (e: MouseEvent) => void;
   busy?: boolean; danger?: boolean;
 }) {
   return (
-    <button class={"icon-btn" + (props.danger ? " danger" : "")} title={props.label} aria-label={props.label}
+    <button class={"btn sm" + (props.danger ? " danger" : "")} title={props.title} aria-label={props.title}
       disabled={props.busy} onClick={props.onClick}>
-      <Icon name={props.busy ? "refresh" : props.icon} size={14} class={props.busy ? "spin" : undefined} />
+      {props.busy ? `${props.label}…` : props.label}
     </button>
   );
 }

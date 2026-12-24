@@ -107,7 +107,7 @@ export class GeminiAdapter implements ProviderAdapter {
    * Throws when no exact index was resolved — callers must not be able to
    * silently resume "latest" (that would continue a different conversation).
    * We do NOT pass --skip-trust: silently trusting the workspace would bypass
-   * the provider's workspace-trust/approval boundary (security §8). If gemini
+   * the provider's workspace-trust/approval boundary. If gemini
    * instead shows its trust prompt, the supervisor parks the session for the
    * user; users who explicitly want it can add --skip-trust via config.
    *   providers.gemini.adapterArgs = ["--skip-trust"]

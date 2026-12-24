@@ -1,7 +1,7 @@
 import type { SessionState } from "./types.ts";
 
 /**
- * Explicit transition table for the resume FSM (spec §7).
+ * Explicit transition table for the resume FSM.
  * Commands come from either the user (pause/cancel/resume) or the supervisor engine.
  */
 export type FsmCommand =

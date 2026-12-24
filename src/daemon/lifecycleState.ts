@@ -69,7 +69,7 @@ export interface GuardianPidRecord {
 
 /**
  * A boot-scoped token. A manual stop suppresses guardian restarts only until
- * the next Windows boot; a genuinely new boot must restore eligible schedules.
+ * the next Windows boot; a new boot must restore eligible schedules.
  */
 export function currentBootId(): string {
   const bootMs = Date.now() - Math.round(uptime() * 1000);

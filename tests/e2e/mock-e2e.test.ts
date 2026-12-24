@@ -1,5 +1,5 @@
 /**
- * Mock end-to-end suite (spec §16 + §21 acceptance).
+ * Mock end-to-end suite.
  * Providers are in-repo mock agents; time is accelerated via FakeClock.
  * All waits are virtual: multi-hour quota waits pass in milliseconds.
  */

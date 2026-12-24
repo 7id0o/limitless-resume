@@ -67,7 +67,7 @@ export function drainStreamBuffer(buf: string): { lines: string[]; rest: string 
 }
 
 /**
- * UTF-8 safe chunk assembler (spec §1.5): byte-wise pipe output can split a
+ * UTF-8 safe chunk assembler: byte-wise pipe output can split a
  * multi-byte character across chunks. Feeding Buffers in yields clean strings;
  * `final()` emits the pending incomplete sequence exactly once and resets.
  */

@@ -2,8 +2,8 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { api, fmtDateTime, type Health, type ProviderInfo, type SessionRecord } from "../api";
 import {
-  EmptyState, Icon, PageHeader, StateBadge, errorText,
-  projectName, providerGlyph, providerName, useUI,
+  EmptyState, PageHeader, errorText,
+  projectName, providerName, useUI,
 } from "../shared";
 import { SessionRow, nextRecovery, shortCountdown } from "../components/SessionList";
 import { isHistory } from "../sessionView";
@@ -72,18 +72,16 @@ export function Overview(props: { sessions: SessionRecord[]; sessionsReady: bool
     <div class="page overview-page">
       <PageHeader
         title="Overview"
-        subtitle="Limitless keeps your coding agent going after a quota reset."
         actions={
           <>
             {sessions.length > 0 && <button class="btn ghost" onClick={() => nav("sessions")}>All sessions</button>}
-            <button class="btn primary" onClick={() => nav("launcher")}><Icon name="plus" size={15} />New session</button>
+            <button class="btn primary" onClick={() => nav("launcher")}>New session</button>
           </>
         }
       />
 
       {health && !health.db.ok && (
         <div class="banner banner-error" role="alert">
-          <Icon name="alert" size={17} />
           <div><b>State database degraded.</b> Recovery plans remain persisted, but continuations are held until writes recover. {health.db.detail}</div>
         </div>
       )}
@@ -91,17 +89,16 @@ export function Overview(props: { sessions: SessionRecord[]; sessionsReady: bool
       <Onboarding health={health} sessions={sessions} ready={props.sessionsReady} nav={nav} />
 
       {live.length === 0 ? (
-        <EmptyState icon="terminal" title={sessions.length ? "No active sessions" : "Start your first session"}>
+        <EmptyState title={sessions.length ? "No active sessions" : "Start your first session"}>
           {sessions.length
             ? "Your finished sessions are kept in Sessions. Start a new session to continue working with Limitless active."
             : <>Run <span class="mono">limitless codex</span> in a project folder, or open a new terminal here.</>}
-          <button class="btn primary" onClick={() => nav("launcher")}><Icon name="plus" size={15} />New session</button>
+          <button class="btn primary" onClick={() => nav("launcher")}>New session</button>
         </EmptyState>
       ) : (
         <>
           {attention.length > 0 && (
             <div class="notice" role="status">
-              <span class="notice-mark"><Icon name="alert" size={15} /></span>
               <div class="notice-copy">
                 <b>{attention.length === 1 ? "1 session needs you" : `${attention.length} sessions need you`}</b>
                 <span>{providerName(attention[0]!.provider, attention[0]!.displayName)} · {projectName(attention[0]!.workspace)} — {plainReason(attention[0]!)}</span>
@@ -115,7 +112,7 @@ export function Overview(props: { sessions: SessionRecord[]; sessionsReady: bool
           <section class="section-block">
             <div class="section-head">
               <div><h2>Sessions</h2></div>
-              <button class="link-btn" onClick={() => nav("sessions")}>View all <Icon name="chevron" size={12} /></button>
+              <button class="link-btn" onClick={() => nav("sessions")}>View all</button>
             </div>
             <div class="session-list">
               {live.slice(0, 6).map(s => (
@@ -141,24 +138,20 @@ function FocusCard(props: { s: SessionRecord; now: number; nav: Nav; cfg: Resume
     : focusHeadline(s);
   return (
     <section class="focus-card">
-      <div class="focus-main">
-        <div class="focus-provider">
-          <span class="provider-glyph large">{providerGlyph(s.provider)}</span>
-          <span><b>{providerName(s.provider, s.displayName)}</b><small>{projectName(s.workspace)}</small></span>
+      <div class="focus-head">
+        <div>
+          <h2>{providerName(s.provider, s.displayName)} <span class="project-tail">{projectName(s.workspace)}</span></h2>
+          <p class="focus-status">{headline}</p>
+          <p class="focus-sub">{waiting && s.status?.recoveryArmed === false ? "Automatic resume needs a quick check." : focusSubtitle(s, waiting, armed)}</p>
         </div>
-        <div class="focus-count">{headline}</div>
-        <p class="focus-sub">{waiting && s.status?.recoveryArmed === false ? "Automatic resume needs a quick check." : focusSubtitle(s, waiting, armed)}</p>
-        <div class="focus-meta">
-          {reset !== undefined && <div><span>Resets</span><b>{fmtDateTime(reset)}</b></div>}
-          {waiting && s.status?.recoveryArmed !== false && wake !== undefined && <div><span>Continues</span><b>{fmtDateTime(wake)}</b></div>}
-          {waiting && <div class="focus-message"><span>Next message</span><b class="message-chip">“{cfg.message}”</b></div>}
-        </div>
+        <button class="btn sm" onClick={() => nav("session", s.id)}>Open session</button>
       </div>
-      <div class="focus-side">
-        <StateBadge state={s.state} />
-        <button class="btn" onClick={() => nav("session", s.id)}>Open session <Icon name="chevron" size={14} /></button>
-        {waiting && !cfg.allow && <small class="focus-note">Send into the open window is off in Settings.</small>}
+      <div class="focus-meta">
+        {reset !== undefined && <div><span>Resets</span><b>{fmtDateTime(reset)}</b></div>}
+        {waiting && s.status?.recoveryArmed !== false && wake !== undefined && <div><span>Continues</span><b>{fmtDateTime(wake)}</b></div>}
+        {waiting && <div class="focus-message"><span>Next message</span><b>“{cfg.message}”</b></div>}
       </div>
+      {waiting && !cfg.allow && <p class="hint">Send into the open window is off in Settings.</p>}
     </section>
   );
 }
@@ -218,7 +211,7 @@ function Onboarding(props: { health?: Health; sessions: SessionRecord[]; ready: 
   return (
     <section class="welcome">
       <div class="welcome-main">
-        <h2>Work normally. Keep the conversation.</h2>
+        <h2>Set up Limitless</h2>
         <p>Limitless runs beside your coding agent. When the agent hits a quota limit, Limitless waits for the reset and continues the <b>same</b> conversation for you.</p>
         <div class="welcome-steps">
           <Step n="1" title="Agent installed" ok={installed.length > 0}>{installed.length ? `${installed.length} CLI${installed.length === 1 ? "" : "s"} found` : "No supported CLI found on PATH"}</Step>
@@ -252,8 +245,8 @@ function Onboarding(props: { health?: Health; sessions: SessionRecord[]; ready: 
 
 function Step(props: { n: string; title: string; ok: boolean; children: ComponentChildren }) {
   return (
-    <div class="setup-step">
-      <span class={"step-dot " + (props.ok ? "ok" : "")}>{props.ok ? <Icon name="check" size={12} /> : props.n}</span>
+    <div class={"setup-step " + (props.ok ? "ok" : "")}>
+      <span class="step-number">{props.n}</span>
       <span><b>{props.title}</b><small>{props.children}</small></span>
     </div>
   );

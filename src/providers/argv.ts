@@ -1,7 +1,7 @@
 /**
- * Adapter argv composition (release-blocker: headless argument forwarding).
+ * Adapter argv composition for headless argument forwarding.
  *
- * Precedence contract (spec §1.1):
+ * Precedence contract:
  *   1. Per-session adapter args are user intent for THIS run — they always win.
  *   2. Provider default (config) args are kept for every flag the per-session
  *      vector does NOT set, so defaults remain effective.

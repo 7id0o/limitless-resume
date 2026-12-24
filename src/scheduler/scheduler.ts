@@ -1,7 +1,7 @@
 import type { AsyncHandle, Clock, Logger } from "../core/types.ts";
 
 /**
- * Retry scheduler (spec §6/§7): exactly one pending timer per session. While a
+ * Retry scheduler: exactly one pending timer per session. While a
  * session waits for a quota reset, the scheduler performs no network or model
  * requests — zero quota consumption.
  */
@@ -16,7 +16,7 @@ export const MAX_TIMER_DELAY_MS = 2_147_000_000;
 
 export class Scheduler {
   /** Keyed by `<session>:<reason>`: a heartbeat never replaces a pending
-   * quota-reset wake and vice versa (spec §1.8). */
+   * quota-reset wake and vice versa. */
   private timers = new Map<string, { handle: AsyncHandle; at: number; reason: string; sessionId: string }>();
 
   constructor(private clock: Clock, private log: Logger) {}
@@ -27,7 +27,7 @@ export class Scheduler {
     this.cancelReason(sessionId, reason);
     const key = this.key(sessionId, reason);
     const invoke = (): void => {
-      // Timer-callback exception safety (§2): a synchronous throw or a rejected
+      // Timer-callback exception safety: a synchronous throw or a rejected
       // promise inside a wake callback must NEVER become an unhandled rejection
       // and terminate the whole supervisor process. The failure is logged; the
       // independently scheduled timers (heartbeats, other sessions' resets)

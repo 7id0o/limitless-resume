@@ -1,10 +1,10 @@
 import { useEffect, useState } from "preact/hooks";
 import { api, fmtDateTime, type ProviderInfo } from "../api";
-import { EmptyState, Icon, PageHeader, errorText, providerGlyph, providerName, useUI } from "../shared";
+import { EmptyState, PageHeader, errorText, providerName, useUI } from "../shared";
 
 const GROUPS: Array<{ title: string; note: string; keys: string[] }> = [
   { title: "Terminal & identity", note: "Can LIMITLESS launch the provider and identify the exact conversation?", keys: ["interactiveLaunch", "headlessLaunch", "exactSessionId", "exactSessionResume", "argumentPreservation"] },
-  { title: "Quota recovery", note: "What is genuinely verified when a limit interrupts work?", keys: ["quotaDetection", "resetTimeDetection", "autoResumeAfterExit", "autoResumeWhileTuiOpen", "multiWindowRecovery"] },
+  { title: "Quota recovery", note: "What is verified when a limit interrupts work?", keys: ["quotaDetection", "resetTimeDetection", "autoResumeAfterExit", "autoResumeWhileTuiOpen", "multiWindowRecovery"] },
   { title: "Runtime", note: "Execution and completion support.", keys: ["backgroundExecution", "completionDetection"] },
 ];
 
@@ -43,32 +43,31 @@ export function Providers() {
   return (
     <div class="page">
       <PageHeader title="Providers"
-        subtitle="Agents found on this computer and what each one can do."
-        actions={<button class="btn" disabled={loading} onClick={() => load(true)}><Icon name="refresh" size={14} class={loading ? "spin" : undefined} />Refresh</button>} />
+        actions={<button class="btn" disabled={loading} onClick={() => load(true)}>{loading ? "Refreshing…" : "Refresh"}</button>} />
 
       <div class="provider-summary" aria-busy={pending}>
         <div><span class="summary-number">{pending ? "…" : installed}</span><span>{pending ? "checking installed CLIs" : "installed here"}</span></div>
         <div><span class="summary-number">{pending ? "…" : list.length}</span><span>adapters</span></div>
-        <div class="provider-summary-note"><Icon name="shield" size={16} /><span><b>Credentials are never read.</b> Authentication is not probed; sign-in belongs to the provider CLI.</span></div>
+        <div class="provider-summary-note"><span><b>Credentials are never read.</b> Authentication is not probed; sign-in belongs to the provider CLI.</span></div>
       </div>
 
-      {error && <div class="banner banner-error"><Icon name="alert" size={17} /><div>{error}</div></div>}
+      {error && <div class="banner banner-error"><div>{error}</div></div>}
       {loading && !list.length ? (
         <div class="provider-grid" aria-hidden="true">
           {[0, 1, 2].map(i => <div class="card provider-skeleton" key={i}><span /><span /><span /></div>)}
         </div>
       ) : null}
-      {!loading && !list.length && !error && <EmptyState icon="providers" title="No provider diagnostics">The daemon returned an empty provider list.</EmptyState>}
+      {!loading && !list.length && !error && <EmptyState title="No provider diagnostics">The daemon returned an empty provider list.</EmptyState>}
 
       <div class="provider-grid">
         {list.map(p => <ProviderCard key={p.provider} p={p} />)}
       </div>
 
       <section class="card other-agents">
-        <div class="card-head"><div><h2>Other agents</h2><p>Honest limits instead of implied support.</p></div><Icon name="alert" size={17} /></div>
+        <div class="card-head"><div><h2>Other agents</h2></div></div>
         <div class="other-grid">
           <div><b>Aider</b><span class="status-text limited">Limited</span><p>Single-run conversations expose no stable provider session ID or exact-resume interface. It is not advertised as automatic recovery.</p></div>
-          <div><b>Goose</b><span class="status-text unavailable">Unavailable</span><p>No stable documented exact-session resume contract has been verified. Nothing is invented.</p></div>
+          <div><b>Goose</b><span class="status-text unavailable">Unavailable</span><p>No stable documented exact-session resume contract has been verified.</p></div>
         </div>
       </section>
 
@@ -85,21 +84,17 @@ function ProviderCard(props: { p: ProviderInfo }) {
   return (
     <article class={"card provider-card" + (p.installed && !disabled ? " available" : "")}>
       <div class="provider-head">
-        <span class="provider-glyph large" data-provider={p.provider}>{providerGlyph(p.provider)}</span>
         <div class="provider-title">
           <h2>{providerName(p.provider, p.displayName)}</h2>
           <div class="provider-meta"><span class={"status-text " + (disabled ? "unavailable" : p.installed ? "supported" : "unavailable")}>{status}</span>{p.version && <span>v{p.version}</span>}{version && <span>adapter: {version}</span>}</div>
         </div>
-        {p.docsUrl && <a class="icon-btn" href={p.docsUrl} target="_blank" rel="noreferrer" title="Official CLI documentation" aria-label={`Open ${p.displayName} documentation`}><Icon name="external" size={15} /></a>}
+        {p.docsUrl && <a class="btn sm" href={p.docsUrl} target="_blank" rel="noreferrer">Docs</a>}
       </div>
       {p.binPath && <div class="provider-path mono" title={p.binPath}>{p.binPath}</div>}
-      {p.error && <div class="banner banner-error compact"><Icon name="alert" size={15} /><div>{p.error}</div></div>}
+      {p.error && <div class="banner banner-error compact"><div>{p.error}</div></div>}
       {p.detail && <p class="provider-detail">{p.detail}</p>}
 
-      <div class="auth-line">
-        <Icon name="shield" size={14} />
-        <span>Authentication: <b>not checked</b> — LIMITLESS does not read credentials.</span>
-      </div>
+      <p class="auth-line">Authentication: <b>not checked</b> — Limitless does not read credentials.</p>
 
       {p.matrix ? (
         <div class="capability-groups">
@@ -132,7 +127,7 @@ function ProviderCard(props: { p: ProviderInfo }) {
       )}
       <div class="provider-foot-row">
         <span>{p.verifiedAt ? `Last checked ${fmtDateTime(new Date(p.verifiedAt).getTime())}` : "No verification date"}</span>
-        {p.docsUrl && <a href={p.docsUrl} target="_blank" rel="noreferrer">Provider docs <Icon name="external" size={11} /></a>}
+        {p.docsUrl && <a href={p.docsUrl} target="_blank" rel="noreferrer">Provider docs</a>}
       </div>
     </article>
   );
@@ -140,5 +135,5 @@ function ProviderCard(props: { p: ProviderInfo }) {
 
 function StatusValue(props: { status: string }) {
   const normalized = props.status.replace(/\s+/g, "-").toLowerCase();
-  return <span class={"cap-status cap-" + normalized}><span />{props.status.replace("NOT VERIFIED", "NOT VERIFIED")}</span>;
+  return <span class={"cap-status cap-" + normalized}>{props.status}</span>;
 }

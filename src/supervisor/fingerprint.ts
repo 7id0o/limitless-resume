@@ -4,7 +4,7 @@ import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 /**
- * Workspace consistency (spec §7/§8): capture a lightweight signature when the
+ * Workspace consistency: capture a lightweight signature when the
  * agent goes idle (quota hit), and compare before resuming. A change detected
  * while the supervisor was waiting may be external — pause when continuity
  * cannot be established safely.

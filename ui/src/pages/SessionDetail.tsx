@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, fmtDateTime, fmtDuration, subscribe, type SessionRecord } from "../api";
 import {
-  Icon, PageHeader, StateBadge, copyText, errorText,
-  modelFromArgs, projectName, providerGlyph, providerName, useUI,
+  PageHeader, StateBadge, copyText, errorText,
+  modelFromArgs, projectName, providerName, useUI,
 } from "../shared";
 import { TERMINAL } from "../sessionView";
 import type { Nav } from "../app";
@@ -53,10 +53,9 @@ export function SessionDetail(props: { id: string; now: number; nav: Nav; onChan
       setMessage({ text: (resume.continuationMessage ?? "").trim() || "Continue", allow: resume.allowPtyInjection === true });
     }).catch(() => {});
     return subscribe(name => { if (name === "sessions-changed") load(); }, () => {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.id]);
 
-  if (error) return <div class="page"><PageHeader title="Session unavailable" /><div class="banner banner-error"><Icon name="alert" size={17} /><div>{error}</div></div><button class="btn" onClick={() => props.nav("overview")}>Back to overview</button></div>;
+  if (error) return <div class="page"><PageHeader title="Session unavailable" /><div class="banner banner-error"><div>{error}</div></div><button class="btn" onClick={() => props.nav("overview")}>Back to overview</button></div>;
   if (!s) return <div class="page"><div class="detail-skeleton"><span /><span /><span /></div></div>;
 
   const terminal = TERMINAL.has(s.state);
@@ -178,41 +177,40 @@ export function SessionDetail(props: { id: string; now: number; nav: Nav; onChan
 
   return (
     <div class="page detail-page">
-      <button class="back-link" onClick={() => props.nav("sessions")}><Icon name="arrow-left" size={14} />All sessions</button>
+      <button class="back-link" onClick={() => props.nav("sessions")}>All sessions</button>
       <PageHeader
         title={projectName(s.workspace)}
         subtitle={<span class="detail-sub"><span>{providerName(s.provider, s.displayName)}</span><span class="mono">{s.id.slice(0, 8)}</span><StateBadge state={s.state} /><span class="mono path">{s.workspace}</span></span>}
         actions={<>
-          <button class="btn" onClick={() => void openFolder()}><Icon name="folder" size={14} />Open folder</button>
-          <button class="btn" onClick={() => void copy(reconnect, "Command")}><Icon name="copy" size={14} />Copy command</button>
+          <button class="btn" onClick={() => void openFolder()}>Open folder</button>
+          <button class="btn" onClick={() => void copy(reconnect, "Command")}>Copy command</button>
         </>}
       />
 
       <section class="detail-hero">
         <div class="detail-hero-main">
-          <span class="provider-glyph large">{providerGlyph(s.provider)}</span>
           <div>
             <div class="detail-next">{nextAction(s, props.now)}</div>
             <p>{plainNote(s)}</p>
           </div>
         </div>
         <div class="detail-hero-actions">
-          {canResume && <button class="btn primary" disabled={!!busy} onClick={() => void act("resume")}><Icon name="play" size={14} />Resume now</button>}
-          {canStop && <button class="btn" disabled={!!busy} onClick={() => void act("pause")}><Icon name="pause" size={14} />Stop</button>}
-          {!terminal && <button class="btn danger" disabled={!!busy} onClick={() => void act("cancel")}><Icon name="x" size={14} />Cancel</button>}
-          {canArchive && <button class="btn ghost" disabled={!!busy} onClick={() => void act("archive")}><Icon name="archive" size={14} />Archive</button>}
+          {canResume && <button class="btn primary" disabled={!!busy} onClick={() => void act("resume")}>Resume now</button>}
+          {canStop && <button class="btn" disabled={!!busy} onClick={() => void act("pause")}>Stop</button>}
+          {!terminal && <button class="btn danger" disabled={!!busy} onClick={() => void act("cancel")}>Cancel</button>}
+          {canArchive && <button class="btn ghost" disabled={!!busy} onClick={() => void act("archive")}>Archive</button>}
         </div>
       </section>
 
       {!terminal && (
         <section class="card detail-plan">
-          <div class="card-head"><div><h2>Next step</h2><p>What Limitless will do for this session.</p></div><Icon name="clock" size={17} /></div>
+          <div class="card-head"><div><h2>Next step</h2></div></div>
           <div class="plan-grid">
             <div><span>Resets</span><b>{s.resetAtMs ? fmtDateTime(s.resetAtMs) : waiting ? "Not known yet" : "—"}</b></div>
             <div><span>Continues</span><b>{waiting && s.nextWakeAtMs ? `${fmtDateTime(s.nextWakeAtMs)} · in ${fmtDuration(s.nextWakeAtMs - props.now)}` : "—"}</b></div>
             <div class="plan-message">
               <span>Message</span>
-              <b class="message-chip">“{effectiveMessage}”</b>
+              <b>“{effectiveMessage}”</b>
               <small>{customMessage ? "Custom for this window" : "Default from Settings"}{message.allow ? " · typed in the agent window" : ""}</small>
               {!editingMessage && <button class="link-btn" onClick={() => { setMessageDraft(customMessage); setEditingMessage(true); }}>Change for this window</button>}
             </div>
@@ -244,7 +242,6 @@ export function SessionDetail(props: { id: string; now: number; nav: Nav; onChan
           )}
           {budgetBlocked && (
             <div class="notice">
-              <span class="notice-mark"><Icon name="clock" size={15} /></span>
               <div class="notice-copy"><b>The local time limit ends before the reset</b><span>Extend it if you want recovery to run on its own.</span></div>
               <button class="btn sm" onClick={openBudget}>Extend time</button>
             </div>
@@ -270,7 +267,7 @@ export function SessionDetail(props: { id: string; now: number; nav: Nav; onChan
       )}
 
       <details class="card advanced-card">
-        <summary>Session details <span>{providerName(s.provider, s.displayName)} · {mode}</span></summary>
+        <summary><div><b>Session details</b><span>{providerName(s.provider, s.displayName)} · {mode}</span></div></summary>
         <div class="advanced-body">
           <dl class="facts">
             <dt>Conversation ID</dt><dd>{s.sessionRef ? <button class="copy-value" onClick={() => void copy(s.sessionRef!, "Conversation ID")}>{s.sessionRef}</button> : "Not found — automatic resume cannot start without it"}</dd>
@@ -294,13 +291,12 @@ export function SessionDetail(props: { id: string; now: number; nav: Nav; onChan
       </details>
 
       <details class="card advanced-card">
-        <summary>Activity <span>{events.length} event{events.length === 1 ? "" : "s"}</span></summary>
+        <summary><div><b>Activity</b><span>{events.length} event{events.length === 1 ? "" : "s"}</span></div></summary>
         <div class="advanced-body">
           {events.length === 0 ? <p class="hint">No events yet for this session.</p> : (
             <ol class="timeline">
               {events.slice().reverse().slice(0, 40).map(e => (
                 <li key={e.id}>
-                  <span class={"timeline-dot kind-" + e.kind.replace(/_/g, "-").toLowerCase()} />
                   <div class="timeline-body">
                     <div><b>{humanKind(e.kind)}</b><span class="event-confidence">{Math.round(e.confidence * 100)}%</span></div>
                     <p>{e.summary}</p>
@@ -314,7 +310,7 @@ export function SessionDetail(props: { id: string; now: number; nav: Nav; onChan
       </details>
 
       <details class="card advanced-card">
-        <summary>Agent log <span>{s.logPath ? "Available" : "Not saved"}</span></summary>
+        <summary><div><b>Agent log</b><span>{s.logPath ? "Available" : "Not saved"}</span></div></summary>
         <div class="advanced-body">
           {s.logPath ? (
             <>
@@ -326,7 +322,7 @@ export function SessionDetail(props: { id: string; now: number; nav: Nav; onChan
       </details>
 
       <details class="card advanced-card">
-        <summary>History <span>{audit.length} record{audit.length === 1 ? "" : "s"}</span></summary>
+        <summary><div><b>History</b><span>{audit.length} record{audit.length === 1 ? "" : "s"}</span></div></summary>
         <div class="advanced-body">
           {audit.length === 0 ? <p class="hint">No history for this session.</p> : (
             <ul class="audit-list">

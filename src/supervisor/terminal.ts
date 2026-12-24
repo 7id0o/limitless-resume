@@ -3,7 +3,7 @@ import { AgentProcessFactory, isPtyAvailable } from "./process.ts";
 import type { LaunchSpec } from "../providers/types.ts";
 
 /**
- * Interactive terminal handling (spec §4): forwards the child's stream to our
+ * Interactive terminal handling: forwards the child's stream to our
  * stdout, pipes user stdin into the child PTY, forwards signals, and
  * distinguishes crashes from intentional termination upstream (exit handling).
  */
