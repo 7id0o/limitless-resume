@@ -7,7 +7,7 @@ import { exactIndexFromListing } from "../resume/coordinator.ts";
 /**
  * Google Gemini CLI adapter.
  * Interface verified against @google/gemini-cli 0.53.1 (2026-10) and
- * re-checked against the installed 0.70.0 help (2026-11-21):
+ * re-checked against the installed 0.70.0 help (2026-11-21 and 2026-12-24):
  *   gemini -p "<prompt>"        — headless mode
  *   gemini --session-id <uuid>  — start with a manually provided UUID (deterministic ids)
  *   gemini --list-sessions      — list sessions for the current project
@@ -35,7 +35,7 @@ function bin(over?: string): string { return over ?? "gemini"; }
 export class GeminiAdapter implements ProviderAdapter {
   id = "gemini" as const;
   displayName = "Google Gemini CLI";
-  verifiedAgainstVersion = "0.53.1";
+  verifiedAgainstVersion = "0.70.0";
   capabilities: ProviderCapabilities = {
     nonInteractive: true,
     interactivePty: true,

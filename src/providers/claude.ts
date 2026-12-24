@@ -13,6 +13,9 @@ import { mergeAdapterArgs } from "./argv.ts";
  * Live probe (2026-10-18, 2.1.263): the resume argv shape is accepted and the
  * CLI emits the `stream-json` result event consumed by this adapter's parser;
  * a nonexistent session id is rejected before any API turn (cost 0, turns 0).
+ * Help surface re-checked on 2.1.263 (2026-12-24): `-p/--print`,
+ * `--resume <session-id>`, `--session-id <uuid>` and `--output-format` are
+ * present and unchanged.
  * Auth/permission settings are never modified by this adapter.
  */
 
