@@ -1,5 +1,5 @@
 /**
- * Release-blocker cross-process e2e regressions (audit defects 3, 4, 5, 13).
+ * Cross-process e2e regressions for audit defects 3, 4, 5 and 13.
  * REAL CLI processes are involved:
  *   - a supervisor process `node bin/limitless.mjs run --headless ...`
  *   - an INDEPENDENT CLI process issuing `limitless stop/cancel <id>`

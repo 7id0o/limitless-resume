@@ -1,7 +1,7 @@
 import { render } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api, subscribe, type Health, type SessionRecord } from "./api";
-import { Icon, Kbd, UIContext, type ConfirmOptions, type NotifyKind, type UIControls } from "./shared";
+import { UIContext, type ConfirmOptions, type NotifyKind, type UIControls } from "./shared";
 import { useTheme, type Theme } from "./theme";
 import { Overview } from "./pages/Overview.tsx";
 import { Sessions } from "./pages/Sessions.tsx";
@@ -49,10 +49,10 @@ function App() {
     const off = subscribe(name => { if (name === "sessions-changed" || name === "settings-changed") refresh(); }, setLive);
     const onHash = () => setRoute(routeFromHash());
     window.addEventListener("hashchange", onHash);
-    // SSE only reports writes made INSIDE the daemon. A session launched from a
-    // native terminal is written by its own supervisor process (the primary
-    // workflow), so quota state changes never raise a daemon event. Reconcile on
-    // a slow timer as well; SSE still makes daemon-side changes instant.
+    // SSE only reports writes made inside the daemon. A session launched from a
+    // native terminal is written by its own supervisor process, so quota state
+    // changes never raise a daemon event. Reconcile on a slow timer as well;
+    // SSE still makes daemon-side changes instant.
     const reconcile = setInterval(refresh, 5_000);
     return () => { off(); clearInterval(reconcile); window.removeEventListener("hashchange", onHash); };
   }, [refresh]);
@@ -98,25 +98,20 @@ function App() {
       <a class="skip-link" href="#main">Skip to content</a>
       <aside class="sidebar">
         <button class="brand" onClick={() => nav("overview")} aria-label="Limitless Resume overview">
-          <span class="brand-mark" aria-hidden="true">∞</span>
-          <span class="brand-type"><b>Limitless</b><span>Resume</span></span>
+          <span class="brand-type"><b>Limitless Resume</b></span>
         </button>
 
         <nav class="nav-group" aria-label="Main">
-          <NavItem page="overview" current={route.page} nav={nav} icon="overview" label="Overview" shortcut="1" />
-          <NavItem page="sessions" current={route.page} nav={nav} icon="sessions" label="Sessions" shortcut="2" />
-          <NavItem page="launcher" current={route.page} nav={nav} icon="plus" label="New session" shortcut="3" />
-          <NavItem page="settings" current={route.page} nav={nav} icon="settings" label="Settings" shortcut="7" />
+          <NavItem page="overview" current={route.page} nav={nav} label="Overview" />
+          <NavItem page="sessions" current={route.page} nav={nav} label="Sessions" />
+          <NavItem page="launcher" current={route.page} nav={nav} label="New session" />
+          <NavItem page="settings" current={route.page} nav={nav} label="Settings" />
         </nav>
 
         <div class="sidebar-spacer" />
         <div class="theme-switch" role="group" aria-label="Color theme">
-          <button class={theme === "dark" ? "active" : ""} aria-pressed={theme === "dark"} onClick={() => changeTheme("dark")} title="Dark theme">
-            <Icon name="moon" size={14} /><span>Dark</span>
-          </button>
-          <button class={theme === "light" ? "active" : ""} aria-pressed={theme === "light"} onClick={() => changeTheme("light")} title="Light theme">
-            <Icon name="sun" size={14} /><span>Light</span>
-          </button>
+          <button class={theme === "dark" ? "active" : ""} aria-pressed={theme === "dark"} onClick={() => changeTheme("dark")} title="Dark theme">Dark</button>
+          <button class={theme === "light" ? "active" : ""} aria-pressed={theme === "light"} onClick={() => changeTheme("light")} title="Light theme">Light</button>
         </div>
 
         <div class={"connection " + (live ? "live" : "offline")} aria-label={live ? "Connected to the daemon" : "Reconnecting to the daemon"} title={health ? `${health.statePath}\n${health.configPath}` : undefined}>
@@ -125,17 +120,17 @@ function App() {
             <b>{live ? "Connected" : "Reconnecting"}</b>
             {health && <small>v{health.version ?? "?"}</small>}
           </span>
-          {health && !health.db.ok && <span class="db-bad" title={health.db.detail}><Icon name="alert" size={14} /></span>}
+          {health && !health.db.ok && <span class="db-bad" title={health.db.detail}>Database degraded</span>}
         </div>
       </aside>
 
       <main id="main" ref={mainRef} tabIndex={-1}>
         <div class="topbar">
           <div class="topbar-tools">
-            <span class={"policy-pill " + (health?.supervision.manualOnly ? "manual" : health?.supervision.autoResume ? "auto" : "manual")}>
-              <span class="pulse" />{health?.supervision.manualOnly ? "Manual only" : health?.supervision.autoResume ? "Auto recovery on" : "Recovery manual"}
+            <span class={"policy-state " + (health?.supervision.manualOnly ? "manual" : health?.supervision.autoResume ? "auto" : "manual")}>
+              {health?.supervision.manualOnly ? "Manual only" : health?.supervision.autoResume ? "Auto recovery on" : "Recovery manual"}
             </span>
-            <button class="icon-btn" aria-label="Refresh data" title="Refresh data" onClick={refresh}><Icon name="refresh" size={16} /></button>
+            <button class="btn sm" onClick={refresh}>Refresh</button>
           </div>
         </div>
         <div class="page-shell">
@@ -153,9 +148,8 @@ function App() {
       <div class="toast-stack" aria-live="polite" aria-atomic="false">
         {toasts.map(t => (
           <div class={"toast toast-" + t.kind} role={t.kind === "err" ? "alert" : "status"} key={t.id}>
-            <Icon name={t.kind === "ok" ? "check" : t.kind === "err" ? "alert" : "activity"} size={15} />
             <span>{t.text}</span>
-            <button aria-label="Dismiss notification" onClick={() => setToasts(current => current.filter(x => x.id !== t.id))}><Icon name="x" size={13} /></button>
+            <button class="link-btn" onClick={() => setToasts(current => current.filter(x => x.id !== t.id))}>Dismiss</button>
           </div>
         ))}
       </div>
@@ -170,12 +164,10 @@ function App() {
   );
 }
 
-function NavItem(props: { page: Page; current: Page; nav: Nav; icon: Parameters<typeof Icon>[0]["name"]; label: string; shortcut: string }) {
+function NavItem(props: { page: Page; current: Page; nav: Nav; label: string }) {
   return (
     <button class={"nav-item" + (props.current === props.page ? " active" : "")} aria-current={props.current === props.page ? "page" : undefined} aria-label={props.label} title={props.label} onClick={() => props.nav(props.page)}>
-      <Icon name={props.icon} size={16} />
       <span>{props.label}</span>
-      <Kbd>Alt {props.shortcut}</Kbd>
     </button>
   );
 }
@@ -183,7 +175,7 @@ function NavItem(props: { page: Page; current: Page; nav: Nav; icon: Parameters<
 function ConfirmDialog(props: { options: ConfirmOptions; close: (ok: boolean) => void }) {
   const primary = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDivElement>(null);
-  // Keep the latest callback without re-running the mount effect. App's clock
+  // Keep the latest callback without re-running the mount effect. The app
   // re-renders every second; depending on the inline `close` prop would steal
   // focus back to the primary action and break keyboard navigation.
   const closeRef = useRef(props.close);
@@ -230,7 +222,6 @@ function ConfirmDialog(props: { options: ConfirmOptions; close: (ok: boolean) =>
   return (
     <div class="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) props.close(false); }}>
       <div ref={dialog} class="modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
-        <div class={"modal-icon " + (props.options.danger ? "danger" : "")}><Icon name={props.options.danger ? "alert" : "shield"} size={18} /></div>
         <h2 id="confirm-title">{props.options.title}</h2>
         <div class="modal-body">{props.options.body}</div>
         <div class="modal-actions">

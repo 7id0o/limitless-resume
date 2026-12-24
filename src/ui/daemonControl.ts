@@ -172,7 +172,7 @@ export async function startDaemonControlPlane(
     launchSession: async (spec: RunSpecInput) => {
       if (spec.interactive) {
         // Honestly limited: an interactive TUI needs a real terminal; the UI
-        // cannot show one. Direct the user to the CLI rather than pretending.
+        // cannot show one. Direct the user to the CLI instead.
         throw new TypeError("interactive launches require a real terminal — run `limitless run/codex` in your terminal; the UI supervises headless sessions");
       }
       const r = await manager.run({

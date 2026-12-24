@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { isPidAlive } from "../persist/store.ts";
 
 /**
- * Cross-platform process-tree termination (spec Bugs 3/4, Phase 2):
+ * Cross-platform process-tree termination:
  *   Windows : `taskkill /F /T /PID n` terminates the child AND its descendants.
  *   POSIX   : SIGTERM children (best-effort `pkill -P`), then the process, then
  *             SIGKILL escalation after a grace window.

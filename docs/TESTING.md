@@ -144,8 +144,4 @@ Then, with a built shell or `limitless ui --web`:
 8. Keyboard focus is visible; Alt+1..4 navigates.
 9. A narrow window has no horizontal overflow.
 
-Screenshots used for release evidence live in `docs/screenshots/`.
-
-## Current verification record
-
-The release-candidate run is recorded in [TEST_RESULTS.md](TEST_RESULTS.md), including exact pass/skip counts, duration, commands and known environment limitations. That file is evidence, not a promise about other machines.
+Screenshots live in `docs/screenshots/`.

@@ -7,7 +7,7 @@ const base: SessionStatusInput = {
   nextWakeAtMs: Date.now() + 60_000, detachPid: undefined,
 };
 
-describe("honest session status (Phase 7)", () => {
+describe("session status", () => {
   it("marks a waiting session ARMED only when policy + conversation id + wake all allow it", () => {
     const s = deriveSessionStatus(base, ON, false);
     expect(s.recoveryArmed).toBe(true);

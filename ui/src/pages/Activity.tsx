@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { api, fmtDateTime, subscribe, type ActivityRow } from "../api";
-import { EmptyState, Icon, PageHeader, errorText, useUI } from "../shared";
+import { EmptyState, PageHeader, errorText, useUI } from "../shared";
 import type { Nav } from "../app";
 
 type ActivityFilter = "all" | "recovery" | "safety" | "settings" | "runtime";
@@ -40,7 +40,6 @@ export function Activity(props: { nav: Nav }) {
   useEffect(() => {
     load();
     return subscribe(name => { if (name === "sessions-changed" || name === "settings-changed") load(); }, () => {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const visible = useMemo(() => {
@@ -62,11 +61,10 @@ export function Activity(props: { nav: Nav }) {
     <div class="page activity-page">
       <PageHeader
         title="Activity"
-        subtitle="Recent actions from Limitless on this computer. Secret values are hidden."
         actions={
           <>
-            <button class="btn" onClick={load} disabled={loading}><Icon name="refresh" size={14} class={loading ? "spin" : undefined} />Refresh</button>
-            <button class="btn" onClick={() => props.nav("diagnostics")}><Icon name="diagnostics" size={14} />Diagnostics</button>
+            <button class="btn" onClick={load} disabled={loading}>{loading ? "Refreshing…" : "Refresh"}</button>
+            <button class="btn" onClick={() => props.nav("diagnostics")}>Diagnostics</button>
           </>
         }
       />
@@ -82,19 +80,18 @@ export function Activity(props: { nav: Nav }) {
           ))}
         </div>
         <div class="search-field">
-          <Icon name="search" size={15} />
           <input type="search" value={query} placeholder="Search audit events…" aria-label="Search activity"
             onInput={e => setQuery((e.target as HTMLInputElement).value)} />
-          {query && <button aria-label="Clear search" onClick={() => setQuery("")}><Icon name="x" size={13} /></button>}
+          {query && <button class="link-btn" aria-label="Clear search" onClick={() => setQuery("")}>Clear</button>}
         </div>
       </div>
 
-      {error && <div class="banner banner-error" role="alert"><Icon name="alert" size={17} /><div>{error}</div></div>}
+      {error && <div class="banner banner-error" role="alert"><div>{error}</div></div>}
 
       {loading && rows.length === 0 ? (
         <div class="activity-skeleton">{[0, 1, 2, 3, 4].map(i => <span key={i} />)}</div>
       ) : visible.length === 0 ? (
-        <EmptyState icon="activity" title={rows.length ? "No matching activity" : "No audit events yet"}>
+        <EmptyState title={rows.length ? "No matching activity" : "No audit events yet"}>
           {rows.length ? "Clear the search or choose another category." : "Supervisor lifecycle, recovery, safety and settings events will appear here."}
         </EmptyState>
       ) : (
@@ -103,7 +100,6 @@ export function Activity(props: { nav: Nav }) {
             const cat = category(row);
             return (
               <li class={"activity-row activity-" + cat} key={`${row.atMs}-${row.action}-${index}`}>
-                <span class="activity-rail" aria-hidden="true"><span /></span>
                 <div class="activity-body">
                   <div class="activity-head">
                     <b>{row.action}</b>

@@ -1,5 +1,5 @@
 /**
- * Real integration tests (spec §17): run against the locally installed provider
+ * Real integration tests: run against the locally installed provider
  * CLIs. Checks here require NO authentication and NO billable requests:
  *   1. executable discovery, 2. version probe, 3. help-output verification of
  *   session-resume syntax, 4. process supervision of `--version` children.
@@ -87,7 +87,7 @@ describe("real provider CLIs (no auth, no billable calls)", () => {
 
       it.skipIf(!process.env["LIMITLESS_ALLOW_REAL"] || process.env["LIMITLESS_ALLOW_REAL"] !== "1")("real session execution is authorized", () => {
         // Real authenticated end-to-end runs belong to the user; we never
-        // trigger quota exhaustion on purpose (spec §17.8/§17.9).
+        // trigger quota exhaustion on purpose.
         expect(true).toBe(true);
       });
     });

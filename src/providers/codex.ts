@@ -14,7 +14,7 @@ import { createCodexThread, type CodexApprovalPolicy, type CodexSandboxMode } fr
  * for a nonexistent id, i.e. parse/flag validation provably precedes billing.
  *   codex exec [PROMPT]          — non-interactive, `--json` emits JSONL events
  *   codex exec resume <ID> [P]   — non-interactive exact-session resume
- *   codex exec resume --last     — not used when an exact id exists (spec §2)
+ *   codex exec resume --last     — not used when an exact id exists
  *   codex resume [ID]            — interactive resume (picker unless id given)
  *   codex queue --thread T --message M — queue for a live session
  * Event schema (thread_id / turn.completed / turn.failed) is treated as

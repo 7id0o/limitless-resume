@@ -1,6 +1,6 @@
 // Domain types for LIMITLESS RESUME.
 
-/** Explicit finite-state machine states (spec §7). */
+/** Explicit finite-state machine states. */
 export type SessionState =
   | "INITIALIZING"
   | "RUNNING"
@@ -20,7 +20,7 @@ export const SESSION_STATES: readonly SessionState[] = [
   "COMPLETED", "FAILED", "CANCELLED",
 ];
 
-/** Classification categories (spec §5 A–I). */
+/** Classification categories. */
 export type EventKind =
   | "QUOTA_EXHAUSTED"          // A subscription/user quota, wait for reset
   | "RATE_LIMIT_TRANSIENT"     // B temporary API rate limit / Retry-After
@@ -67,7 +67,7 @@ export type ResetBasis =
   | "conservative-policy"       // OUR bounded estimate, never a provider timestamp
   | "user-provided";            // explicitly entered by the user, still not provider-confirmed
 
-/** Resume operation lifecycle (at-most-once reconciliation, spec §7/§21). */
+/** Resume operation lifecycle. */
 export type ResumeOpState =
   | "committed"          // durably recorded before delivery
   | "sent-unconfirmed"   // delivered, acknowledgement not yet observed

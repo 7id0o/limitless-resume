@@ -112,7 +112,7 @@ export class AgentProcessFactory {
   private spawnPipe(spec: LaunchSpec): SpawnResult {
     let child: ReturnType<typeof spawn>;
     try {
-      // Argument fidelity (spec §1.1): NEVER spawn with shell:true — cmd.se
+      // Argument fidelity: NEVER spawn with shell:true — cmd.se
       // tokenization destroys prompts containing spaces/commas. Resolve the
       // provider binary and spawn it with a properly quoted command line.
       const resolved = resolveExecutable(spec.argv[0]);

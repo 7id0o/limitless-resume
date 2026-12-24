@@ -4,7 +4,7 @@ import { hostname } from "node:os";
 import { dirname, resolve } from "node:path";
 
 /**
- * Durable daemon process identity (release hardening Phase 2).
+ * Durable daemon process identity.
  *
  * A bare PID is not identity: Windows (and every other OS) recycles PIDs, so a
  * stale `daemon.pid` can point at an unrelated live process. Killing it would be

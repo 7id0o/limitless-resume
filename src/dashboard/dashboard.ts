@@ -4,7 +4,7 @@ import { formatLocal, formatDuration } from "../time/resetTime.ts";
 import { basename } from "node:path";
 
 /**
- * Terminal dashboard (spec §11 / Phase 5): live session table with real
+ * Terminal dashboard: live session table with real
  * single-keypress controls (raw-mode keypress events, NOT line input — pressing
  * "p" must act immediately). The dashboard process is a pure VIEWER:
  * quitting it never stops background supervision.

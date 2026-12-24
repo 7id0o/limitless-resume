@@ -32,7 +32,7 @@ import {
 } from "./lifecycleState.ts";
 
 /**
- * Background supervisor lifecycle (spec Phase 3):
+ * Background supervisor lifecycle:
  *   limitless daemon start / stop / restart / status
  *
  * The daemon is a separate OS process that (a) restores every persisted
@@ -40,7 +40,7 @@ import {
  * supervised until their wake timers fire. Exactly one owner per session is
  * enforced by store claimSession() regardless of how many processes exist.
  *
- * Process identity (release hardening Phase 2): the pid file is a fenced
+ * Process identity: the pid file is a fenced
  * record (pid + start time + instance id + heartbeat), verified before it is
  * trusted. A recycled PID is detected and ignored, and a live process that
  * cannot be proven to be the daemon is never terminated.
@@ -147,7 +147,7 @@ function acquireStartLock(file: string): StartLock | undefined {
         try { rmSync(lockPath); } catch { /* raced */ }
         continue;
       }
-      if (Date.now() > deadline) return undefined; // another start is genuinely in progress
+      if (Date.now() > deadline) return undefined; // another start is in progress
       sleepSync(100);
     }
   }
@@ -242,7 +242,7 @@ export function startDaemon(
       }
       sleepSync(100);
     }
-    // Alive but not ready: report honestly instead of claiming success.
+    // Alive but not ready: report a failure instead of claiming success.
     return {
       pid: child.pid,
       logFile,

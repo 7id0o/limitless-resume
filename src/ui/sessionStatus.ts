@@ -1,5 +1,5 @@
 /**
- * Honest session presentation (release hardening Phase 7 + unattended repair).
+ * Session status presentation for the UI.
  *
  * "A process is running" and "automatic recovery is armed" are NOT the same
  * thing, and neither is "the task is progressing". The UI renders exactly what
@@ -49,7 +49,7 @@ export interface SessionStatus {
   /** A live agent child process exists right now (verified pid liveness only). */
   agentRunning: boolean;
   childPid?: number;
-  /** Automatic continuation is genuinely possible with the current policy. */
+  /** Automatic continuation is possible with the current policy. */
   recoveryArmed: boolean;
   /** Honest readiness label; never collapse a live TUI into generic "Needs you". */
   readiness?: "armed" | "waiting-original-tui" | "agent-running" | "quota-wait" | "needs-action" | "terminal";

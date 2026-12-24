@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { api, fmtDateTime, type DiagnosticBundle, type Health } from "../api";
-import { EmptyState, Icon, PageHeader, copyText, errorText, useUI } from "../shared";
+import { EmptyState, PageHeader, copyText, errorText, useUI } from "../shared";
 import type { Nav } from "../app";
 
 export function Diagnostics(props: { nav: Nav }) {
@@ -66,27 +66,25 @@ export function Diagnostics(props: { nav: Nav }) {
     <div class="page diagnostics-page">
       <PageHeader
         title="Diagnostics"
-        subtitle="Safe details to share when asking for help. No prompts, logs, workspace paths, or credentials."
         actions={
           <>
-            <button class="btn" onClick={() => void copy()} disabled={!bundle}><Icon name="copy" size={14} />Copy bundle</button>
-            <button class="btn primary" onClick={download} disabled={!bundle}><Icon name="download" size={14} />Download JSON</button>
+            <button class="btn" onClick={() => void copy()} disabled={!bundle}>Copy bundle</button>
+            <button class="btn primary" onClick={download} disabled={!bundle}>Download JSON</button>
           </>
         }
       />
 
-      {error && <div class="banner banner-error" role="alert"><Icon name="alert" size={17} /><div>{error}</div></div>}
+      {error && <div class="banner banner-error" role="alert"><div>{error}</div></div>}
 
       {loading && !bundle ? (
         <div class="diagnostic-skeleton"><span /><span /><span /></div>
       ) : !bundle ? (
-        <EmptyState icon="diagnostics" title="Diagnostics unavailable">The daemon did not return a support bundle. Check the connection indicator and retry.</EmptyState>
+        <EmptyState title="Diagnostics unavailable">The daemon did not return a support bundle. Check the connection indicator and retry.</EmptyState>
       ) : (
         <>
           <section class="diagnostic-summary">
             <div class="diagnostic-identity">
-              <span class="diagnostic-logo">∞</span>
-              <div><span class="eyebrow">Support bundle</span><b>LIMITLESS RESUME {bundle.app.version}</b><small>{bundle.app.profile === "isolated" ? "Isolated profile" : "Default profile"} · generated {fmtDateTime(new Date(bundle.generatedAt).getTime())}</small></div>
+              <div><b>Limitless Resume {bundle.app.version}</b><small>{bundle.app.profile === "isolated" ? "Isolated profile" : "Default profile"} · generated {fmtDateTime(new Date(bundle.generatedAt).getTime())}</small></div>
             </div>
             <div class="diagnostic-facts">
               <div><span>Platform</span><b>{bundle.runtime.platform} / {bundle.runtime.arch}</b></div>
@@ -98,19 +96,19 @@ export function Diagnostics(props: { nav: Nav }) {
 
           <div class="diagnostic-grid">
             <section class="card">
-              <div class="card-head"><div><h2>Checks</h2><p>What this build can prove about itself.</p></div><Icon name="shield" size={17} /></div>
+              <div class="card-head"><div><h2>Checks</h2></div></div>
               <div class="check-list">
                 {checks.map(c => (
                   <div class={"check-row-result " + (c.ok ? "ok" : "warn")} key={c.label}>
-                    <span class="check-mark"><Icon name={c.ok ? "check" : "alert"} size={13} /></span>
                     <span><b>{c.label}</b><small>{c.detail}</small></span>
+                    <span class="check-state">{c.ok ? "OK" : "Needs attention"}</span>
                   </div>
                 ))}
               </div>
             </section>
 
             <section class="card">
-              <div class="card-head"><div><h2>Recovery state</h2><p>Counts from the sanitized projection.</p></div><Icon name="clock" size={17} /></div>
+              <div class="card-head"><div><h2>Recovery state</h2></div></div>
               <div class="state-counts">
                 <Count label="Active" value={bundle.counts.active} />
                 <Count label="Running" value={bundle.counts.running} tone="live" />
@@ -127,11 +125,10 @@ export function Diagnostics(props: { nav: Nav }) {
 
           <section class="card diagnostic-export-card">
             <div class="card-head">
-              <div><h2>Sanitized support bundle</h2><p>Safe to attach to a bug report. The same data is available from <span class="mono">limitless diagnostics --out &lt;path&gt;</span>.</p></div>
-              <span class="count-chip">{bundle.sessions.length} sessions</span>
+              <div><h2>Sanitized support bundle</h2><p>Safe to attach to a bug report. {bundle.sessions.length} sessions.</p></div>
             </div>
             <div class="exclusion-grid">
-              {bundle.exclusions.map(x => <span key={x}><Icon name="x" size={11} />{x}</span>)}
+              {bundle.exclusions.map(x => <span key={x}>{x}</span>)}
             </div>
             <details class="diagnostic-preview">
               <summary>Preview JSON <span>{Math.round(JSON.stringify(bundle).length / 1024)} KB</span></summary>
@@ -140,11 +137,11 @@ export function Diagnostics(props: { nav: Nav }) {
           </section>
 
           <section class="card diagnostic-links">
-            <div class="card-head"><div><h2>More context</h2><p>Provider capabilities and live activity are separate diagnostic surfaces.</p></div><Icon name="activity" size={17} /></div>
+            <div class="card-head"><div><h2>More context</h2></div></div>
             <div class="diagnostic-link-row">
-              <button class="btn" onClick={() => props.nav("providers")}><Icon name="providers" size={14} />Provider matrix</button>
-              <button class="btn" onClick={() => props.nav("activity")}><Icon name="activity" size={14} />Activity log</button>
-              {health && <span class="hint mono">control 127.0.0.1:{health.uiPort} · db {health.db.ok ? "ok" : "degraded"}</span>}
+              <button class="btn" onClick={() => props.nav("providers")}>Provider matrix</button>
+              <button class="btn" onClick={() => props.nav("activity")}>Activity log</button>
+              {health && <p class="hint mono">control 127.0.0.1:{health.uiPort} · db {health.db.ok ? "ok" : "degraded"}</p>}
             </div>
           </section>
         </>

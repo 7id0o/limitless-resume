@@ -221,7 +221,7 @@ export function startControlPlane(
     if (!given || !tokenMatches(given)) throw new HttpError(401, "unauthorized: Bearer token or control-plane cookie required");
   }
 
-  /** Server-computed, honest status: UI never has to guess whether recovery is armed. */
+  /** Server-computed status: the UI does not guess whether recovery is armed. */
   function decorateSession(rec: SessionRecord): SessionRecord & { status: ReturnType<typeof deriveSessionStatus> } {
     const cfg = deps.getConfig();
     const childAlive = rec.detachPid ? isPidAlive(rec.detachPid) : false;

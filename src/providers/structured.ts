@@ -168,7 +168,7 @@ function fromObj(obj: Record<string, unknown>): { kind: EventKind; c?: Structure
     const err = obj.error as Record<string, unknown> | undefined;
     const em = (typeof obj.message === "string" ? obj.message : String(err?.message ?? ""));
     const q = quotaFromEpoch((err as { resets_at?: unknown; resets_in_seconds?: unknown })?.resets_at ?? (obj as Record<string, unknown>).resets_at, "turn.failed");
-    // Spec §1.7: HTTP 429 / transient rate limits are NOT subscription-window
+    // HTTP 429 / transient rate limits are NOT subscription-window
     // exhaustion. Only explicit usage-limit wording (or a provider reset epoch
     // attached to a usage-limit message) suspends the session.
     if (/usage limit|limit reached|you'?ve hit|quota exceeded|usage_limit/i.test(em)) {
@@ -185,7 +185,7 @@ function fromObj(obj: Record<string, unknown>): { kind: EventKind; c?: Structure
       return { kind: auth ? "AUTH_EXPIRED" : "UNKNOWN_ERROR", c: { kind: auth ? "AUTH_EXPIRED" : "UNKNOWN_ERROR", summary: em.slice(0, 100) || "structured error" } };
     }
   }
-  // rate_limits / token_count telemetry (spec §1.7):
+  // rate_limits / token_count telemetry:
   // This event type carries reset metadata EVEN WHEN usage is still available.
   // Only treat it as exhaustion when a used/full indicator confirms it; reset
   // times are still surfaced as INFO so the supervisor knows the window shape.

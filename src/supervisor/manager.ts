@@ -17,7 +17,7 @@ import { isPidAlive } from "../persist/store.ts";
 import { assessUnattendedBudget, effectiveUnattendedCapMs, initialUnattendedBudgetDeadline, MAX_UNATTENDED_MS } from "../core/unattended.ts";
 
 /**
- * Multi-agent orchestration (spec §10): many independent sessions, each with its
+ * Multi-agent orchestration: many independent sessions, each with its
  * own adapter instance, wake time, retry budget and recovery history. Session
  * locks + concurrency limits prevent cross-session interference.
  */
@@ -93,7 +93,7 @@ export class SessionManager {
       throw new Error(`concurrent session limit reached (${this.config.concurrency.maxActiveSessions}); pause or cancel an existing session first`);
     }
     const adapter = getAdapter(spec.provider);
-    // NOTE: spec.adapterArgs (per-session user intent) is deliberately NOT
+    // spec.adapterArgs (per-session user intent) is not
     // defaulted here — the supervisor merges provider defaults and per-session
     // overrides with clear precedence (mergeAdapterArgs).
     const probeInfo = await adapter.probe(this.config.providers[spec.provider]?.bin);
@@ -101,7 +101,7 @@ export class SessionManager {
     if (spec.budgetMs !== undefined && (!Number.isFinite(spec.budgetMs) || spec.budgetMs < 60_000 || spec.budgetMs > MAX_UNATTENDED_MS)) {
       throw new Error(`--budget-ms must be between 1 minute and ${MAX_UNATTENDED_MS / 86_400_000} days`);
     }
-    // Detached/headless input validation (audit §4): a FRESH launch with NO
+    // Detached/headless input validation: a FRESH launch with NO
     // assignment and NO provider conversation reference must fail loudly
     // before anything is persisted — never silently launch an agent that has
     // nothing to do. Interactive runs are exempt (the live user supplies the
@@ -119,7 +119,7 @@ export class SessionManager {
       taskRef: spec.taskRef ?? spec.prompt?.slice(0, 80),
       // Full prompt is persisted ONLY for headless runs: restart recovery of a
       // background task must be able to re-deliver the original assignment
-      // (spec §1.1/§1.3). Interactive sessions keep it in memory only.
+      // Interactive sessions keep it in memory only.
       taskPrompt: headless ? spec.prompt : undefined,
       sessionRef: spec.attachExistingSessionRef,
       logPath: this.logFilePath(spec.provider),
@@ -128,7 +128,7 @@ export class SessionManager {
       this.store.updateSession(session.id, { budgetExpiresAtMs: this.clock.nowMs() + spec.budgetMs });
     }
     // Persist the per-session argv so restart recovery re-launches with the
-    // SAME options (release-blocker: argument forwarding) — not just locally.
+    // SAME options — not just locally.
     if (spec.adapterArgs && spec.adapterArgs.length > 0) {
       this.store.updateSession(session.id, { adapterArgs: [...spec.adapterArgs] });
     }
@@ -171,7 +171,7 @@ export class SessionManager {
   }
 
   /**
-   * Manual resume (release-blocker: explicit user resumption works even with
+   * Manual resume
    * autoResume disabled). One-shot intent (manualWake) authorizes EXACTLY ONE
    * continuation attempt without ever enabling automatic resumption. Claim
    * FIRST: an ownership conflict must be reported without touching the other
@@ -350,7 +350,7 @@ export class SessionManager {
 
   /**
    * Spawn a detached supervisor process that survives the calling terminal.
-   * EVERY launch option is forwarded verbatim (spec §1.2); auto-resume is NOT
+   * EVERY launch option is forwarded verbatim; auto-resume is NOT
    * force-enabled — only the user's own configured preference is passed.
    */
   detachRun(spec: RunSpec, opts: { configPath?: string; stateFile?: string; bin?: string } = {}): { pid: number; logFile: string } {
@@ -406,7 +406,7 @@ export class SessionManager {
     return { pid: child.pid!, logFile };
   }
 
-  /* ---------- restart recovery (spec §9/§16-Test6, §1.3) ---------- */
+  /* ---------- restart recovery ---------- */
 
   /**
    * Claim every persisted session whose owner is provably gone, and start real
@@ -419,7 +419,7 @@ export class SessionManager {
     const recovered: string[] = [];
     for (const s of candidates) {
       if (!this.store.claimSession(s.id, { heartbeatMs: 15_000 })) {
-        // Provably-live owner elsewhere — with the release-blocker policy this
+        // Provably-live owner elsewhere — this
         // also covers LIVE-but-unresponsive owners (stale heartbeat), which
         // are never taken over; log the exact verdict for diagnosis.
         const r = this.store.lastClaimResult;

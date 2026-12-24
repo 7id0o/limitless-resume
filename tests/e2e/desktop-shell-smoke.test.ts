@@ -1,8 +1,8 @@
 /**
- * Desktop release gate (Phase 6): the BUILT Tauri shell, not just a compile.
+ * Desktop release gate: the BUILT Tauri shell, not just a compile.
  *
  * Requires a prior `cargo build --release` / `@tauri-apps/cli build` artifact;
- * skips honestly when it is absent (or AV-quarantined) on this machine.
+ * skips with a reason when it is absent (or AV-quarantined) on this machine.
  *
  * Verifies:
  *   - `limitless ui` resolves the REAL cargo output path and launches it

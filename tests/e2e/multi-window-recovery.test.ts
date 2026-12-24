@@ -1,5 +1,5 @@
 /**
- * Phase 4 release gate: MULTIPLE quota windows under real adversity.
+ * Release gate: multiple quota windows under real adversity.
  *
  *   fresh task → quota window 1 → daemon SIGKILL → restart → exact-session
  *   continuation 1 → quota window 2 (while ANOTHER process holds the SQLite
@@ -130,7 +130,7 @@ describe("multi-window quota recovery under restart + database contention", () =
       provider: "codex", displayName: "mock codex", workspace: fx.ws,
       taskPrompt: "the original two-window assignment", state: "INITIALIZING",
     });
-    // Phase 8: explicitly supplied provider args must survive BOTH deliveries,
+    // Explicitly supplied provider args must survive both deliveries,
     // including the one after the daemon crash/restart.
     seed.updateSession(s.id, { adapterArgs: ["--yolo", "--model", "kept-model"] });
     seed.close();

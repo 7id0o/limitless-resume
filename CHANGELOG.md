@@ -2,6 +2,14 @@
 
 All notable changes are recorded here. The project follows semantic versioning for its public CLI and desktop UI.
 
+## 1.0.0-rc.4 — 2026-12-24
+
+### Changed
+
+- The desktop UI uses one flat design: muted blue accent, plain text buttons, no icons, no gradients or shadows. Spacing is tighter and empty filler space is removed.
+- README screenshots are recaptured with the new UI.
+- Removed internal test result logs, old release draft files and generated Tauri schema files from the repository.
+
 ## 1.0.0-rc.3 — 2026-12-24
 
 ### Added
@@ -21,7 +29,6 @@ All notable changes are recorded here. The project follows semantic versioning f
 ### Verification
 
 - Added tests for prefix argument forwarding, global flag hoisting, per-window message storage and precedence, and the new timing default.
-- Full test results and release artifacts are recorded in `docs/TEST_RESULTS.md`.
 
 ## 1.0.0-rc.2 — 2026-12-22
 
@@ -144,12 +151,7 @@ All notable changes are recorded here. The project follows semantic versioning f
 
 - Focused UI, control-plane, argv and static-shell tests pass.
 - Backend and UI typechecks pass.
-- Full suite result is recorded in [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md).
 
 ### Known limitations
 
 See [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md). In particular: natural live-provider quota recovery is not universally proven; Claude live post-quota completion and Cursor/Copilot runtime behaviour remain unverified here; the Windows installer is unsigned.
-
-## Earlier history
-
-The project previously iterated through quota classification, durable resume-op coordination, daemon identity fencing, native terminal supervision and an initial desktop companion. That history is preserved in git commits rather than reconstructed here.

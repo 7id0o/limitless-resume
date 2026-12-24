@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Mock coding-agent CLI for tests (spec §16). Speaks the *shape* of the real
+ * Mock coding-agent CLI for tests. Speaks the *shape* of the real
  * provider CLIs:
  *
  *   codex : codex exec [--json] [--skip-git-repo-check] [resume <id>] <prompt>
@@ -29,7 +29,7 @@
  * the process kept alive afterwards (the real TUI stays open too), proving the
  * supervisor classifies the quota live while the agent is still running.
  *
- * quota-twice lifecycle (release-blocker §4): fresh call → quota window 1 →
+ * quota-twice lifecycle: fresh call → quota window 1 →
  * resume → quota window 2 → resume → completion. The session file counts
  * accepted turns ("turns"), incremented by saveSession() on every call.
  * Session identity is durably kept in <workspace>/.limitless-mock-sessions/<provider>.json

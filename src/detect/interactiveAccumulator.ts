@@ -321,7 +321,7 @@ export class InteractiveEventAccumulator {
   }
 
   private rememberRecent(p: PendingInterruption, resetAtMs?: number): void {
-    // One bounded enrichment window per logical interruption. A genuinely new
+    // One bounded enrichment window per logical interruption. A new
     // quota window starts after a resume; reset-association enrichment only
     // amends the event that was just emitted.
     this.recentInterruption = {

@@ -1,5 +1,5 @@
 /**
- * UI shell regression tests (Phase 5b/6 hardening):
+ * UI shell regression tests:
  *   - real bundle is served (never an index.html masquerading as an asset)
  *   - missing assets 404; SPA fallback only for navigation paths
  *   - nonce → cookie exchange; single-use enforcement; expiry

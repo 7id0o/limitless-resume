@@ -8,6 +8,7 @@ coverage/
 .dist-build.lock
 .dist-build.stamp
 desktop/tauri/src-tauri/target/
+desktop/tauri/src-tauri/gen/
 
 # Local tool state
 .freebuff/

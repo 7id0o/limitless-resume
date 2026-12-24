@@ -4,7 +4,7 @@
 
 LIMITLESS RESUME is a local-first supervisor for native coding-agent terminals. It watches an agent you already use, recognises a genuine usage-limit interruption, waits for availability to return, and continues the **same provider conversation** through the provider's documented CLI.
 
-It does not bypass quotas, rotate accounts, read credentials, approve tools, or pretend that every provider has the same recovery guarantees.
+It does not bypass quotas, rotate accounts, read credentials, approve tools, or claim that every provider has the same recovery guarantees.
 
 ```bash
 limitless codex                 # native Codex TUI, supervised
@@ -54,7 +54,7 @@ LIMITLESS RESUME persists the exact conversation identity and a durable wake pla
 3. **Wait** — a single local timer. No polling, no provider traffic, no quota consumed.
 4. **Re-validate** — ownership, cancellation, workspace continuity, retry/window/runtime budgets and the delivery policy are checked again.
 5. **Continue** — the exact conversation is resumed through the provider's documented command. A durable resume-op ledger makes delivery at-most-once: an unconfirmed send is never silently repeated.
-6. **Stop honestly** — authentication, billing, approvals, ambiguous identity, context limits and exhausted budgets park the session for a human.
+6. **Stop on blockers** — authentication, billing, approvals, ambiguous identity, context limits and exhausted budgets park the session for a human.
 
 A provider reset timestamp is used when the provider supplied one. When it did not, a bounded check may be scheduled and is labelled **estimated** — never presented as a provider-confirmed reset.
 
@@ -117,7 +117,7 @@ Or install the packed package:
 
 ```bash
 npm pack
-npm install -g ./limitless-resume-1.0.0-rc.3.tgz
+npm install -g ./limitless-resume-1.0.0-rc.4.tgz
 ```
 
 ## Start supervising
@@ -214,7 +214,7 @@ Outputs:
 
 ```
 desktop/tauri/src-tauri/target/release/limitless-resume-ui.exe
-desktop/tauri/src-tauri/target/release/bundle/nsis/Limitless Resume UI_1.0.0-rc.3_x64-setup.exe
+desktop/tauri/src-tauri/target/release/bundle/nsis/Limitless Resume UI_1.0.0-rc.4_x64-setup.exe
 ```
 
 The installer is per-user and **unsigned** in this repository. SmartScreen or endpoint protection may warn. Release builds should be signed in CI; never disable security software to work around a warning.

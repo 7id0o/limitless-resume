@@ -4,7 +4,7 @@ export interface SessionStatus {
   /** A verified agent child process exists right now. */
   agentRunning: boolean;
   childPid?: number;
-  /** Automatic continuation is genuinely possible with current policy. */
+  /** Automatic continuation is possible with current policy. */
   recoveryArmed: boolean;
   readiness?: "armed" | "waiting-original-tui" | "agent-running" | "quota-wait" | "needs-action" | "terminal";
   recoveryNote: string;

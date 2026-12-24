@@ -1,7 +1,7 @@
 import type { ResetBasis } from "../core/types.ts";
 
 /**
- * Reset-time parser (spec §6).
+ * Reset-time parser.
  * Only produces a resolvable timestamp when enough evidence exists; ambiguous
  * inputs are surfaced via `assumption` and the caller decides policy.
  */

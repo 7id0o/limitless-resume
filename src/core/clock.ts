@@ -13,7 +13,7 @@ export class RealClock implements Clock {
 }
 
 /**
- * Controllable fake clock for tests (spec §16 Test 15): jump multi-hour waits in
+ * Controllable fake clock for tests: jump multi-hour waits in
  * microseconds without sleeping. Timers fire in scheduled order at the virtual instant.
  */
 export class FakeClock implements Clock {

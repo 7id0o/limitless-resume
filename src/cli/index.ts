@@ -81,13 +81,13 @@ function warnOnShortUnattendedBudget(config: AppConfig, budgetMs?: number): void
   if (capMs >= DEFAULT_UNATTENDED_MAX_MS) return;
   const source = budgetMs !== undefined ? "This run's --budget-ms" : "The configured local supervision cap";
   if (capMs <= 0) {
-    console.error("⚠ The local supervision cap is DISABLED (0). Provider quotas, approvals and retry/window limits still apply, but there is no local runtime ceiling. Set a positive cap unless that is deliberate.");
+    console.error("⚠ The local supervision cap is DISABLED (0). Provider quotas, approvals and retry/window limits still apply, but there is no local runtime ceiling. Set a positive cap unless you mean it.");
     return;
   }
   console.error(
     `⚠ ${source} is ${(capMs / 3_600_000).toFixed(1)}h, below the ${DEFAULT_UNATTENDED_MAX_MS / 3_600_000}h standard. ` +
     "A multi-day provider quota window can outlive it. Limitless will warn at the quota wait and will NOT extend it without your authorization; " +
-    "use `--cover-reset` or the long-running cap in Settings for a deliberately longer policy.",
+    "use `--cover-reset` or the long-running cap in Settings for a longer policy.",
   );
 }
 
@@ -95,7 +95,7 @@ function warnOnBypassFlags(adapterArgs: string[]): void {
   if (adapterArgs.some(a => BYPASS_FLAGS.has(a.replace(/=.*$/, "")))) {
     console.error(
       "⚠ Effective permission mode: approvals and sandboxing are BYPASSED (an explicitly supplied provider bypass flag was detected). " +
-      "Use only in an environment you have deliberately isolated.");
+      "Use only in an isolated environment.");
   }
 }
 
@@ -106,7 +106,7 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
   const configPath = (cmdOpts as { config?: string }).config ?? (program.opts().config as string | undefined);
   const load = loadConfig(configPath);
   const config: AppConfig = { ...load.config };
-  // Release-blocker: the INTERNAL detached re-exec flag must never grant the
+  // The internal detached re-exec flag must never grant the
   // power to auto-resume. Only the user's saved setting (persisted in the
   // config file the detached child re-loads) or an explicit `--auto-resume`
   // override decides.
@@ -141,7 +141,7 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
   if (!cmdOpts.detachedInternal) warnOnShortUnattendedBudget(config, spec.budgetMs);
 
   if (cmdOpts.detach && !cmdOpts.detachedInternal) {
-    // Detached input validation (audit §4): the detached supervisor runs
+    // Detached input validation: the detached supervisor runs
     // HEADLESS with stdin disconnected — without a prompt (or an attached
     // conversation ref) the agent would be launched with no assignment.
     // Fail loudly HERE (before a detached daemon is spawned) with a useful
@@ -504,7 +504,7 @@ export function buildProgram(): Command {
       await runAction(provider, cmdOpts as RunOpts, forwarded, program);
     });
 
-  /* ---------------- provider shortcuts (Phase 2.3) ---------------- */
+  /* ---------------- provider shortcuts ---------------- */
   for (const id of PROVIDER_IDS) {
     program
       .command(id)
@@ -743,7 +743,7 @@ export function buildProgram(): Command {
 
   program.command("pause <id>").description("pause supervision (wake timer cancelled; a running agent is stopped and verified)").action(async (id: string) => {
     const { config } = loadConfig(program.opts().config);
-    // Control-plane writes MUST open writable (§1.4 semantics): the pause flag
+    // Control-plane writes MUST open writable: the pause flag
     // plus the effort/result path is persisted before, during and after.
     const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile);
     const outcome = await controlSession(store, findSessionId(store, id), "pause", config);
@@ -762,7 +762,7 @@ export function buildProgram(): Command {
       store.close();
 
       const daemon = daemonStatus(config);
-      // --once (release-blocker): a REAL handoff, not a report of one.
+      // --once: a real handoff, not a report of one.
       if (opts.once) {
         const hStore = loadOrCreateStore(stateFile);
         const out = onceHandoff(hStore, sid, { daemonRunning: daemon.running, daemonPid: daemon.running ? daemon.pid : undefined });
@@ -802,10 +802,10 @@ export function buildProgram(): Command {
 
   program.command("stop <id>").description("stop/cancel supervision of a session (verified alias of cancel)").action(async (id: string) => {
     const { config } = loadConfig(program.opts().config);
-    // Release-blocker: stop MUST be the same authoritative, verified control
+    // Stop must be the same authoritative, verified control
     // operation as cancel — same channel, same tree-kill verification, same
-    // truthful exit code. No direct DB-only shortcut.
-    // Control-plane writes MUST open writable (§1.4 semantics): the stop
+    // real exit code. No direct DB-only shortcut.
+    // Control-plane writes MUST open writable: the stop
     // request is a control_requests row + audit trail — read-only is wrong for
     // a verified control operation by definition.
     const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile);
@@ -817,7 +817,7 @@ export function buildProgram(): Command {
 
   program.command("cancel <id>").description("cancel a session permanently (owned child is tree-terminated and verified)").action(async (id: string) => {
     const { config } = loadConfig(program.opts().config);
-    // Control-plane writes MUST open writable (§1.4 semantics).
+    // Control-plane writes MUST open writable.
     const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile);
     const outcome = await controlSession(store, findSessionId(store, id), "cancel", config);
     store.close();
@@ -835,7 +835,7 @@ export function buildProgram(): Command {
     store.close();
   });
 
-  /* ---------------- background daemon (Phase 3) ---------------- */
+  /* ---------------- background daemon ---------------- */
   const daemonCmd = program.command("daemon").description("background supervisor lifecycle");
   daemonCmd.command("start")
     .description("start the background supervisor (restores orphaned sessions)")
@@ -959,7 +959,7 @@ export function buildProgram(): Command {
       await runDaemonInternal(config, log, stateFile, { configPath: program.opts().config });
     });
 
-  /* ---------------- first-time setup (Phase 2.2) ---------------- */
+  /* ---------------- first-time setup ---------------- */
   program.command("setup")
     .description("guided first-time setup: detect providers, init config and database, choose preferences")
     .action(async () => {
@@ -1314,7 +1314,7 @@ function findSessionId(store: { findSessions(): Array<{ id: string }> }, prefix:
 }
 
 /**
- * Cross-process session control (Phase 2): a CLI process must never treat a DB
+ * Cross-process session control: a CLI process must never treat a DB
  * write as "cancelled"/"paused". When a live supervisor in ANOTHER process
  * owns the session, the request rides the control_requests channel and the
  * CLI reports the OWNER's VERIFIED outcome (child tree termination included).
@@ -1322,8 +1322,7 @@ function findSessionId(store: { findSessions(): Array<{ id: string }> }, prefix:
  * supervised child. Never claims success without real effect.
  */
 /**
- * One-shot daemon handoff for `resume <id> --once` (release-blocker: the old
- * code REPORTED a daemon handoff without creating any wake/handoff request).
+ * One-shot daemon handoff for `resume <id> --once`.
  * The decision function is pure so tests can pin every branch.
  */
 export function onceHandoff(
@@ -1434,7 +1433,7 @@ async function controlSession(
   }
   // No live external owner: tear down any stray child the dead supervisor left
   // behind FIRST (verified), then apply the state through the same manager
-  // methods used by the verified paths — their failures propagate honestly.
+  // methods used by the verified paths — their failures propagate.
   if (rec.detachPid && rec.detachPid !== process.pid && isPidAlive(rec.detachPid)) {
     const r = await killTreePid(rec.detachPid, 5_000);
     if (!r.killed) return { ok: false, detail: `previous child pid ${rec.detachPid} survived termination: ${r.detail}` };
@@ -1457,7 +1456,6 @@ async function controlSession(
  * Program-level options (--config, --state-file, --auto-resume, --reopen-tui)
  * must work in ANY position: after a subcommand too (a detached child
  * re-executes with them appended). Hoist them to the front before parsing
- * (spec §1.2 fix).
  */
 export function hoistGlobals(argv: string[]): string[] {
   // The bin entry passes the full process.argv (node + script first); keep
@@ -1504,7 +1502,7 @@ export async function main(argv: string[]): Promise<void> {
   try {
     await program.parseAsync(argv);
   } catch (e) {
-    // Friendly top-level errors (spec §2.4): correction guidance over stack traces.
+    // Friendly top-level errors: correction guidance over stack traces.
     const msg = e instanceof Error ? e.message : String(e);
     if (/option: --workspace/i.test(msg)) { console.error("Error: --workspace needs a directory path, e.g. limitless run --provider codex -w C:\\projects\\my-app"); }
     else if (/unknown command/i.test(msg)) { console.error(`Error: ${msg}\nTry: limitless --help (or limitless setup to get started)`); }

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { api, type Health } from "../api";
-import { Icon, PageHeader, errorText, useUI } from "../shared";
+import { PageHeader, errorText, useUI } from "../shared";
 import type { Theme } from "../theme";
 import type { Nav } from "../app";
 
@@ -107,7 +107,7 @@ export function Settings(props: { theme: Theme; setTheme: (t: Theme) => void; na
 
   return (
     <div class="page settings-page">
-      <PageHeader title="Settings" subtitle="Changes apply right away." />
+      <PageHeader title="Settings" />
 
       <div class="settings-layout">
         <nav class="settings-nav" aria-label="Settings sections">
@@ -159,8 +159,8 @@ export function Settings(props: { theme: Theme; setTheme: (t: Theme) => void; na
             </label>
             <SettingRow title="Appearance" note="Remembered on this computer." control={
               <div class="inline-toggle">
-                <button class={"btn sm" + (props.theme === "dark" ? " selected" : "")} onClick={() => props.setTheme("dark")}><Icon name="moon" size={13} />Dark</button>
-                <button class={"btn sm" + (props.theme === "light" ? " selected" : "")} onClick={() => props.setTheme("light")}><Icon name="sun" size={13} />Light</button>
+                <button class={"btn sm" + (props.theme === "dark" ? " selected" : "")} onClick={() => props.setTheme("dark")}>Dark</button>
+                <button class={"btn sm" + (props.theme === "light" ? " selected" : "")} onClick={() => props.setTheme("light")}>Light</button>
               </div>
             } />
           </SettingsSection>
@@ -180,7 +180,6 @@ export function Settings(props: { theme: Theme; setTheme: (t: Theme) => void; na
           <details class="settings-section settings-advanced" id="advanced">
             <summary>
               <div><b>Advanced settings</b><span>Retries, idle handoff, safety modes, local time limits, logging</span></div>
-              <Icon name="chevron" size={16} />
             </summary>
             <div class="card settings-card">
               <div class="setting-grid">
@@ -237,9 +236,9 @@ export function Settings(props: { theme: Theme; setTheme: (t: Theme) => void; na
 
           <SettingsSection id="system" title="System" note="Check agents, recent actions, and support details.">
             <div class="system-links">
-              <button class="btn" onClick={() => props.nav("providers")}><Icon name="providers" size={14} />Providers</button>
-              <button class="btn" onClick={() => props.nav("activity")}><Icon name="activity" size={14} />Activity</button>
-              <button class="btn" onClick={() => props.nav("diagnostics")}><Icon name="diagnostics" size={14} />Diagnostics</button>
+              <button class="btn" onClick={() => props.nav("providers")}>Providers</button>
+              <button class="btn" onClick={() => props.nav("activity")}>Activity</button>
+              <button class="btn" onClick={() => props.nav("diagnostics")}>Diagnostics</button>
             </div>
             <dl class="facts">
               <dt>Version</dt><dd>{health?.version ?? "unknown"}</dd>
@@ -248,9 +247,9 @@ export function Settings(props: { theme: Theme; setTheme: (t: Theme) => void; na
               <dt>State database</dt><dd class="mono">{health?.statePath ?? "—"}</dd>
             </dl>
             <div class="about-actions">
-              <a class="btn" href="https://github.com/7id0o/limitless-resume" target="_blank" rel="noreferrer"><Icon name="external" size={13} />Repository</a>
-              <a class="btn" href="https://github.com/7id0o/limitless-resume/blob/main/docs/FAQ.md" target="_blank" rel="noreferrer"><Icon name="external" size={13} />FAQ</a>
-              <a class="btn" href="https://github.com/7id0o/limitless-resume/blob/main/docs/TROUBLESHOOTING.md" target="_blank" rel="noreferrer"><Icon name="external" size={13} />Troubleshooting</a>
+              <a class="btn" href="https://github.com/7id0o/limitless-resume" target="_blank" rel="noreferrer">Repository</a>
+              <a class="btn" href="https://github.com/7id0o/limitless-resume/blob/main/docs/FAQ.md" target="_blank" rel="noreferrer">FAQ</a>
+              <a class="btn" href="https://github.com/7id0o/limitless-resume/blob/main/docs/TROUBLESHOOTING.md" target="_blank" rel="noreferrer">Troubleshooting</a>
             </div>
           </SettingsSection>
         </div>
@@ -292,7 +291,7 @@ function ContinuationField(props: { value: string; onSave: (value: string) => vo
         <code>{effective}</code>
         {dirty
           ? <button class="btn sm primary" onClick={() => props.onSave(clean)}>Save message</button>
-          : <span class="saved-note"><Icon name="check" size={12} />Saved</span>}
+          : <span class="saved-note">Saved</span>}
       </div>
     </div>
   );

@@ -8,7 +8,7 @@ import { extractStructured, splitStructuredSegments, stripStructuredSegments } f
 import { drainStreamBuffer, Utf8ChunkDecoder } from "../../src/supervisor/streamBuffer.ts";
 import { parseResetTime } from "../../src/time/resetTime.ts";
 
-describe("quota classification (§1.7)", () => {
+describe("quota classification", () => {
   // Real-world regression (live codex 0.163.0 on Windows): pipe redirection
   // strips every newline, so `exec --json` output arrives as one glued blob
   // with stderr text in front. The thread.started object inside it MUST still
@@ -225,7 +225,7 @@ describe("quota classification (§1.7)", () => {
   });
 });
 
-describe("stream reconstruction (§1.5 / Test I)", () => {
+describe("stream reconstruction", () => {
   it("handles CRLF line endings", () => {
     expect(drainStreamBuffer("a\r\nb\r\n")).toEqual({ lines: ["a", "b"], rest: "" });
   });

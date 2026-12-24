@@ -7,7 +7,7 @@ import type { ProviderId } from "../../src/detect/rules.ts";
  * Provider contract checks against the CLIs actually installed on this machine.
  * These are read-only: version probes and session LISTING only. No prompt is
  * sent to a provider and no quota is spent. If a CLI is absent the test skips
- * with an explicit reason instead of pretending to verify it.
+ * with an explicit reason instead of claiming to verify it.
  */
 
 describe("installed primary provider contracts", () => {

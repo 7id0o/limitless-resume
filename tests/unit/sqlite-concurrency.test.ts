@@ -1,5 +1,5 @@
 /**
- * Final-stabilization §1/§2 regressions: SQLite transaction-rollback safety,
+ * Final-stabilization regressions: SQLite transaction-rollback safety,
  * bounded contention handling, and fenced ownership claims (the exact failure
  * class of the production crash: Store.heartbeat → "database is locked").
  */
@@ -135,7 +135,7 @@ describe("SQLite busy handling", () => {
   });
 });
 
-/* ============ §1.5 — fenced, atomic ownership ============ */
+/* ============ fenced, atomic ownership ============ */
 
 describe("ownership claims are fenced and atomic", () => {
   it("claim succeeds when unowned; release removes only OUR OWN row", () => {
@@ -169,15 +169,14 @@ describe("ownership claims are fenced and atomic", () => {
     // pid, a foreign token proves the writer was a previous incarnation of
     // this pid — an OS pid never has two live owners, so the writer is dead
     // with certainty and a fresh heartbeat written by it must NOT veto the
-    // claim (release-blocker policy: only a demonstrably LIVE process is
-    // never contested; the live pid here is THIS claimant).
+    // claim; the live pid here is this claimant.
     expect(A.claimSession(s.id, { heartbeatMs: 15_000 })).toBe(true);
     expect(A.lastClaimResult?.verdict).toBe("owner-dead-same-pid");
     expect(A.ownerInfo(s.id)!.pid).toBe(process.pid);
     A.close();
   });
 
-  it("a LIVE owner with an artificially STALE heartbeat is NEVER taken over (release-blocker)", () => {
+  it("a live owner with a stale heartbeat is never taken over", () => {
     const child = spawn(process.execPath, ["-e", "setInterval(()=>{},1000);"], { stdio: "ignore" });
     spawnedPids.push(child.pid!);
     const A = new Store(file);
@@ -233,7 +232,7 @@ describe("ownership claims are fenced and atomic", () => {
   });
 });
 
-/* ============ §1.4 — read-only semantics ============ */
+/* ============ read-only semantics ============ */
 
 describe("read-only stores have defined semantics", () => {
   it("created-once schema: a readOnly connection reads and REFUSES writes with an actionable error", () => {

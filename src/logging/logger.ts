@@ -5,7 +5,7 @@ import type { Logger } from "../core/types.ts";
 type Level = "debug" | "info" | "warn" | "error";
 const ORDER: Record<Level, number> = { debug: 10, info: 20, warn: 30, error: 40 };
 
-const ROTATE_BYTES = 5 * 1024 * 1024;   // 5 MB per file (spec Phase 8)
+const ROTATE_BYTES = 5 * 1024 * 1024;   // 5 MB per file
 const MAX_BACKUPS = 2;                   // file, .1, .2 then overwrite oldest
 
 export interface LoggerOptions {
@@ -15,7 +15,7 @@ export interface LoggerOptions {
   timestamps?: boolean;
 }
 
-/** Secret-shaped values, redacted wherever they appear (spec Phase 8). */
+/** Secret-shaped values, redacted wherever they appear. */
 const SECRET_VALUE_PATTERNS: RegExp[] = [
   /\bsk-[A-Za-z0-9_-]{12,}\b/g,
   /\bsk-ant-[A-Za-z0-9_-]{12,}\b/g,

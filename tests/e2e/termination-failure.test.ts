@@ -1,5 +1,5 @@
 /**
- * Release-blocker regression (audit defect 7): a child that SURVIVES forced
+ * Regression test for audit defect 7: a child that survives forced
  * termination must NEVER yield a "verified cancelled" outcome — not in the DB,
  * not in the control channel. The tree-kill is mocked to a verified failure so
  * the coherence rules are exercised on the real execution path.
