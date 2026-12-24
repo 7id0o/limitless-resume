@@ -57,7 +57,10 @@ export class CursorAdapter implements ProviderAdapter {
         last = `not found: ${String(e)}`;
       }
     }
-    return { available: false, detail: last || "cursor-agent not found" };
+    // A shell error such as "'agent' is not recognized" is normalised so the
+    // provider list reads as a missing binary instead of raw cmd output.
+    const detail = /is not recognized|command not found/i.test(last) ? "cursor-agent is not on PATH" : last;
+    return { available: false, detail: detail || "cursor-agent not found" };
   }
 
   launch(opts: LaunchOptions): LaunchSpec {

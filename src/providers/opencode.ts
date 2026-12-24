@@ -6,7 +6,11 @@ import { mergeAdapterArgs } from "./argv.ts";
 
 /**
  * OpenCode adapter (SST / opencode.ai).
- * Verified against opencode 1.19.6 (2026-11-19):
+ * Verified against opencode 1.19.6 (2026-11-19) and re-checked against the
+ * installed opencode 2.4.5 help (2026-12-24). Version 2 keeps the same
+ * interface this adapter uses and the same JSONL envelope
+ * (`{type, timestamp, sessionID, ...}` with step_start/step_finish/text/
+ * tool_use/error), so no argv or parser change was needed:
  *   opencode run --format json "<prompt>"     — NDJSON events, one per line
  *   opencode run --session <ses_id> "<msg>"   — resume the EXACT session
  *   opencode session list --format json       — exact ids for the workspace
@@ -15,6 +19,10 @@ import { mergeAdapterArgs } from "./argv.ts";
  * TUI identity: a fresh interactive TUI does not emit that JSON envelope; this
  * adapter therefore does not claim automatic continuation while a TUI stays
  * open. `--session <id>` can reopen a previously identified conversation.
+ * Version 2 note: `--session <id>` CREATES the session when the id is unknown,
+ * so a stale id can start a new conversation instead of failing. `listSessions`
+ * exposes the exact ids for that check; the supervisor does not select a
+ * conversation from a listing.
  *
  * Quota: OpenCode surfaces provider errors through structured `error` events or
  * plain text. The shared versioned rules remain the fallback; no provider
@@ -28,7 +36,7 @@ function bin(over?: string): string { return over ?? "opencode"; }
 export class OpenCodeAdapter implements ProviderAdapter {
   id = "opencode" as const;
   displayName = "OpenCode";
-  verifiedAgainstVersion = "1.19.6";
+  verifiedAgainstVersion = "2.4.5";
   capabilities: ProviderCapabilities = {
     nonInteractive: true,
     interactivePty: true,

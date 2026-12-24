@@ -91,6 +91,20 @@ function warnOnShortUnattendedBudget(config: AppConfig, budgetMs?: number): void
   );
 }
 
+/**
+ * Report a CLI version that differs from the adapter's verified baseline.
+ * A newer CLI can add, rename or drop flags, so the installed version is shown
+ * beside the baseline instead of being silently presented as verified.
+ */
+function versionDriftNote(installed: string, verified: string): string | undefined {
+  const parse = (v: string) => /(\d+)(?:\.(\d+))?/.exec(v);
+  const a = parse(installed);
+  const b = parse(verified);
+  if (!a || !b) return undefined;
+  if (a[1] === b[1] && a[2] === b[2]) return undefined;
+  return `installed ${installed} differs from the verified baseline ${verified}; automatic recovery was not proven on this version`;
+}
+
 function warnOnBypassFlags(adapterArgs: string[]): void {
   if (adapterArgs.some(a => BYPASS_FLAGS.has(a.replace(/=.*$/, "")))) {
     console.error(
@@ -1233,6 +1247,10 @@ export function buildProgram(): Command {
       const version = p.available ? `installed ${p.version ?? "unknown version"}` : "not installed here";
       console.log(`${a.displayName} [${a.id}] — ${version} (adapter verified against ${a.verifiedAgainstVersion})`);
       if (!p.available && p.detail) console.log(`  ! ${p.detail}`);
+      if (p.available && p.version) {
+        const drift = versionDriftNote(p.version, a.verifiedAgainstVersion);
+        if (drift) console.log(`  ! ${drift}`);
+      }
       if (m) {
         for (const k of CAPABILITY_KEYS) {
           console.log(`  ${CAPABILITY_LABELS[k].padEnd(30)} ${m.capabilities[k]}`);

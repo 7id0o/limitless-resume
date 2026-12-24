@@ -14,14 +14,14 @@ Status meanings:
 
 The source of truth is `src/providers/capabilities.ts`. Run `limitless providers` or open **Providers** in the desktop UI.
 
-## Matrix (evidence gathered 2026-11-19)
+## Matrix (evidence gathered 2026-11-19 to 2026-12-24)
 
 | Provider | Installed here | Interactive | Headless | Exact ID | Exact resume | Resume after exit | Resume while TUI open | Multi-window |
 |---|---|---|---|---|---|---|---|---|
-| Codex CLI 0.170.0 | Yes | Supported | Supported | Supported | Supported | Supported | Limited | Supported |
+| Codex CLI 0.180.0 | Yes | Supported | Supported | Supported | Supported | Supported | Limited | Supported |
 | Claude Code 2.1.263 | Yes | Supported | Supported | Supported | Supported | Not verified | Limited | Not verified |
 | Gemini CLI 0.70.0 | Yes | Supported | Supported | Supported | Limited (index) | Limited | Unavailable | Supported |
-| OpenCode 1.19.6 | Yes | Supported | Supported | Headless only | Limited | Limited | Unavailable | Limited |
+| OpenCode 2.4.5 | Yes | Supported | Supported | Headless only | Limited | Limited | Unavailable | Limited |
 | Cursor CLI | No | Not verified | Not verified | Not verified | Not verified | Not verified | Unavailable | Not verified |
 | Copilot CLI | No | Not verified | Not verified | Not verified | Not verified | Not verified | Unavailable | Not verified |
 | Aider | No | Limited | Limited | Unavailable | Unavailable | Unavailable | Unavailable | Unavailable |
@@ -40,6 +40,8 @@ Verified:
 - headless `codex exec resume <thread-id>` and structured thread identity;
 - argument preservation.
 
+Re-checked on 0.180.0 (2026-12-24): `exec --json`, `--skip-git-repo-check`, `exec resume <id> <prompt>` and `queue --thread --message` are all still in the help output. No live recovery was re-run on 0.180.0.
+
 Not claimed:
 
 - a natural live provider quota reset during this productization round;
@@ -51,7 +53,8 @@ Verified at zero provider cost:
 
 - `--resume <session-id>` flag shape against 2.1.263, rejected before a billable turn;
 - stream-json `session_id` capture and result/usage-limit handling in contract tests;
-- argument preservation.
+- argument preservation;
+- help surface re-checked on 2.1.263 (2026-12-24).
 
 Not verified:
 
@@ -70,6 +73,7 @@ Limitations:
 
 - `--resume` accepts an index, not a UUID on both 0.53.1 and 0.70.0. `latest` is never used.
 - Exact-index live recovery was proven on 0.53.1; it was not re-proven on 0.70.0 during this gate, so treat 0.70.0 live recovery as interface-compatible but pending evidence.
+- 0.70.0 re-checked on 2026-12-24: the flags above are present and `--list-sessions` exits 0 in a clean folder.
 - A completed resume can recreate the session file and remove it from `--list-sessions`, so a later automatic resume may park.
 - Workspace trust is not bypassed automatically. Configure `--skip-trust` explicitly for headless use if appropriate.
 - Free-tier quotas are small and model routing may not match the requested quota bucket.
@@ -80,12 +84,14 @@ Verified:
 
 - installed 1.19.6 help surfaces for `run --format json`, `--session`, and `session list --format json`;
 - a real read-only session listing returned exact `ses_…` IDs;
-- contract tests for launch/resume argv, session-ID capture, error classification and argument forwarding.
+- contract tests for launch/resume argv, session-ID capture, error classification and argument forwarding;
+- 2.4.5 re-check (2026-12-24): the same flags are present, the TUI still accepts `--session`/`--prompt`, and `session list --format json` still returns exact `ses_…` IDs with `title`, `updated` and `directory`. Upstream documents the same JSONL envelope as 1.x (`type`, `timestamp`, `sessionID`).
 
 Limitations:
 
 - a fresh TUI does not expose the JSONL envelope, so its exact ID is unknown. The supervisor refuses to list-and-guess.
 - exactly one live post-quota continuation was not run, because that would spend provider quota.
+- 2.x `--session <id>` creates the session when the id is unknown, so a stale id can start a new conversation instead of failing. Check a session listing before trusting a continuation.
 
 ### Cursor CLI
 
@@ -96,6 +102,8 @@ GUI automation of the Cursor editor is out of scope.
 ### Copilot CLI
 
 The adapter uses documented `-p`, `--session-id <uuid>` and `--resume=<session-id>`. The CLI is not installed here; identity and continuation are `NOT VERIFIED`. It does not depend on an undocumented JSON schema.
+
+A `copilot` entry on PATH that does not answer `--version` (the VS Code shim is one) is reported as not installed, not as a working CLI.
 
 ### Aider and Goose
 

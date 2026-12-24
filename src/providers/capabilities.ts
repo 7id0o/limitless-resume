@@ -87,7 +87,7 @@ export const PROVIDER_MATRIX: Record<string, ProviderMatrixEntry> = {
     id: "codex",
     displayName: "OpenAI Codex CLI",
     tier: 1,
-    installedVersion: "0.170.0",
+    installedVersion: "0.180.0",
     verifiedAt: "2026-11-22",
     capabilities: {
       ...all("SUPPORTED"),
@@ -100,6 +100,7 @@ export const PROVIDER_MATRIX: Record<string, ProviderMatrixEntry> = {
       "Real Codex 0.170.0 TUI E2E re-run 2026-11-22: quota park -> wake -> reopen exact thread -> continuation against a local fake endpoint (no billing).",
       "Real SIGKILL daemon restart and two-window recovery: same conversation id, exactly one continuation per window, arguments preserved.",
       "Headless exact-session resume (`codex exec resume <id>`) and thread identity from structured JSONL.",
+      "Help surface re-checked on 0.180.0 (2026-12-24): `exec --json`, `--skip-git-repo-check`, `exec resume <id> <prompt>` and `queue --thread --message` are all still present. No live recovery was re-run on 0.180.0.",
     ],
     docsUrl: "https://learn.chatgpt.com/docs/cli/reference",
   },
@@ -123,6 +124,7 @@ export const PROVIDER_MATRIX: Record<string, ProviderMatrixEntry> = {
     evidence: [
       "Live `--resume` flag/schema probe with a nonexistent id (rejected before any API turn).",
       "Adapter contract tests cover launch, resume, structured session_id capture, result/usage-limit classification and argument preservation.",
+      "Help surface re-checked on 2.1.263 (2026-12-24): `-p/--print`, `--resume <session-id>`, `--session-id <uuid>` and `--output-format` are unchanged.",
     ],
     docsUrl: "https://code.claude.com/docs/en/cli-reference",
   },
@@ -153,6 +155,7 @@ export const PROVIDER_MATRIX: Record<string, ProviderMatrixEntry> = {
     evidence: [
       "Live post-reset daemon proof: wake -> exact-index resume -> COMPLETED with one confirmed resume operation.",
       "Real installed 0.53.1 session listing parsed by uuid; exact index required. 0.70.0 documents the same flags, but exact-index live recovery was not re-proven on 0.70.0.",
+      "0.70.0 re-checked (2026-12-24): `--session-id`, `--list-sessions` and `-r <index>` are present, and a real `--list-sessions` run in a clean folder exited 0.",
     ],
     docsUrl: "https://geminicli.com/docs/cli/tutorials/session-management/",
   },
@@ -160,7 +163,7 @@ export const PROVIDER_MATRIX: Record<string, ProviderMatrixEntry> = {
     id: "opencode",
     displayName: "OpenCode",
     tier: 1,
-    installedVersion: "1.19.6",
+    installedVersion: "2.4.5",
     verifiedAt: "2026-11-19",
     capabilities: {
       ...all("LIMITED"),
@@ -177,10 +180,12 @@ export const PROVIDER_MATRIX: Record<string, ProviderMatrixEntry> = {
       "`opencode run --format json` emits the exact session id on every event; the TUI does not, so a fresh interactive session has no id until it is exported/listed (never guessed).",
       "Exact resume uses `opencode run --session <ses_…>`; the argv and real session listing are verified, but no live post-quota continuation was run (would spend provider quota).",
       "Quota/reset classification relies on shared textual rules plus structured `error` events; no natural quota event was observed.",
+      "OpenCode 2.x `--session <id>` creates the session when the id is unknown, so a stale id can start a new conversation instead of failing; confirm identity with a session listing before trusting a continuation.",
     ],
     evidence: [
       "Installed OpenCode 1.19.6: `run --format json`, `--session`, `session list --format json` confirmed from help; real session listing returned exact `ses_…` ids.",
       "Contract tests cover launch/resume argv, session-id capture from JSONL, error classification, and argument forwarding.",
+      "OpenCode 2.4.5 re-checked (2026-12-24): the same flags are present, `session list --format json` still returns exact `ses_…` ids, and the TUI still accepts `--session`/`--prompt`; upstream documents the same JSONL envelope as 1.x. No live post-quota continuation was run.",
     ],
     docsUrl: "https://opencode.ai/docs/cli/commands/",
   },
@@ -213,6 +218,7 @@ export const PROVIDER_MATRIX: Record<string, ProviderMatrixEntry> = {
     },
     limitations: [
       "Copilot CLI is not installed here. The adapter uses documented `-p`, `--session-id <uuid>`, `--resume <session-id>` and plain-text output; live identity/continuation is NOT VERIFIED.",
+      "A `copilot` found on PATH that does not answer `--version` (for example the VS Code shim) is reported as not installed, not as a working CLI.",
       "JSON output exists, but its event schema is not documented as a stable contract for supervisor identity; the adapter does not depend on it.",
     ],
     evidence: [

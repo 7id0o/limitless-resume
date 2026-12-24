@@ -35,7 +35,7 @@ This document records what the current release does **not** claim. Absence of a 
 
 ### Gemini CLI
 
-- Exact resume is listing-index based; UUID resume is not available in 0.53.1. The adapter injects a launch UUID (`--session-id`) and resolves that UUID to its unique list index before resuming; it never falls back to `latest`.
+- Exact resume is listing-index based; UUID resume is not available in 0.70.0. The adapter injects a launch UUID (`--session-id`) and resolves that UUID to its unique list index before resuming; it never falls back to `latest`.
 - A completed resume can remove the session from `--list-sessions`, so a second automatic resume may park.
 - `--list-sessions` can block on summary generation under provider errors.
 - Workspace trust is not bypassed. Headless use may need an explicit `--skip-trust` or environment setting.
@@ -45,6 +45,7 @@ This document records what the current release does **not** claim. Absence of a 
 
 - A fresh TUI does not expose its `ses_…` ID. The supervisor does not list-and-guess.
 - Exact resume argv is verified, but a live post-quota continuation was not run.
+- From 2.x, `--session <id>` creates the session when the id is unknown, so a stale id can start a new conversation instead of failing.
 - A Windows npm shim can shadow the binary; the adapter resolves known locations and otherwise needs `providers.opencode.bin`.
 
 ### Cursor CLI and Copilot CLI
