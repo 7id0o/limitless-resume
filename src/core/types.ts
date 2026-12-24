@@ -182,6 +182,8 @@ export interface SessionRecord {
   archivedAtMs?: number;
   /** Per-session adapter argv (overriding provider defaults where they conflict). */
   adapterArgs?: string[];
+  /** Per-window continuation message; empty/undefined uses the global default. */
+  continuationMessage?: string;
   createdAtMs: number;
   updatedAtMs: number;
   history?: string[];       // capped recent audit summaries

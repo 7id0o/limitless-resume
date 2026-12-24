@@ -1,7 +1,7 @@
 import { useMemo, useState } from "preact/hooks";
 import { api, fmtDuration, fmtTime, type SessionRecord } from "../api";
 import {
-  EmptyState, Icon, ReadinessBadge, StateBadge, copyText, errorText,
+  EmptyState, Icon, StateBadge, copyText, errorText,
   modelFromArgs, projectName, providerGlyph, providerName, useUI,
 } from "../shared";
 import { filterSessions, isHistory, isRunning, TERMINAL, type DashboardFilter } from "../sessionView";
@@ -10,9 +10,7 @@ import type { Nav } from "../app";
 
 export const SESSION_FILTERS: Array<{ id: DashboardFilter; label: string }> = [
   { id: "all", label: "Active" },
-  { id: "running", label: "Running" },
-  { id: "waiting", label: "Waiting" },
-  { id: "needs", label: "Needs attention" },
+  { id: "needs", label: "Needs you" },
   { id: "history", label: "History" },
 ];
 
@@ -60,40 +58,32 @@ export function SessionExplorer(props: {
 
   return (
     <div class={"session-explorer" + (props.compact ? " compact" : "")}>
-      <div class="section-head">
-        <div>
-          <h2>Sessions</h2>
-          <p class="section-note">
-            {counts.running
-              ? `${counts.running} verified process${counts.running === 1 ? "" : "es"} running now.`
-              : "No verified agent process is running right now."}
-          </p>
+      <div class="explorer-toolbar">
+        <div class="filter-bar" role="tablist" aria-label="Session filters">
+          {SESSION_FILTERS.map(f => {
+            const count = countsFor(f.id);
+            return (
+              <button key={f.id} role="tab" aria-selected={filter === f.id}
+                class={"filter-btn" + (filter === f.id ? " active" : "")}
+                onClick={() => { setFilter(f.id); setSelected(new Set()); }}>
+                {f.label}{count > 0 && <span>{count}</span>}
+              </button>
+            );
+          })}
         </div>
-        <div class="search-field">
-          <Icon name="search" size={15} />
-          <input type="search" value={query} placeholder="Search provider, project, id…" aria-label="Search sessions"
-            onInput={e => setQuery((e.target as HTMLInputElement).value)} />
-          {query && <button aria-label="Clear search" onClick={() => setQuery("")}><Icon name="x" size={13} /></button>}
-        </div>
-      </div>
-
-      <div class="filter-bar" role="tablist" aria-label="Session filters">
-        {SESSION_FILTERS.map(f => {
-          const count = countsFor(f.id);
-          return (
-            <button key={f.id} role="tab" aria-selected={filter === f.id}
-              class={"filter-btn" + (filter === f.id ? " active" : "")}
-              onClick={() => { setFilter(f.id); setSelected(new Set()); }}>
-              {f.label}{count > 0 && <span>{count}</span>}
+        <div class="explorer-tools">
+          {filter === "history" && selectableHistory.length > 0 && (
+            <button class="btn sm" disabled={!selected.size} onClick={() => void archiveSelected()}>
+              <Icon name="archive" size={13} />Archive selected ({selected.size})
             </button>
-          );
-        })}
-        <span class="filter-spacer" />
-        {filter === "history" && selectableHistory.length > 0 && (
-          <button class="btn sm" disabled={!selected.size} onClick={() => void archiveSelected()}>
-            <Icon name="archive" size={13} />Archive selected ({selected.size})
-          </button>
-        )}
+          )}
+          <div class="search-field">
+            <Icon name="search" size={15} />
+            <input type="search" value={query} placeholder="Search sessions…" aria-label="Search sessions"
+              onInput={e => setQuery((e.target as HTMLInputElement).value)} />
+            {query && <button aria-label="Clear search" onClick={() => setQuery("")}><Icon name="x" size={13} /></button>}
+          </div>
+        </div>
       </div>
 
       {visible.length === 0 ? (
@@ -181,12 +171,11 @@ export function SessionRow(props: {
           <span class="session-sub">
             <span class="mono">{s.id.slice(0, 8)}</span>
             {model && <> · {model}</>}
-            {status?.agentRunning && <span class="process-live"><span class="pulse" />process {status.childPid ? `pid ${status.childPid}` : "running"}</span>}
+            {status?.agentRunning && <span class="process-live"><span class="pulse" />running{status.childPid ? ` · pid ${status.childPid}` : ""}</span>}
           </span>
         </span>
         <span class="session-state">
           <StateBadge state={s.state} />
-          {readiness && <ReadinessBadge readiness={readiness} />}
         </span>
         <span class="session-next">
           <span>{nextSummary(s, props.now)}</span>
@@ -223,21 +212,21 @@ function IconAction(props: {
 }
 
 export function nextSummary(s: SessionRecord, now: number): string {
-  if (s.status?.readiness === "waiting-original-tui") return "Waiting for the original TUI to exit";
+  if (s.status?.readiness === "waiting-original-tui") return "Waiting for the open window";
   if (s.state === "WAITING_FOR_RESET" && s.nextWakeAtMs) {
-    if (s.status && !s.status.recoveryArmed) return s.status.recoveryNote;
+    if (s.status && !s.status.recoveryArmed) return "Automatic resume needs a check";
     const left = s.nextWakeAtMs - now;
     if (left > 0) {
       const estimated = s.resetBasis === "conservative-policy" || s.status?.estimatedNextCheck;
-      return `${estimated ? "Estimated check" : "Continuation"} ${formatCountdown(left)}`;
+      return `${estimated ? "Next check" : "Continues"} ${formatCountdown(left)}`;
     }
     return "Ready to continue";
   }
-  if (s.state === "RUNNING") return "Agent is running normally";
+  if (s.state === "RUNNING") return "Agent is running";
   if (s.state === "PAUSED") return "Supervision stopped";
-  if (s.status?.needsUser) return s.status.recoveryNote;
+  if (s.status?.needsUser) return "Needs your input";
   if (s.state === "COMPLETED") return "Task completed";
-  if (s.state === "CANCELLED") return "Explicitly cancelled";
+  if (s.state === "CANCELLED") return "Cancelled";
   return s.stateReason ?? "No next action";
 }
 

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CodexAdapter } from "../../src/providers/codex.ts";
+import { CodexAdapter, splitExplicitCodexResume } from "../../src/providers/codex.ts";
 
 const THREAD_ID = "01a168b1-6194-7321-8872-ba890c0392fe";
 
@@ -81,6 +81,30 @@ describe("codex interactive resume argv", () => {
       prompt: "start here",
     });
     expect(spec.argv).toEqual(["codex", "--yolo", "start here"]);
+  });
+
+  it("supervises the exact command `codex --yolo --no-daemon resume <id>`", () => {
+    const parsed = splitExplicitCodexResume(["--yolo", "--no-daemon", "resume", THREAD_ID]);
+    expect(parsed.receivedResume).toBe(true);
+    expect(parsed.sessionRef).toBe(THREAD_ID);
+    expect(parsed.adapterArgs).toEqual(["--yolo", "--no-daemon"]);
+
+    // The persisted flags rebuild the user's native command with the explicit
+    // thread id placed once after the global flags.
+    const spec = new CodexAdapter().launch({
+      workspace: ws,
+      adapterArgs: parsed.adapterArgs,
+      mode: "interactive",
+      sessionRef: parsed.sessionRef,
+    });
+    expect(spec.argv).toEqual(["codex", "--yolo", "--no-daemon", "resume", THREAD_ID]);
+  });
+
+  it("reports a bare resume picker without an id", () => {
+    const parsed = splitExplicitCodexResume(["--yolo", "resume"]);
+    expect(parsed.receivedResume).toBe(true);
+    expect(parsed.sessionRef).toBeUndefined();
+    expect(parsed.adapterArgs).toEqual(["--yolo"]);
   });
 });
 

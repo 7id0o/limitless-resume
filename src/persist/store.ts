@@ -432,6 +432,7 @@ export class Store {
     add("satisfied_reset_at_ms", "INTEGER");
     add("resume_after_child_exit", "INTEGER NOT NULL DEFAULT 0");
     add("archived_at_ms", "INTEGER");
+    add("continuation_message", "TEXT");
     this.db.exec(`CREATE TABLE IF NOT EXISTS control_requests (
       id TEXT PRIMARY KEY,
       session_id TEXT NOT NULL,
@@ -591,7 +592,8 @@ export class Store {
           unattended_started_at_ms=?,
           resume_op_id=?, resume_op_state=?, last_error=?, master_argv=?,
           log_path=?, detach_pid=?, task_prompt=?, resume_count=?, updated_at_ms=?,
-          manual_wake=?, adapter_args=?, resume_after_child_exit=?, archived_at_ms=?
+          manual_wake=?, adapter_args=?, resume_after_child_exit=?, archived_at_ms=?,
+          continuation_message=?
          WHERE id=?`
       ).run(
         m.provider, m.providerVersion ?? null, m.displayName, m.sessionRef ?? null,
@@ -606,12 +608,39 @@ export class Store {
         m.adapterArgs === undefined ? null : JSON.stringify(m.adapterArgs),
         m.resumeAfterChildExit === true ? 1 : 0,
         m.archivedAtMs ?? null,
+        m.continuationMessage ?? null,
         id
       );
       return m;
     }, "updateSession");
     this.notifyChange();
     return merged;
+  }
+
+  /**
+   * Per-window continuation message override. Empty clears the override so
+   * the session falls back to the global `resume.continuationMessage` value.
+   * The message text is never copied into the audit trail.
+   */
+  setSessionContinuationMessage(id: string, message: string, actor = "user"): { ok: boolean; detail: string; message: string } {
+    if (!this.ensureOpen()) throw new Error("store closed");
+    if (typeof message !== "string") throw new Error("message must be text");
+    const rec = this.getSession(id);
+    if (!rec) throw new Error(`session not found: ${id}`);
+    if (rec.archivedAtMs) throw new Error("archived sessions are history only");
+    const clean = message.trim();
+    if (clean.length > 2000) throw new Error("message must be 2000 characters or fewer");
+    this.updateSession(id, { continuationMessage: clean || undefined });
+    this.audit(
+      "continuation-message",
+      `session=${id} actor=${actor} ${clean ? `custom message saved (${clean.length} chars)` : "custom message cleared; uses settings default"}`,
+      "user",
+    );
+    return {
+      ok: true,
+      detail: clean ? "Message for this window saved" : "Cleared — this window uses the default message",
+      message: clean,
+    };
   }
 
   /**
@@ -1120,6 +1149,7 @@ function rowToSession(row: Record<string, unknown>): SessionRecord & SessionReco
     resumeAfterChildExit: row.resume_after_child_exit === 1 || row.resume_after_child_exit === true,
     archivedAtMs: (row.archived_at_ms ?? undefined) as number | undefined,
     adapterArgs: parseJsonStringArray(row.adapter_args as string | null | undefined),
+    continuationMessage: (row.continuation_message ?? undefined) as string | undefined,
   };
 }
 

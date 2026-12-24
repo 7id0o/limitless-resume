@@ -8,7 +8,7 @@ export type IconName =
   | "overview" | "plus" | "providers" | "settings" | "search" | "sun" | "moon"
   | "terminal" | "folder" | "copy" | "archive" | "pause" | "play" | "stop"
   | "clock" | "activity" | "check" | "alert" | "chevron" | "external" | "x"
-  | "spark" | "database" | "shield" | "refresh" | "arrow-left" | "keyboard"
+  | "database" | "shield" | "refresh" | "arrow-left" | "keyboard"
   | "sessions" | "diagnostics" | "download";
 
 const PATHS: Record<IconName, JSX.Element> = {
@@ -33,7 +33,6 @@ const PATHS: Record<IconName, JSX.Element> = {
   chevron: <path d="m9 6 6 6-6 6" />,
   external: <><path d="M14 4h6v6M20 4l-9 9" /><path d="M18 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5" /></>,
   x: <path d="M6 6l12 12M18 6 6 18" />,
-  spark: <><path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z" /><path d="m19 16 .8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16Z" /></>,
   database: <><ellipse cx="12" cy="5" rx="8" ry="3" /><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6" /></>,
   shield: <><path d="M12 3 4 6v5c0 5 3.4 8.4 8 10 4.6-1.6 8-5 8-10V6l-8-3Z" /><path d="m9 12 2 2 4-4" /></>,
   refresh: <><path d="M20 11a8 8 0 1 0-2.3 6.7" /><path d="M20 4v7h-7" /></>,
@@ -69,27 +68,10 @@ export function PageHeader(props: { eyebrow?: string; title: string; subtitle?: 
   );
 }
 
-/**
- * Orbit mark used by empty states: an infinity path inside two drifting rings.
- * It is drawn with the same stroke weight as the icon set, so it reads as part
- * of the product rather than as decoration.
- */
-function OrbitArt() {
-  return (
-    <svg width="34" height="34" viewBox="0 0 40 40" fill="none" stroke="currentColor"
-      stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <ellipse cx="20" cy="20" rx="17" ry="9.5" opacity="0.28" transform="rotate(-24 20 20)" />
-      <ellipse cx="20" cy="20" rx="17" ry="9.5" opacity="0.16" transform="rotate(38 20 20)" />
-      <path d="M13.4 20c0-2.3 1.5-4 3.4-4 2.6 0 4.6 8 6.9 8 1.9 0 3.3-1.7 3.3-4s-1.4-4-3.3-4c-2.3 0-4.3 8-6.9 8-1.9 0-3.4-1.7-3.4-4Z" />
-      <circle cx="33.6" cy="12.4" r="1.6" fill="currentColor" stroke="none" />
-    </svg>
-  );
-}
-
 export function EmptyState(props: { icon?: IconName; title: string; children?: ComponentChildren; action?: ComponentChildren }) {
   return (
     <div class="empty-state">
-      <div class="empty-icon"><OrbitArt /></div>
+      <div class="empty-icon"><Icon name={props.icon ?? "terminal"} size={22} /></div>
       <b>{props.title}</b>
       {props.children && <div class="empty-copy">{props.children}</div>}
       {props.action}
@@ -143,10 +125,10 @@ const STATE_LABEL: Record<string, string> = {
   INITIALIZING: "Starting",
   RUNNING: "Running",
   RESUMING: "Resuming",
-  WAITING_FOR_RESET: "Quota wait",
+  WAITING_FOR_RESET: "Waiting",
   WAITING_FOR_USER: "Needs you",
-  PAUSED: "Stopped",
-  COMPLETED: "Completed",
+  PAUSED: "Paused",
+  COMPLETED: "Done",
   FAILED: "Failed",
   CANCELLED: "Cancelled",
   CHECKING_AVAILABILITY: "Checking",
@@ -169,10 +151,10 @@ export function ReadinessBadge(props: { readiness?: string; label?: string }) {
 export function readinessLabel(readiness: string): string {
   return ({
     "agent-running": "Agent running",
-    "waiting-original-tui": "Waiting for original TUI",
-    "quota-wait": "Quota wait",
-    "needs-action": "Needs action",
-    armed: "Recovery armed",
+    "waiting-original-tui": "Waiting for the open window",
+    "quota-wait": "Waiting",
+    "needs-action": "Needs a look",
+    armed: "Ready",
     terminal: "History",
   } as Record<string, string>)[readiness] ?? readiness;
 }

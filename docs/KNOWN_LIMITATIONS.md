@@ -5,7 +5,7 @@ This document records what the current release does **not** claim. Absence of a 
 ## Recovery semantics
 
 - **A reset without a provider timestamp is an estimate.** The conservative policy schedules a bounded check and stores `resetBasis=conservative-policy`. It never fabricates a provider-confirmed time.
-- **A provider can still report the limit at its stated reset.** The effective eligibility time includes `resumeSafetyMarginMs` and a one-time `postResetExtraDelayMs`.
+- **A provider can still report the limit at its stated reset.** The effective eligibility time includes a one-time `postResetExtraDelayMs` (default 60 seconds after the reset) and the optional `resumeSafetyMarginMs` (default 0).
 - **Exactly-once delivery is unattainable** with current provider interfaces. The implementation provides at-most-once plus reconciliation: an unconfirmed send is never automatically repeated.
 - **The first continuation is billable.** A wake necessarily makes a provider request. `requireVerifiedAvailability` defaults to true, but no provider can promise a zero-cost probe.
 - **A closed machine cannot wake.** Wake times persist, but execution resumes only after the OS and daemon are running again.

@@ -435,7 +435,7 @@ export function startControlPlane(
       return json(res, 200, { archived, rejected });
     }
 
-    const sessMatch = /^\/api\/session\/([0-9a-f-]{10,})(?:\/(events|audit|pause|resume|cancel|archive|reset-time|budget))?$/.exec(path);
+    const sessMatch = /^\/api\/session\/([0-9a-f-]{10,})(?:\/(events|audit|pause|resume|cancel|archive|reset-time|budget|message))?$/.exec(path);
     if (sessMatch) {
       const id = sessMatch[1]!;
       const sub = sessMatch[2];
@@ -469,7 +469,18 @@ export function startControlPlane(
           ssePush("sessions-changed", {});
           return json(res, r.ok ? 200 : 409, r);
         }
-        if (!sub) throw badRequest("POST needs an action: pause|resume|cancel|archive|reset-time|budget");
+        if (sub === "message") {
+          const bodyIn = await body(req);
+          if (typeof bodyIn.message !== "string") throw badRequest("message must be text (empty clears the per-window override)");
+          try {
+            const r = deps.store.setSessionContinuationMessage(id, bodyIn.message, "user");
+            ssePush("sessions-changed", {});
+            return json(res, 200, r);
+          } catch (e) {
+            return json(res, 409, { ok: false, detail: e instanceof Error ? e.message : String(e) });
+          }
+        }
+        if (!sub) throw badRequest("POST needs an action: pause|resume|cancel|archive|reset-time|budget|message");
         const r = await deps.controlSession(id, sub as "pause" | "resume" | "cancel");
         ssePush("sessions-changed", {});
         return json(res, r.ok ? 200 : 409, r);

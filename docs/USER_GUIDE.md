@@ -34,22 +34,29 @@ Supervision is on, but automatic continuation is not. If the provider reports a 
 limitless codex --auto-resume
 ```
 
-Provider arguments are passed after `--`:
+Put `limitless` in front of the agent command. Provider arguments go directly after the provider name:
+
+```bash
+limitless codex --yolo --no-daemon resume 01a2163b-e3cf-79d1-8cd6-206802e16aaf
+limitless claude --dangerously-skip-permissions
+limitless codex --auto-resume --model gpt-5.2
+```
+
+Arguments are forwarded as an argv array. LIMITLESS does not construct a shell command. Once the agent arguments start, all remaining tokens — including `-p` or `--config` — go to the agent verbatim. Limitless launch flags (`--headless`, `--detach`, `--workspace`, `--prompt`, `--budget-ms`) are read when they come before the agent arguments. Put `--config` and `--state-file` before the provider name.
+
+The older `--` separator still works:
 
 ```bash
 limitless codex --auto-resume -- --model gpt-5.2
 ```
 
-Arguments are forwarded as an argv array. LIMITLESS does not construct a shell command.
-
-Windows PowerShell 5.1 can consume a bare `--`. Use one of:
+Windows PowerShell 5.1 can consume a bare `--`. Quote it:
 
 ```powershell
 limitless codex --auto-resume '--' --model gpt-5.2
-cmd /c "limitless codex --auto-resume -- --model gpt-5.2"
 ```
 
-Or place stable flags in `providers.<id>.adapterArgs` and omit the separator.
+Or place stable flags in `providers.<id>.adapterArgs`.
 
 ## 3. What happens when the limit hits
 
@@ -61,6 +68,8 @@ For a supported path:
 4. No provider request is made while waiting.
 5. At wake time, ownership, cancellation, workspace continuity and budgets are checked again.
 6. The exact conversation is resumed.
+
+By default the continuation is sent one minute after the reset time. `postResetExtraDelayMs` is `60000` and `resumeSafetyMarginMs` is `0`. Change **Wait after reset** in **Settings → Recovery**. **Extra safety margin** is under **Advanced settings**.
 
 A normal interactive exit is not completion. Closing a terminal is not cancellation. If the task genuinely finished, the provider's completion evidence or a clean exit in headless mode marks it `COMPLETED`.
 
@@ -124,6 +133,12 @@ Equivalent config:
 ```
 
 Requirements: an identified conversation, a live supervisor at wake time, and a working PTY. If any is missing, delivery falls back to the documented headless resume. It never starts a second visible agent.
+
+### Custom continuation message
+
+Each window can have its own message. Open the session in the desktop UI and select **Change for this window** under **Next step → Message**. Save the text, or leave it empty to use the default again.
+
+Set the default for new windows in **Settings → Recovery → Default message after reset**, or set `resume.continuationMessage` in `config.json`. Leave it empty to use the provider default (`Continue` in an open agent window). A per-window message takes priority over the default. Limitless reads both values again when the reset fires, so a change applies to running sessions too. For an open agent window, the message is typed into that window and Enter is pressed after a short pause. Line breaks become spaces in the typed message.
 
 ## 8. Idle TUI handoff
 
@@ -230,20 +245,18 @@ Opening flow:
 2. Choose a project folder from recent projects or type a path.
 3. Choose **Native terminal** or **Headless task**.
 4. Native mode requires no prompt; it opens the provider TUI outside the dashboard.
-5. Optional recovery policy can be changed in *Advanced provider options*.
+5. Recovery settings are changed in **Settings**, not on the launch screen.
 
 The desktop app has these areas:
 
-- **Overview** — command centre with verified counts, next recovery, attention queue, live agents, recent work, runtime identity and first-run checklist.
-- **Sessions** — every supervised conversation, with live/history filters, search, readiness, recovery controls and multi-select archive.
-- **Launch agent** — provider and project selection, recent projects, native or headless mode, policy summary.
-- **Providers** — per-capability matrix, installed version, evidence, limitations.
-- **Activity** — durable audit timeline with category filters and search.
-- **Diagnostics** — sanitized support bundle, checks, recovery counts, copy and download.
-- **Settings** — recovery, interactive handoff, launch defaults, notifications, appearance, advanced safety.
-- **Session detail** — reset evidence, wake plan, events, process identity, audit trail, log tail, folder and reconnect actions.
+- **Overview** — one focus card with the next reset, continuation time, message preview, and live sessions.
+- **Sessions** — Active, Needs you, and History filters, search, recovery controls, and archive.
+- **New session** — agent and project selection, recent projects, terminal or background task mode.
+- **Settings** — Recovery (including **Default message after reset** and **Wait after reset**), New sessions, Desktop, collapsible Advanced, and System links.
+- **System pages** — Providers, Activity, and Diagnostics, linked from Settings.
+- **Session detail** — plain status, next-step card, controls, and collapsed session details, activity, log, and history.
 
-Alt+1…7 moves between the seven primary surfaces. Theme is remembered per device and mirrored to the daemon config. The UI uses Server-Sent Events for changes and reconciles sessions every five seconds for supervisors outside the daemon. Only the log viewer tails at a two-second interval, and only while it is open.
+Alt+1, Alt+2, Alt+3, and Alt+7 open Overview, Sessions, New session, and Settings. Theme is remembered per device and mirrored to the daemon config. The UI uses Server-Sent Events for changes and reconciles sessions every five seconds for supervisors outside the daemon. Only the log viewer tails at a two-second interval, and only while it is open.
 
 Need a support artifact without the UI?
 

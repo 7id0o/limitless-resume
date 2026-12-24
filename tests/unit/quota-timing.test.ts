@@ -79,8 +79,10 @@ async function waitForState(id: string, target: string, timeoutMs = 20_000): Pro
 }
 
 describe("quota timing — postResetExtraDelayMs", () => {
-  it("config default is exactly 60_000 ms", () => {
-    expect(ConfigSchema.parse({}).postResetExtraDelayMs).toBe(EXTRA);
+  it("config defaults to one minute after the reset with no extra margin", () => {
+    const cfg = ConfigSchema.parse({});
+    expect(cfg.postResetExtraDelayMs).toBe(EXTRA);
+    expect(cfg.resumeSafetyMarginMs).toBe(0);
   });
 
   it("deadline = providerReset + safetyMargin + extra, applied EXACTLY ONCE, and persisted in SQLite", async () => {
@@ -100,12 +102,12 @@ describe("quota timing — postResetExtraDelayMs", () => {
     } finally { store2.close(); }
   });
 
-  it("production defaults arm the wake at reset + 120_000 + 60_000 and deliver exactly once", async () => {
-    const { session, sup } = await startSup("codex", "quota-with-reset", { marginMs: 120_000, extraMs: 60_000 });
+  it("production defaults arm the wake at reset + 60_000 and deliver exactly once", async () => {
+    const { session, sup } = await startSup("codex", "quota-with-reset", { marginMs: 0, extraMs: 60_000 });
     const rec = await waitForState(session.id, "WAITING_FOR_RESET");
-    const expected = rec.resetAtMs! + 180_000;
+    const expected = rec.resetAtMs! + 60_000;
     expect(rec.nextWakeAtMs).toBe(expected);
-    expect(expected - clock.nowMs()).toBeGreaterThan(179_000);
+    expect(expected - clock.nowMs()).toBeGreaterThan(59_000);
 
     await (sup as unknown as { runWakeCheck(reason: string): Promise<void> }).runWakeCheck("quota-reset");
     expect(store.getSession(session.id)!.state).toBe("WAITING_FOR_RESET");

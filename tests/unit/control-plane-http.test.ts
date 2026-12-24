@@ -205,6 +205,21 @@ describe("api surface", () => {
     expect(j.detail).toContain("Asia/Tokyo");
   });
 
+  it("per-window continuation message saves, trims, clears, and rejects non-text", async () => {
+    const id = sess();
+    const post = (body: unknown) => fetch(base(`/api/session/${id}/message`), {
+      method: "POST", headers: { ...B(), "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const saved = await post({ message: "  Check the open tests first.  " });
+    expect(saved.status).toBe(200);
+    expect(store.getSession(id)!.continuationMessage).toBe("Check the open tests first.");
+    const cleared = await post({ message: "" });
+    expect(cleared.status).toBe(200);
+    expect(store.getSession(id)!.continuationMessage).toBeUndefined();
+    expect((await post({ message: 42 })).status).toBe(400);
+  });
+
   it("budget extension changes only the cap and preserves reset, wake and conversation identity", async () => {
     const id = sess();
     const deadline = Date.now() + 3600_000;

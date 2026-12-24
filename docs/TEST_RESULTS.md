@@ -1,5 +1,38 @@
 # Test results
 
+## Release candidate 1.0.0-rc.3 — 2026-12-24
+
+Environment: Windows 11 Pro, Git Bash, Node.js v22.19.0, Vitest 5.0.5, TypeScript 5.9.x. The live daemon and its active session were not changed. Isolated demo profiles ran on their own ports and state files.
+
+| Gate | Result |
+|---|---|
+| Backend typecheck | Pass |
+| UI typecheck | Pass |
+| Backend build | Pass |
+| UI bundle | Pass — `ui/app.js` 100.1 kb minified |
+| Focused tests | Pass — quota timing, TUI continuation (6), control-plane HTTP, CLI arg hoist (4), PTY interactive prefix (2), blockers (10), regressions (12), version consistency (2) |
+| Full suite | **68 files passed; 515 passed, 18 skipped, 0 failed; exit 0; 314.27 s** |
+| Production dependency audit | **0 vulnerabilities** (`npm audit --omit=dev --audit-level=moderate`) |
+| Package dry-run | Pass — 146 files, `limitless-resume-1.0.0-rc.3.tgz` |
+| Tarball install check | Pass — clean-room `--prefix` install; `limitless --version` printed `1.0.0-rc.3` |
+| NSIS installer | Pass — 1,962,582 bytes; product/file version `1.0.0-rc.3`; **not signed** (`NotSigned`) |
+| Built desktop executable | 8,310,784 bytes; SHA-256 `897ac8b2ecc6f7a8ac8a6c8509309a310b309379aadee5c16b1d3ed600e0476e` |
+| Installer SHA-256 | `79f062d86efeb6945b7a605d83b9a83554e4e8753d2ee6a13cc0b7d37bf7cfbe` |
+| Tarball SHA-256 | `d16283127d124171a288306c0791e6c28f2aa496c456821e08c9a8bd2f4ec2c5` |
+| Windows release zip | 3,381,564 bytes; SHA-256 `e105466e742b6cfa413a62a9eda16370edb6b15bdb8b3781f97bb828ec7b532e`; `testzip` clean; every member matched its source SHA-256 |
+| Prefix launch (real PTY, mock provider) | Pass — `limitless codex --yolo --no-daemon resume <id>` forwarded `--yolo --no-daemon` and kept the explicit conversation id; exit 0 |
+| CLI global hoist | Pass — path globals only before the command; provider `--config` / `--state-file` forwarded; daemon `run-internal` globals still hoisted |
+| Per-window message storage | Pass — HTTP route saves, trims, clears and rejects non-text; SQLite column persists; audit rows contain length only |
+| Per-window message precedence | Pass — mock PTY supervisor typed the per-window message instead of the global message |
+| Per-window message UI flow | Pass — isolated demo daemon via headless Chrome: save, clear, save; Session detail shows “Custom for this window”; Overview shows the per-window message |
+| Reset timing default | Pass — config default `resumeSafetyMarginMs: 0`; mock wake armed at `reset + 60_000` |
+| UI captures | Pass — 10 documentation screenshots recaptured at 1440 px plus 820 px compact captures and light/dark views |
+| UI overflow checks | Pass — 820 px and 360 px: Overview, Sessions, New session, Settings and Session detail; 360 px scrollWidth 343 ≤ 360, 820 px 803/820 or 820/820 |
+
+The full suite prints the known Node `ExperimentalWarning: SQLite`. The 18 skips are unchanged integration checks that need an unavailable or authenticated provider.
+
+What this pass did **not** check: the real scheduled reset, live paid-provider delivery of a per-window message, the installer install/uninstall cycle, Cursor CLI or Copilot CLI recovery, or the old live supervisor process. A supervisor started by an older build keeps its old delivery behavior until it restarts.
+
 ## Release candidate 1.0.0-rc.2 — 2026-12-22
 
 Environment: Windows 11 Pro, Git Bash, Node.js v22.19.0, Vitest 5.0.5, TypeScript 5.9.x. Installed providers: Codex 0.170.0, Claude Code 2.1.263, Gemini CLI 0.70.0, OpenCode 1.2.4.5. Cursor CLI and Copilot CLI are not installed.

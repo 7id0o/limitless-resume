@@ -80,7 +80,7 @@ function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!e.altKey || e.ctrlKey || e.metaKey) return;
-      const map: Record<string, Page> = { "1": "overview", "2": "sessions", "3": "launcher", "4": "providers", "5": "activity", "6": "diagnostics", "7": "settings" };
+      const map: Record<string, Page> = { "1": "overview", "2": "sessions", "3": "launcher", "7": "settings" };
       const page = map[e.key];
       if (page) { e.preventDefault(); nav(page); }
     };
@@ -99,25 +99,15 @@ function App() {
       <aside class="sidebar">
         <button class="brand" onClick={() => nav("overview")} aria-label="Limitless Resume overview">
           <span class="brand-mark" aria-hidden="true">∞</span>
-          <span class="brand-type"><b>LIMITLESS</b><span>RESUME</span></span>
+          <span class="brand-type"><b>Limitless</b><span>Resume</span></span>
         </button>
 
-        <div class="nav-group">
-          <div class="nav-label">Monitor</div>
+        <nav class="nav-group" aria-label="Main">
           <NavItem page="overview" current={route.page} nav={nav} icon="overview" label="Overview" shortcut="1" />
           <NavItem page="sessions" current={route.page} nav={nav} icon="sessions" label="Sessions" shortcut="2" />
-          <NavItem page="launcher" current={route.page} nav={nav} icon="plus" label="Launch agent" shortcut="3" />
-        </div>
-        <div class="nav-group">
-          <div class="nav-label">Control plane</div>
-          <NavItem page="providers" current={route.page} nav={nav} icon="providers" label="Providers" shortcut="4" />
-          <NavItem page="activity" current={route.page} nav={nav} icon="activity" label="Activity" shortcut="5" />
-          <NavItem page="diagnostics" current={route.page} nav={nav} icon="diagnostics" label="Diagnostics" shortcut="6" />
-        </div>
-        <div class="nav-group">
-          <div class="nav-label">Preferences</div>
+          <NavItem page="launcher" current={route.page} nav={nav} icon="plus" label="New session" shortcut="3" />
           <NavItem page="settings" current={route.page} nav={nav} icon="settings" label="Settings" shortcut="7" />
-        </div>
+        </nav>
 
         <div class="sidebar-spacer" />
         <div class="theme-switch" role="group" aria-label="Color theme">
@@ -129,37 +119,23 @@ function App() {
           </button>
         </div>
 
-        <div class={"connection " + (live ? "live" : "offline")} title={health ? `${health.statePath}\n${health.configPath}` : undefined}>
+        <div class={"connection " + (live ? "live" : "offline")} aria-label={live ? "Connected to the daemon" : "Reconnecting to the daemon"} title={health ? `${health.statePath}\n${health.configPath}` : undefined}>
           <span class="pulse" />
           <span>
-            <b>{live ? "Daemon connected" : "Reconnecting"}</b>
-            {health && <small>pid {health.daemonPid} · v{health.version ?? "?"}</small>}
+            <b>{live ? "Connected" : "Reconnecting"}</b>
+            {health && <small>v{health.version ?? "?"}</small>}
           </span>
-          {health && <span class={health.db.ok ? "db-ok" : "db-bad"} title={health.db.detail}>{health.db.ok ? <Icon name="database" size={13} /> : <Icon name="alert" size={13} />}</span>}
+          {health && !health.db.ok && <span class="db-bad" title={health.db.detail}><Icon name="alert" size={14} /></span>}
         </div>
       </aside>
 
       <main id="main" ref={mainRef} tabIndex={-1}>
         <div class="topbar">
-          <div class="topbar-path"><span>LIMITLESS</span><span class="sep">/</span><b>{pageLabel(route.page)}</b></div>
           <div class="topbar-tools">
             <span class={"policy-pill " + (health?.supervision.manualOnly ? "manual" : health?.supervision.autoResume ? "auto" : "manual")}>
-              <span class="pulse" />{health?.supervision.manualOnly ? "Manual only" : health?.supervision.autoResume ? "Auto recovery" : "Recovery manual"}
+              <span class="pulse" />{health?.supervision.manualOnly ? "Manual only" : health?.supervision.autoResume ? "Auto recovery on" : "Recovery manual"}
             </span>
-            {health?.supervisor && (
-              <span
-                class={"policy-pill " + (health.supervisor.guardian.running ? "auto" : "manual")}
-                title={health.supervisor.guardian.running
-                  ? `Crash guardian pid ${health.supervisor.guardian.pid}. ${health.supervisor.guardian.detail ?? "It restarts the daemon only after an unexpected exit."}`
-                  : health.supervisor.guardian.installed
-                    ? `Login protection is enabled but inactive. ${health.supervisor.guardian.detail ?? ""}`
-                    : "Crash guardian is not installed. Enable it in Settings to recover automatically after a crash or Windows restart."}
-              >
-                <Icon name="shield" size={12} />{health.supervisor.guardian.running ? "Crash guard" : health.supervisor.guardian.installed ? "Guard offline" : "Guard off"}
-              </span>
-            )}
-            <span class="topbar-clock">{new Date(now).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
-            <button class="icon-btn" aria-label="Refresh data" title="Refresh data" onClick={refresh}><Icon name="refresh" size={15} /></button>
+            <button class="icon-btn" aria-label="Refresh data" title="Refresh data" onClick={refresh}><Icon name="refresh" size={16} /></button>
           </div>
         </div>
         <div class="page-shell">
@@ -170,14 +146,14 @@ function App() {
           {route.page === "providers" && <Providers />}
           {route.page === "activity" && <Activity nav={nav} />}
           {route.page === "diagnostics" && <Diagnostics nav={nav} />}
-          {route.page === "settings" && <Settings theme={theme} setTheme={changeTheme} />}
+          {route.page === "settings" && <Settings theme={theme} setTheme={changeTheme} nav={nav} />}
         </div>
       </main>
 
       <div class="toast-stack" aria-live="polite" aria-atomic="false">
         {toasts.map(t => (
           <div class={"toast toast-" + t.kind} role={t.kind === "err" ? "alert" : "status"} key={t.id}>
-            <Icon name={t.kind === "ok" ? "check" : t.kind === "err" ? "alert" : "spark"} size={15} />
+            <Icon name={t.kind === "ok" ? "check" : t.kind === "err" ? "alert" : "activity"} size={15} />
             <span>{t.text}</span>
             <button aria-label="Dismiss notification" onClick={() => setToasts(current => current.filter(x => x.id !== t.id))}><Icon name="x" size={13} /></button>
           </div>
@@ -196,7 +172,7 @@ function App() {
 
 function NavItem(props: { page: Page; current: Page; nav: Nav; icon: Parameters<typeof Icon>[0]["name"]; label: string; shortcut: string }) {
   return (
-    <button class={"nav-item" + (props.current === props.page ? " active" : "")} aria-current={props.current === props.page ? "page" : undefined} onClick={() => props.nav(props.page)}>
+    <button class={"nav-item" + (props.current === props.page ? " active" : "")} aria-current={props.current === props.page ? "page" : undefined} aria-label={props.label} title={props.label} onClick={() => props.nav(props.page)}>
       <Icon name={props.icon} size={16} />
       <span>{props.label}</span>
       <Kbd>Alt {props.shortcut}</Kbd>
@@ -266,10 +242,6 @@ function ConfirmDialog(props: { options: ConfirmOptions; close: (ok: boolean) =>
       </div>
     </div>
   );
-}
-
-function pageLabel(page: Page): string {
-  return ({ overview: "Overview", sessions: "Sessions", session: "Session detail", launcher: "Launch agent", providers: "Providers", activity: "Activity", diagnostics: "Diagnostics", settings: "Settings" } as Record<Page, string>)[page];
 }
 
 function useNow(intervalMs: number): number {

@@ -32,11 +32,21 @@ function quotaFromEpoch(resetsAtUnixSec: unknown, source: string): StructuredCan
   return undefined;
 }
 
-/** Find a used-percent field anywhere in rate-limit metadata (schema-tolerant). */
+/**
+ * Find the highest used-percent in rate-limit metadata (schema-tolerant).
+ * Codex 0.170+ nests the windows: primary/secondary each carry
+ * { used_percent, window_minutes, resets_at }. Older/flat shapes are kept.
+ */
 function rlWindowUsedPercent(rl: Record<string, unknown>): number | undefined {
-  const direct = rl.primary_window_used_percent ?? rl.used_percent ?? rl.percent_used ?? (rl.primary_window as Record<string, unknown> | undefined)?.used_percent;
-  const n = typeof direct === "number" ? direct : Number(direct);
-  return Number.isFinite(n) ? n : undefined;
+  const primary = rl.primary as Record<string, unknown> | undefined;
+  const secondary = rl.secondary as Record<string, unknown> | undefined;
+  const raw = [
+    rl.primary_window_used_percent, rl.used_percent, rl.percent_used,
+    (rl.primary_window as Record<string, unknown> | undefined)?.used_percent,
+    primary?.used_percent, secondary?.used_percent,
+  ];
+  const nums = raw.map(v => (typeof v === "number" ? v : Number(v))).filter(n => Number.isFinite(n));
+  return nums.length > 0 ? Math.max(...nums) : undefined;
 }
 
 function retryFromSeconds(v: unknown, source: string): StructuredCandidate | undefined {
@@ -100,7 +110,10 @@ function fromObj(obj: Record<string, unknown>): { kind: EventKind; c?: Structure
       ? err
       : String((data?.message as string | undefined) ?? (err as Record<string, unknown> | undefined)?.message ?? (err as Record<string, unknown> | undefined)?.name ?? msg ?? "");
     const ref = typeof obj.sessionID === "string" ? obj.sessionID : undefined;
-    const known = errorTextCandidate(em, "opencode error");
+    // Opencode wraps the error in `error` (and names the session). Codex emits
+    // a bare `{"type":"error","message":"..."}`; do not label that as opencode.
+    const source = err !== undefined || ref !== undefined ? "opencode error" : "provider error";
+    const known = errorTextCandidate(em, source);
     return known
       ? { kind: known.kind, c: known, ref }
       : { kind: "UNKNOWN_ERROR", c: { kind: "UNKNOWN_ERROR", summary: em.slice(0, 100) || "opencode error", raw: em }, ref };
@@ -178,8 +191,19 @@ function fromObj(obj: Record<string, unknown>): { kind: EventKind; c?: Structure
   // times are still surfaced as INFO so the supervisor knows the window shape.
   const rl = (obj.rate_limits ?? obj.rate_limit) as Record<string, unknown> | undefined;
   if (rl && typeof rl === "object") {
-    const used =rlWindowUsedPercent(rl);
-    const reset = quotaFromEpoch(rl.primary_window_reset_at ?? rl.secondary_window_reset_at ?? rl.resets_at_seconds ?? rl.resets_at, "rate_limits");
+    const primary = rl.primary as Record<string, unknown> | undefined;
+    const secondary = rl.secondary as Record<string, unknown> | undefined;
+    const used = rlWindowUsedPercent(rl);
+    // A full nested window keeps the session blocked for its own window: the
+    // weekly (secondary) window outlives the 5h one, so its reset wins.
+    const fullNested = [primary, secondary].find(w => {
+      const n = Number(w?.used_percent);
+      return Number.isFinite(n) && n >= 100;
+    });
+    const resetRaw = fullNested?.resets_at
+      ?? rl.primary_window_reset_at ?? rl.secondary_window_reset_at ?? rl.resets_at_seconds ?? rl.resets_at
+      ?? primary?.resets_at ?? secondary?.resets_at;
+    const reset = quotaFromEpoch(resetRaw, "rate_limits");
     const fullWindow = rl.is_window_full === true || rl.limited === true || used !== undefined && used >= 100;
     if (fullWindow && reset) return { kind: "QUOTA_EXHAUSTED", c: reset };
     if (fullWindow) return { kind: "QUOTA_EXHAUSTED", c: { kind: "QUOTA_EXHAUSTED", summary: `provider window full (used ${used ?? "?"}%)` } };

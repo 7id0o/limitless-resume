@@ -25,15 +25,13 @@ export const ConfigSchema = z.object({
   manualOnly: z.boolean().default(false),
   dryRun: z.boolean().default(false),
 
-  resumeSafetyMarginMs: z.number().int().min(0).max(30 * 60_000).default(120_000),
+  resumeSafetyMarginMs: z.number().int().min(0).max(30 * 60_000).default(0),
   /**
-   * Additional fixed delay AFTER (provider reset time + safety margin)
-   * before a scheduled automatic continuation may fire. Release requirement:
-   * providers sometimes still report the limit as active right at their own
-   * stated reset time, so the effective eligibility deadline is
+   * Fixed delay AFTER the provider reset time (plus any optional safety
+   * margin) before a scheduled automatic continuation may fire. The default
+   * sends one minute after the reset limit hits:
    *   providerReset + resumeSafetyMarginMs + postResetExtraDelayMs
    * applied EXACTLY ONCE per interruption (never doubled by the update path).
-   * Default 60_000 (one minute) as specified.
    */
   postResetExtraDelayMs: z.number().int().min(0).max(30 * 60_000).default(60_000),
   /** Fixed post-reset grace if provider reset times look early. */
@@ -97,6 +95,12 @@ export const ConfigSchema = z.object({
   resume: z.object({
     /** PTY injection is a last resort and requires explicit opt-in. */
     allowPtyInjection: z.boolean().default(false),
+    /**
+     * Text typed into an open agent window after a quota reset (or passed to
+     * any continuation). Empty keeps the built-in behavior: "Continue" for an
+     * open TUI, the provider's full continuation prompt otherwise.
+     */
+    continuationMessage: z.string().trim().max(2000).default(""),
     /** Send continuation prompts even when quota may not have returned (never default). */
     requireVerifiedAvailability: z.boolean().default(true),
     /**
@@ -115,7 +119,7 @@ export const ConfigSchema = z.object({
     handoffOpenTui: z.boolean().default(false),
     /** Minimum quiet period after the quota notice before a handoff can act. */
     handoffIdleMs: z.number().int().min(5_000).default(60_000),
-  }).default({ allowPtyInjection: false, requireVerifiedAvailability: true, reopenTui: false, handoffOpenTui: false, handoffIdleMs: 60_000 }),
+  }).default({ allowPtyInjection: false, continuationMessage: "", requireVerifiedAvailability: true, reopenTui: false, handoffOpenTui: false, handoffIdleMs: 60_000 }),
 
   /**
    * Desktop launcher defaults. The terminal remains the primary interface;
