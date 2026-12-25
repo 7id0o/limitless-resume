@@ -57,6 +57,7 @@ export function providerBypassFlag(id: ProviderId): string | undefined {
   if (id === "opencode") return "--auto";          // auto-approve tools not explicitly denied
   if (id === "cursor") return "--force";           // force allow commands unless denied
   if (id === "copilot") return "--allow-all";      // all tools/paths/urls
+  if (id === "freebuff") return undefined;          // no approvals/sandbox flag
   return "--yolo";
 }
 

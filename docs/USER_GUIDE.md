@@ -95,7 +95,7 @@ The desktop UI also shows readiness labels. **Recovery armed** requires a persis
 
 Automatic operation requires all of:
 
-- `autoResume: true` or `--auto-resume`;
+- `autoResume: true` (the default; `--auto-resume` also sets it for one run);
 - `manualOnly: false` and `dryRun: false`;
 - a captured exact conversation identity;
 - no authentication, billing or approval block;
@@ -176,7 +176,7 @@ limitless codex --detach --prompt "refactor tests"
 
 Headless mode is intentionally different: there is no TUI, the task is supplied up front, stdout is structured where the provider supports it, and completion is tied to process exit plus provider evidence.
 
-`--detach` survives the terminal close on Windows and POSIX. It does not force automatic resume; that remains an explicit policy.
+`--detach` survives the terminal close on Windows and POSIX. It does not change the automatic resume policy.
 
 Add a hard runtime cap:
 
@@ -345,7 +345,7 @@ Do not delete `state.db` as a generic repair. Back it up first and read [TROUBLE
 ```text
 limitless [start]                 guided launch
 limitless run                     explicit run
-limitless codex|claude|gemini|opencode|cursor|copilot
+limitless codex|claude|gemini|opencode|cursor|copilot|freebuff
 limitless sessions
 limitless status [id] [--watch]
 limitless pause <id>

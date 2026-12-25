@@ -13,6 +13,7 @@ limitless gemini                # native Gemini CLI TUI, supervised
 limitless opencode              # native OpenCode TUI, supervised
 limitless cursor                # Cursor CLI, when installed
 limitless copilot               # GitHub Copilot CLI, when installed
+limitless freebuff              # Freebuff TUI, supervised
 ```
 
 `limitless <provider>` opens the provider's real terminal — colours, resizing, raw input, slash commands, model selection and approval prompts are the provider's own. Supervision happens beside it.
@@ -66,7 +67,7 @@ A provider reset timestamp is used when the provider supplied one. When it did n
 - **No automatic approvals.** Permission prompts wait for you.
 - **No dangerous flags added.** User-supplied provider arguments are forwarded as separate argv values, never through a shell.
 - **No duplicate agents.** A live process that owns the conversation is not raced.
-- **No blind keystrokes.** PTY injection is opt-in and disabled by default.
+- **No blind keystrokes.** Typing into an open agent window happens only after verified quota evidence, only into a window this supervisor owns, and only when the agent has stopped producing output.
 - **No telemetry.** The daemon binds to loopback only.
 
 See [docs/SECURITY.md](docs/SECURITY.md) for the threat model and data inventory.
@@ -83,6 +84,7 @@ Support is tracked per capability. An executable on `PATH` is not evidence that 
 | OpenCode | Yes | Headless only | Yes | Identity and argv verified; live post-quota turn not exercised |
 | Cursor CLI | Yes | Documented | Documented | **Not verified** — CLI not installed in the reference environment |
 | Copilot CLI | Yes | Supplied UUID | Documented | **Not verified** — CLI not installed in the reference environment |
+| Freebuff | Yes | Local chat id | Interactive only | Auto-continues in the open window after the free session ends; no headless mode |
 
 Full matrix, evidence and adapter commands: [docs/PROVIDERS.md](docs/PROVIDERS.md), or run `limitless providers`.
 
@@ -117,7 +119,7 @@ Or install the packed package:
 
 ```bash
 npm pack
-npm install -g ./limitless-resume-1.0.0-rc.4.tgz
+npm install -g ./limitless-resume-1.0.0-rc.5.tgz
 ```
 
 ## Start supervising
@@ -129,10 +131,16 @@ cd path/to/project
 limitless codex
 ```
 
-Automatic continuation is **opt-in**:
+Automatic continuation is **on by default**. `--auto-resume` still works, but you no longer need it:
 
 ```bash
-limitless codex --auto-resume
+limitless codex
+```
+
+To watch the session, open the dashboard in a second terminal:
+
+```bash
+limitless ui
 ```
 
 Pass provider arguments directly after the provider name:
@@ -214,7 +222,7 @@ Outputs:
 
 ```
 desktop/tauri/src-tauri/target/release/limitless-resume-ui.exe
-desktop/tauri/src-tauri/target/release/bundle/nsis/Limitless Resume UI_1.0.0-rc.4_x64-setup.exe
+desktop/tauri/src-tauri/target/release/bundle/nsis/Limitless Resume UI_1.0.0-rc.5_x64-setup.exe
 ```
 
 The installer is per-user and **unsigned** in this repository. SmartScreen or endpoint protection may warn. Release builds should be signed in CI; never disable security software to work around a warning.
@@ -232,7 +240,8 @@ The file lives at `~/.limitless-resume/config.json`. Important defaults:
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `autoResume` | `false` | Explicit opt-in for unattended continuation |
+| `autoResume` | `true` | Continue the same conversation after a quota reset. Set it to `false` to resume by hand. |
+| `resume.allowPtyInjection` | `true` | Type the continuation into an agent window that is still open. Set it to `false` to continue only after the window closes. |
 | `manualOnly` | `false` | Force every recovery to wait for a human |
 | `dryRun` | `false` | Compute and log a plan without delivering it |
 | `resumeSafetyMarginMs` | `0` | Optional extra margin before the stated reset time; advanced use only |
@@ -246,7 +255,7 @@ The file lives at `~/.limitless-resume/config.json`. Important defaults:
 | `resume.reopenTui` | `false` | Reopen the provider TUI after a reset |
 | `resume.handoffOpenTui` | `false` | Opt-in safe handoff for a verified idle, quota-blocked TUI |
 | `resume.handoffIdleMs` | `60000` | Required quiet period before handoff (minimum 5s) |
-| `resume.allowPtyInjection` | `false` | Last-resort keystroke delivery; not used for approvals |
+| `resume.allowPtyInjection` | `true` | Type the continuation into an agent window that is still open; never used for approvals |
 | `resume.continuationMessage` | `""` | Default message after a reset; empty uses the provider default (`Continue` for an open TUI). A per-window message set in the UI takes priority. |
 | `defaults.provider` | `codex` | Launcher prefill only |
 | `defaults.workspace` | `""` | Launcher prefill only |

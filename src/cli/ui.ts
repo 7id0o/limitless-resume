@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { loadConfig, resolveHome, type AppConfig } from "../config/config.ts";
@@ -88,10 +88,25 @@ export function findDesktopShell(): string | undefined {
   return undefined;
 }
 
-function openInBrowser(url: string): void {
-  if (process.platform === "win32") spawn("explorer.exe", [url], { detached: true, stdio: "ignore" }).unref();
-  else if (process.platform === "darwin") spawn("open", [url], { detached: true, stdio: "ignore" }).unref();
-  else spawn("xdg-open", [url], { detached: true, stdio: "ignore" }).unref();
+/**
+ * Open the authenticated UI. Returns false when no launcher could be started,
+ * so the caller can print the one-time link instead of claiming success.
+ * On Windows `explorer.exe <url>` needs a default-browser association and is
+ * the usual reason "the UI never opened"; `cmd /c start` goes through the
+ * shell association and works on every install.
+ */
+function openInBrowser(url: string): boolean {
+  const attempts: Array<[string, string[]]> =
+    process.platform === "win32"
+      ? [["cmd.exe", ["/c", "start", "", url]], ["explorer.exe", [url]]]
+      : process.platform === "darwin"
+        ? [["open", [url]]]
+        : [["xdg-open", [url]]];
+  for (const [exe, args] of attempts) {
+    const r = spawnSync(exe, args, { stdio: "ignore", windowsHide: false, timeout: 15_000 });
+    if (!r.error && r.status === 0) return true;
+  }
+  return false;
 }
 
 export async function runUi(opts: UiLaunchOptions = {}): Promise<{ ok: boolean; message: string; url?: string }> {
@@ -145,8 +160,12 @@ export async function runUi(opts: UiLaunchOptions = {}): Promise<{ ok: boolean; 
     return { ok: true, message: `desktop UI launched (${shellExe})`, url: url.replace(/token|nonce=.*/, "redacted") };
   }
   if (config.ui.controlPlane.webFallback) {
-    openInBrowser(url);
-    return { ok: true, message: `browser opened (desktop shell not built — run the desktop build step for the native tray UI), URL: ${url.replace(/[?&]t=.*/, "?t=<redacted>")}` };
+    if (openInBrowser(url)) {
+      return { ok: true, message: `browser opened on the Limitless control center (desktop shell not built). Keep this terminal open: the daemon is serving the UI.` };
+    }
+    // No launcher worked: hand the user the link. It is single-use and valid
+    // for 60 seconds, so it is printed here on purpose.
+    return { ok: false, message: `could not open a browser automatically. Open this link within 60 seconds: ${url}` };
   }
   return { ok: false, message: `desktop shell not built and browser fallback disabled; URL would have been ${url.replace(/[?&]t=.*/, "?t=<redacted>")}` };
 }

@@ -24,12 +24,33 @@ The source of truth is `src/providers/capabilities.ts`. Run `limitless providers
 | OpenCode 2.4.5 | Yes | Supported | Supported | Headless only | Limited | Limited | Unavailable | Limited |
 | Cursor CLI | No | Not verified | Not verified | Not verified | Not verified | Not verified | Unavailable | Not verified |
 | Copilot CLI | No | Not verified | Not verified | Not verified | Not verified | Not verified | Unavailable | Not verified |
+| Freebuff 0.2.39 | Yes | Supported | Unavailable | Limited (local chat id) | Limited (interactive) | Unavailable | Limited (opt-in typing) | Not verified |
 | Aider | No | Limited | Limited | Unavailable | Unavailable | Unavailable | Unavailable | Unavailable |
 | Goose | No | Unavailable | — | Unavailable | Unavailable | Unavailable | Unavailable | Unavailable |
 
 "Resume after exit" means the interrupted process is gone, the wake survives a supervisor restart, and a continuation reaches the **same** conversation. It does not mean in-process continuation or keystroke injection.
 
 ## Evidence, precisely
+
+### Freebuff
+
+Verified read-only on 0.2.39 (2026-12-25):
+
+- the help surface exposes only `--continue [conversation-id]`, `--cwd`, `--trust-agents` and the `login`/`doctor`/`/import` commands — there is no print or headless mode and no launch-prompt argument;
+- a saved chat is a directory named by its chat id under `~/.config/manicode/projects/<workspace>/chats/`, and the CLI log records that `chatId`;
+- the CLI's own message after a free session ends says to send a new message to start a new session and continue.
+
+Automatic continuation:
+
+- it happens **inside the open TUI**. When the free session ends, the supervisor types the continuation there after 2 seconds (only with `resume.allowPtyInjection`) and Freebuff starts the next session in the same chat;
+- a closed window is parked for manual reopen (`freebuff --continue <chat-id>`); there is no headless resume to fall back to;
+- `--continue <unknown id>` silently reopens the most recent chat upstream, so the adapter refuses an id whose chat directory does not exist.
+
+Not claimed:
+
+- no live free-session continuation was exercised in the reference environment;
+- chat ids are read from Freebuff's local store, not from a structured provider stream;
+- multi-window recovery is not verified.
 
 ### Codex
 

@@ -103,6 +103,12 @@ export interface ProviderCapabilities {
    * absent, automatic resume must fall back to the non-interactive path.
    */
   interactiveResumePrompt?: boolean;
+  /**
+   * The provider starts a NEW provider session on the next message while the
+   * conversation stays the same (e.g. Freebuff's hourly free session). Safe to
+   * deliver the continuation into the open window without waiting for a reset.
+   */
+  continuesOnNextMessage?: boolean;
 }
 
 export interface LaunchSpec {

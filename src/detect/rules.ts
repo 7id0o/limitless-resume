@@ -25,7 +25,7 @@ export interface TextRule {
   description?: string;
 }
 
-export type ProviderId = "codex" | "claude" | "gemini" | "opencode" | "cursor" | "copilot";
+export type ProviderId = "codex" | "claude" | "gemini" | "opencode" | "cursor" | "copilot" | "freebuff";
 
 /**
  * Providers (real Codex 0.163.0 among them) print typographic apostrophes
@@ -129,6 +129,15 @@ export function rulesFor(provider: ProviderId): TextRule[] {
       { kind: "QUOTA_EXHAUSTED", pattern: /usage limit (?:reached|exceeded)|you(?:'ve| have) (?:hit|reached) your (?:usage|plan) limit|premium request/i, confidence: 0.9, wallClockLocal: true },
       { kind: "RATE_LIMIT_TRANSIENT", pattern: /rate limit|too many requests/i, confidence: 0.8 },
       { kind: "AUTH_EXPIRED", pattern: /not (?:logged|signed) in|please (?:log ?in|sign ?in)|authentication (?:required|failed|expired)/i, confidence: 0.9 },
+    ] : provider === "freebuff" ? [
+      // Freebuff ends the free hourly session but keeps the chat: sending a
+      // message starts a new session and continues the same conversation.
+      { kind: "QUOTA_EXHAUSTED", pattern: /your free session ended|free session ended before this message|this freebuff session has ended/i, confidence: 0.95 },
+      { kind: "QUOTA_EXHAUSTED", pattern: /turn reached its model usage limit|session is still available.{0,80}send a new message/i, confidence: 0.9 },
+      { kind: "QUOTA_EXHAUSTED", pattern: /out of free sessions|used all (?:of )?your free sessions|free sessions? (?:reset|refill|renew)/i, confidence: 0.9, wallClockLocal: true },
+      { kind: "RATE_LIMIT_TRANSIENT", pattern: /freebuff is temporarily busy|model is at capacity/i, confidence: 0.85 },
+      { kind: "APPROVAL_REQUIRED", pattern: /concurrent-session limit|take over to stop/i, confidence: 0.95 },
+      { kind: "AUTH_EXPIRED", pattern: /freebuff (?:log ?in|sign ?in)|run `?freebuff login`?|not (?:logged|signed) in/i, confidence: 0.9 },
     ] : [];
   return [...providerSpecific, ...COMPLETION_RULES, ...SHARED_LIMIT_RULES];
 }

@@ -1,5 +1,6 @@
 import { render } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import type { ComponentChildren } from "preact";
 import { api, subscribe, type Health, type SessionRecord } from "./api";
 import { UIContext, type ConfirmOptions, type NotifyKind, type UIControls } from "./shared";
 import { useTheme, type Theme } from "./theme";
@@ -98,14 +99,15 @@ function App() {
       <a class="skip-link" href="#main">Skip to content</a>
       <aside class="sidebar">
         <button class="brand" onClick={() => nav("overview")} aria-label="Limitless Resume overview">
-          <span class="brand-type"><b>Limitless Resume</b></span>
+          <span class="brand-mark" aria-hidden="true">LR</span>
+          <span class="brand-type"><b>Limitless</b><small>Resume</small></span>
         </button>
 
         <nav class="nav-group" aria-label="Main">
-          <NavItem page="overview" current={route.page} nav={nav} label="Overview" />
-          <NavItem page="sessions" current={route.page} nav={nav} label="Sessions" />
-          <NavItem page="launcher" current={route.page} nav={nav} label="New session" />
-          <NavItem page="settings" current={route.page} nav={nav} label="Settings" />
+          <NavItem page="overview" current={route.page} nav={nav} label="Overview" icon="overview" />
+          <NavItem page="sessions" current={route.page} nav={nav} label="Sessions" icon="sessions" />
+          <NavItem page="launcher" current={route.page} nav={nav} label="New session" icon="launcher" />
+          <NavItem page="settings" current={route.page} nav={nav} label="Settings" icon="settings" />
         </nav>
 
         <div class="sidebar-spacer" />
@@ -164,9 +166,17 @@ function App() {
   );
 }
 
-function NavItem(props: { page: Page; current: Page; nav: Nav; label: string }) {
+const NAV_ICONS: Record<string, ComponentChildren> = {
+  overview: <><rect x="2" y="2" width="5" height="5" /><rect x="9" y="2" width="5" height="5" /><rect x="2" y="9" width="5" height="5" /><rect x="9" y="9" width="5" height="5" /></>,
+  sessions: <><path d="M2 4h12M2 8h12M2 12h8" /></>,
+  launcher: <><rect x="2" y="2" width="12" height="12" /><path d="M8 5.5v5M5.5 8h5" /></>,
+  settings: <><path d="M2 5h4M9 5h5M2 11h7M12 11h2" /><circle cx="7.5" cy="5" r="1.6" /><circle cx="10.5" cy="11" r="1.6" /></>,
+};
+
+function NavItem(props: { page: Page; current: Page; nav: Nav; label: string; icon: keyof typeof NAV_ICONS }) {
   return (
     <button class={"nav-item" + (props.current === props.page ? " active" : "")} aria-current={props.current === props.page ? "page" : undefined} aria-label={props.label} title={props.label} onClick={() => props.nav(props.page)}>
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">{NAV_ICONS[props.icon]}</svg>
       <span>{props.label}</span>
     </button>
   );

@@ -5,10 +5,15 @@ import os from "node:os";
 import { DEFAULT_UNATTENDED_MAX_MS, DEFAULT_UNATTENDED_RECOVERY_WINDOW_MS, MAX_UNATTENDED_MS } from "../core/unattended.ts";
 
 /**
- * Configuration. Defaults are conservative:
- *  - automatic resumption requires explicit opt-in (`autoResume: true` or `--auto-resume`)
- *  - a manual-only mode and a dry-run mode are always available
- *  - PTY input injection is disabled by default everywhere
+ * Configuration. Automatic resumption is ON by default, because a supervised
+ * run that silently stops at a quota limit is the failure this product exists
+ * to prevent (a real user watched a wake fire and then read "auto-resume not
+ * enabled" in the log).
+ *  - `manualOnly` and `dryRun` remain available as explicit, stronger brakes
+ *  - the destructive handoff (kill + reopen a live TUI) stays opt-in
+ *  - config files written by an older schema are migrated on load (see
+ *    `migrateConfig`): autoResume and open-window typing become TRUE unless
+ *    the file sets `manualOnly: true`
  */
 
 export const ProviderConfigSchema = z.object({
@@ -20,8 +25,8 @@ export const ProviderConfigSchema = z.object({
 }).default({ enabled: true, adapterArgs: [] });
 
 export const ConfigSchema = z.object({
-  schema: z.literal(1).default(1),
-  autoResume: z.boolean().default(false),
+  schema: z.union([z.literal(1), z.literal(2)]).default(2),
+  autoResume: z.boolean().default(true),
   manualOnly: z.boolean().default(false),
   dryRun: z.boolean().default(false),
 
@@ -93,8 +98,14 @@ export const ConfigSchema = z.object({
   }).default({ maxActiveSessions: 5 }),
 
   resume: z.object({
-    /** PTY injection is a last resort and requires explicit opt-in. */
-    allowPtyInjection: z.boolean().default(false),
+    /**
+     * Type the continuation into the agent window that is still open. On by
+     * default: an interactive Codex/Claude window stays open at a quota limit,
+     * so without this the app can only wait for the window to close. The write
+     * only happens after verified quota evidence and only into a window this
+     * supervisor owns.
+     */
+    allowPtyInjection: z.boolean().default(true),
     /**
      * Text typed into an open agent window after a quota reset (or passed to
      * any continuation). Empty keeps the built-in behavior: "Continue" for an
@@ -119,7 +130,7 @@ export const ConfigSchema = z.object({
     handoffOpenTui: z.boolean().default(false),
     /** Minimum quiet period after the quota notice before a handoff can act. */
     handoffIdleMs: z.number().int().min(5_000).default(60_000),
-  }).default({ allowPtyInjection: false, continuationMessage: "", requireVerifiedAvailability: true, reopenTui: false, handoffOpenTui: false, handoffIdleMs: 60_000 }),
+  }).default({ allowPtyInjection: true, continuationMessage: "", requireVerifiedAvailability: true, reopenTui: false, handoffOpenTui: false, handoffIdleMs: 60_000 }),
 
   /**
    * Desktop launcher defaults. The terminal remains the primary interface;
@@ -127,7 +138,7 @@ export const ConfigSchema = z.object({
    * themselves.
    */
   defaults: z.object({
-    provider: z.enum(["codex", "claude", "gemini", "opencode", "cursor", "copilot"]).default("codex"),
+    provider: z.enum(["codex", "claude", "gemini", "opencode", "cursor", "copilot", "freebuff"]).default("codex"),
     workspace: z.string().default(""),
     mode: z.enum(["native", "unattended"]).default("native"),
   }).default({ provider: "codex", workspace: "", mode: "native" }),
@@ -189,17 +200,59 @@ export function effectiveAutoResume(configured: boolean, flagOverride: boolean |
   return flagOverride === true ? true : configured;
 }
 
-export function loadConfig(path?: string): { config: AppConfig; path: string } {
+export const CONFIG_SCHEMA_VERSION = 2 as const;
+
+/**
+ * Bring a config file written by schema 1 up to the current schema.
+ *
+ * Schema 1 wrote `autoResume: false` into every first-run file, so an install
+ * could look supervised while nothing ever continued (see the log line
+ * "auto-resume not enabled" after a wake fired). The migration turns the two
+ * continuation switches ON, because that is now the documented default.
+ * `manualOnly: true` is an explicit stronger brake and is left alone.
+ *
+ * Returns true when the file must be written back.
+ */
+export function migrateConfig(raw: unknown): { value: unknown; migrated: boolean } {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return { value: raw, migrated: false };
+  const obj = raw as Record<string, unknown>;
+  if (obj.schema === CONFIG_SCHEMA_VERSION) return { value: obj, migrated: false };
+  const manualOnly = obj.manualOnly === true;
+  const resume = obj.resume !== null && typeof obj.resume === "object" ? obj.resume as Record<string, unknown> : {};
+  return {
+    value: {
+      ...obj,
+      schema: CONFIG_SCHEMA_VERSION,
+      autoResume: manualOnly ? obj.autoResume === true : true,
+      resume: { ...resume, allowPtyInjection: manualOnly ? resume.allowPtyInjection === true : true },
+    },
+    migrated: true,
+  };
+}
+
+export function loadConfig(path?: string): { config: AppConfig; path: string; migrated?: boolean } {
   const p = resolve(path ?? resolveHome(DEFAULT_CONFIG_PATH));
   if (!existsSync(p)) {
     return { config: ConfigSchema.parse({}), path: p };
   }
-  const raw = JSON.parse(readFileSync(p, "utf8")) as unknown;
-  return { config: ConfigSchema.parse(raw), path: p };
+  const original = JSON.parse(readFileSync(p, "utf8")) as unknown;
+  const { value, migrated } = migrateConfig(original);
+  const config = ConfigSchema.parse(value);
+  if (migrated) {
+    // Keep the previous file so nothing is lost, then persist the new schema
+    // once. A read-only location must not break loading.
+    try {
+      const backup = `${p}.pre-v${CONFIG_SCHEMA_VERSION}.bak`;
+      if (!existsSync(backup)) writeFileSync(backup, JSON.stringify(original, null, 2) + "\n");
+      saveConfig(config, p);
+    } catch { /* keep the in-memory config */ }
+  }
+  return { config, path: p, migrated };
 }
 
 export function saveConfig(config: AppConfig, path?: string): string {
   const p = resolve(path ?? resolveHome(DEFAULT_CONFIG_PATH));
+  config.schema = CONFIG_SCHEMA_VERSION;
   mkdirSync(resolve(p, ".."), { recursive: true });
   writeFileSync(p, JSON.stringify(config, null, 2) + "\n");
   return p;

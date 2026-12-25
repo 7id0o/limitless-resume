@@ -3,9 +3,9 @@ import type { ComponentChildren } from "preact";
 import { api, fmtDateTime, type Health, type ProviderInfo, type SessionRecord } from "../api";
 import {
   EmptyState, PageHeader, errorText,
-  projectName, providerName, useUI,
+  projectName, providerName, readinessLabel, useUI,
 } from "../shared";
-import { SessionRow, nextRecovery, shortCountdown } from "../components/SessionList";
+import { SessionRow, nextRecovery } from "../components/SessionList";
 import { isHistory } from "../sessionView";
 import type { Nav } from "../app";
 
@@ -39,10 +39,24 @@ function focusSubtitle(s: SessionRecord, waiting: boolean, armed: boolean): stri
 }
 
 function focusHeadline(s: SessionRecord): string {
-  if (s.state === "RUNNING" || s.state === "RESUMING" || s.state === "CHECKING_AVAILABILITY") return "Running";
-  if (s.state === "PAUSED") return "Paused";
+  if (s.state === "RUNNING" || s.state === "RESUMING" || s.state === "CHECKING_AVAILABILITY") return "Agent running";
+  if (s.state === "PAUSED") return "Supervision stopped";
   if (s.state === "WAITING_FOR_USER") return "Needs you";
-  return "Watching";
+  if (s.state === "FAILED") return "Failed";
+  if (s.state === "COMPLETED") return "Completed";
+  return "Supervising";
+}
+
+/** Split a countdown into a big value and a quiet unit, e.g. "2d 19h" + "09m". */
+function splitCountdown(ms: number): { value: string; unit?: string } {
+  const sec = Math.max(0, Math.ceil(ms / 1000));
+  const pad = (n: number) => String(n).padStart(2, "0");
+  if (sec < 60) return { value: `${sec}`, unit: "sec" };
+  const min = Math.floor(sec / 60);
+  if (min < 60) return { value: `${min}`, unit: "min" };
+  const hrs = Math.floor(min / 60);
+  if (hrs < 48) return { value: `${hrs}h ${pad(min % 60)}`, unit: "min" };
+  return { value: `${Math.floor(hrs / 24)}d ${pad(hrs % 24)}`, unit: `${pad(min % 60)}m` };
 }
 
 export function Overview(props: { sessions: SessionRecord[]; sessionsReady: boolean; health?: Health; now: number; nav: Nav }) {
@@ -51,22 +65,42 @@ export function Overview(props: { sessions: SessionRecord[]; sessionsReady: bool
   const recovery = useMemo(() => nextRecovery(sessions), [sessions]);
   const running = useMemo(() => live.filter(s => s.status?.agentRunning), [live]);
   const attention = useMemo(() => live.filter(s => s.status?.needsUser || s.state === "WAITING_FOR_USER" || s.state === "PAUSED"), [live]);
+  const waitingCount = useMemo(() => live.filter(s => s.state === "WAITING_FOR_RESET" || s.state === "RATE_LIMITED").length, [live]);
   const primary = recovery ?? running[0] ?? live[0];
   const ui = useUI();
-  const [resumeCfg, setResumeCfg] = useState<ResumeSettings>({ allow: false, message: "Continue" });
+  const [resumeCfg, setResumeCfg] = useState<ResumeSettings>({ allow: true, message: "Continue" });
+  // undefined = not loaded yet; do not warn before the real value is known.
+  const [autoOn, setAutoOn] = useState<boolean | undefined>(undefined);
+  const [enabling, setEnabling] = useState(false);
   const focusCfg = primary
     ? { ...resumeCfg, message: (primary.continuationMessage ?? "").trim() || resumeCfg.message }
     : resumeCfg;
 
   useEffect(() => {
     void api.settings().then(r => {
-      const resume = (r.config as { resume?: { allowPtyInjection?: boolean; continuationMessage?: string } }).resume ?? {};
+      const cfg = r.config as { autoResume?: boolean; manualOnly?: boolean; resume?: { allowPtyInjection?: boolean; continuationMessage?: string } };
+      const resume = cfg.resume ?? {};
       setResumeCfg({
         allow: resume.allowPtyInjection === true,
         message: (resume.continuationMessage ?? "").trim() || "Continue",
       });
+      setAutoOn(cfg.manualOnly === true ? false : cfg.autoResume !== false);
     }).catch(() => { /* defaults stay */ });
   }, []);
+
+  const turnOn = async () => {
+    setEnabling(true);
+    try {
+      await api.patchSettings({ autoResume: true, manualOnly: false, resume: { allowPtyInjection: true } });
+      setAutoOn(true);
+      setResumeCfg(c => ({ ...c, allow: true }));
+      ui.notify("ok", "Automatic resume is on. Limitless will continue the same conversation after a quota reset.");
+    } catch (e) {
+      ui.notify("err", errorText(e));
+    } finally {
+      setEnabling(false);
+    }
+  };
 
   return (
     <div class="page overview-page">
@@ -86,6 +120,17 @@ export function Overview(props: { sessions: SessionRecord[]; sessionsReady: bool
         </div>
       )}
 
+      {autoOn === false && (
+        <div class="banner banner-warn" role="alert">
+          <div>
+            <b>Automatic resume is off.</b> At a quota limit Limitless waits for the reset, but it never continues by itself. Nothing resumes until you turn this on.
+          </div>
+          <button class="btn primary sm" disabled={enabling} onClick={() => void turnOn()}>
+            {enabling ? "Turning on…" : "Turn on automatic resume"}
+          </button>
+        </div>
+      )}
+
       <Onboarding health={health} sessions={sessions} ready={props.sessionsReady} nav={nav} />
 
       {live.length === 0 ? (
@@ -97,6 +142,13 @@ export function Overview(props: { sessions: SessionRecord[]; sessionsReady: bool
         </EmptyState>
       ) : (
         <>
+          <div class="metrics">
+            <div class="metric live"><span>Running</span><b>{running.length}</b></div>
+            <div class="metric wait"><span>Waiting</span><b>{waitingCount}</b></div>
+            <div class="metric needs"><span>Needs you</span><b>{attention.length}</b></div>
+            <div class="metric"><span>History</span><b>{sessions.length - live.length}</b></div>
+          </div>
+
           {attention.length > 0 && (
             <div class="notice" role="status">
               <div class="notice-copy">
@@ -133,25 +185,66 @@ function FocusCard(props: { s: SessionRecord; now: number; nav: Nav; cfg: Resume
   const wake = waiting ? s.nextWakeAtMs : undefined;
   const left = s.nextWakeAtMs !== undefined ? Math.max(0, s.nextWakeAtMs - now) : 0;
   const reset = s.status?.providerResetAtMs ?? s.resetAtMs;
-  const headline = waiting
-    ? (s.status?.recoveryArmed === false ? "Paused" : s.nextWakeAtMs !== undefined ? shortCountdown(left) : "Waiting")
-    : focusHeadline(s);
+  const countdown = waiting && armed && s.nextWakeAtMs !== undefined ? splitCountdown(left) : undefined;
+  const tone = waiting ? (armed ? "wait" : "paused") : s.state === "RUNNING" || s.state === "RESUMING" ? "live" : "idle";
+
   return (
     <section class="focus-card">
       <div class="focus-head">
         <div>
+          <span class="eyebrow">Lead session</span>
           <h2>{providerName(s.provider, s.displayName)} <span class="project-tail">{projectName(s.workspace)}</span></h2>
-          <p class="focus-status">{headline}</p>
-          <p class="focus-sub">{waiting && s.status?.recoveryArmed === false ? "Automatic resume needs a quick check." : focusSubtitle(s, waiting, armed)}</p>
+          <p class="focus-status">{
+            waiting
+              ? (armed ? (s.nextWakeAtMs !== undefined ? "Waiting for the quota reset" : "Waiting") : "Automatic resume needs a check")
+              : focusHeadline(s)
+          }</p>
+          <p class="focus-sub">{waiting && !armed ? "Automatic resume needs a quick check. Open the session to fix it." : focusSubtitle(s, waiting, armed)}</p>
         </div>
-        <button class="btn sm" onClick={() => nav("session", s.id)}>Open session</button>
+        <div class={"readout tone-" + tone}>
+          {countdown ? (
+            <>
+              <span class="readout-label">Continues in</span>
+              <b class="readout-value">{countdown.value}{countdown.unit && <small>{countdown.unit}</small>}</b>
+              <span class="readout-note">{wake !== undefined ? fmtDateTime(wake) : ""}</span>
+            </>
+          ) : (
+            <>
+              <span class="readout-label">{waiting ? "Supervision" : "Next action"}</span>
+              <b class="readout-value">{waiting ? "Paused" : s.state === "RUNNING" ? "Live" : "—"}</b>
+              <span class="readout-note">{s.status?.readiness ? readinessLabel(s.status.readiness) : ""}</span>
+            </>
+          )}
+        </div>
       </div>
-      <div class="focus-meta">
-        {reset !== undefined && <div><span>Resets</span><b>{fmtDateTime(reset)}</b></div>}
-        {waiting && s.status?.recoveryArmed !== false && wake !== undefined && <div><span>Continues</span><b>{fmtDateTime(wake)}</b></div>}
-        {waiting && <div class="focus-message"><span>Next message</span><b>“{cfg.message}”</b></div>}
+
+      {waiting && (
+        <ol class="rail" aria-label="Recovery timeline">
+          <li class="now">
+            <span class="rail-tag">Now</span>
+            <span class="rail-value">{fmtDateTime(now)}</span>
+          </li>
+          <li class={"reset" + (reset === undefined ? " unknown" : "")}>
+            <span class="rail-tag">Quota resets</span>
+            <span class="rail-value">{reset !== undefined ? fmtDateTime(reset) : "Not reported"}</span>
+          </li>
+          <li class={"continue" + (wake === undefined || !armed ? " unknown" : "")}>
+            <span class="rail-tag">Continues</span>
+            <span class="rail-value">{wake !== undefined && armed ? fmtDateTime(wake) : "Needs a check"}</span>
+          </li>
+        </ol>
+      )}
+
+      <div class="focus-foot">
+        <span class="hint">
+          {waiting
+            ? <>Next message: <b class="mono">“{cfg.message}”</b>{!cfg.allow && " · sending into the open window is off in Settings"}</>
+            : focusSubtitle(s, waiting, armed)}
+        </span>
+        <div class="focus-actions">
+          <button class="btn sm" onClick={() => nav("session", s.id)}>Open session</button>
+        </div>
       </div>
-      {waiting && !cfg.allow && <p class="hint">Send into the open window is off in Settings.</p>}
     </section>
   );
 }
@@ -165,7 +258,7 @@ function Onboarding(props: { health?: Health; sessions: SessionRecord[]; ready: 
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [provider, setProvider] = useState("codex");
   const [workspace, setWorkspace] = useState("");
-  const [autoResume, setAutoResume] = useState(false);
+  const [autoResume, setAutoResume] = useState(true);
   const [busy, setBusy] = useState(false);
   const ui = useUI();
 
@@ -231,7 +324,7 @@ function Onboarding(props: { health?: Health; sessions: SessionRecord[]; ready: 
         </label>
         <label class="check-row">
           <input type="checkbox" checked={autoResume} onChange={e => setAutoResume((e.target as HTMLInputElement).checked)} />
-          <span><b>Continue automatically after a quota reset</b><small>Off by default. Turn it on when you want Limitless to act for you.</small></span>
+          <span><b>Continue automatically after a quota reset</b><small>On by default. Turn it off if you want to resume by hand.</small></span>
         </label>
         <div class="welcome-actions">
           <button class="btn primary" disabled={busy} onClick={() => void save(true)}>Set up and start</button>

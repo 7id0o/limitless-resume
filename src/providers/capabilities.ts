@@ -94,7 +94,7 @@ export const PROVIDER_MATRIX: Record<string, ProviderMatrixEntry> = {
       autoResumeWhileTuiOpen: "LIMITED",
     },
     limitations: [
-      "A live full-screen TUI is never injected into. By default the same thread resumes after that TUI exits; the explicit `resume.handoffOpenTui` opt-in can tree-kill a verified idle quota-blocked TUI and reopen the exact thread.",
+      "An open Codex window is continued by typing the continuation message into it (`resume.allowPtyInjection`, on by default) after a verified quota block and a quiet period; no second agent starts. With that setting off, the same thread resumes only after the TUI exits. The explicit `resume.handoffOpenTui` opt-in can instead tree-kill a verified idle quota-blocked TUI and reopen the exact thread.",
     ],
     evidence: [
       "Real Codex 0.170.0 TUI E2E re-run 2026-11-22: quota park -> wake -> reopen exact thread -> continuation against a local fake endpoint (no billing).",
@@ -188,6 +188,38 @@ export const PROVIDER_MATRIX: Record<string, ProviderMatrixEntry> = {
       "OpenCode 2.4.5 re-checked (2026-12-24): the same flags are present, `session list --format json` still returns exact `ses_…` ids, and the TUI still accepts `--session`/`--prompt`; upstream documents the same JSONL envelope as 1.x. No live post-quota continuation was run.",
     ],
     docsUrl: "https://opencode.ai/docs/cli/commands/",
+  },
+  freebuff: {
+    id: "freebuff",
+    displayName: "Freebuff",
+    tier: 1,
+    installedVersion: "0.2.39",
+    verifiedAt: "2026-12-25",
+    capabilities: {
+      ...all("LIMITED"),
+      interactiveLaunch: "SUPPORTED",
+      headlessLaunch: "UNAVAILABLE",
+      exactSessionResume: "LIMITED",
+      autoResumeAfterExit: "UNAVAILABLE",
+      autoResumeWhileTuiOpen: "LIMITED",
+      multiWindowRecovery: "NOT VERIFIED",
+      backgroundExecution: "UNAVAILABLE",
+      argumentPreservation: "SUPPORTED",
+      completionDetection: "LIMITED",
+    },
+    limitations: [
+      "Freebuff has no headless mode and no launch-prompt argument. Automatic continuation only happens inside the open TUI (explicit `resume.allowPtyInjection` opt-in types the continuation after the free session ends); a closed window must be reopened manually.",
+      "Chat identity is the local chat directory name under ~/.config/manicode/projects/<workspace>/chats/. The adapter binds a launch to the one new directory and never picks the newest chat; zero or several new directories leave the id unknown.",
+      "Upstream `--continue <unknown id>` silently falls back to the most recent chat, so the adapter refuses an id whose chat directory does not exist.",
+      "Quota/reset classification is textual only (no structured event stream); no live post-session continuation was exercised here.",
+    ],
+    evidence: [
+      "Installed Freebuff 0.2.39 help checked (2026-12-25): `--continue [conversation-id]`, `--cwd`, `--trust-agents`; no print/headless flag exists.",
+      "Local chat store inspected read-only: each saved chat is a directory named by its chat id, and the CLI log records `chatId` plus run-state/chat-messages paths.",
+      "Upstream messages confirm the continuation model: after a free session ends the agent says to send a new message to start a new session and continue.",
+      "Contract tests cover interactive launch argv, the `--continue` parser, chat-id discovery and refusal of an unknown chat id. No live turn was spent.",
+    ],
+    docsUrl: "https://freebuff.com",
   },
   cursor: {
     id: "cursor",

@@ -48,6 +48,13 @@ This document records what the current release does **not** claim. Absence of a 
 - From 2.x, `--session <id>` creates the session when the id is unknown, so a stale id can start a new conversation instead of failing.
 - A Windows npm shim can shadow the binary; the adapter resolves known locations and otherwise needs `providers.opencode.bin`.
 
+### Freebuff
+
+- Freebuff has no headless mode and no launch-prompt argument. Automatic continuation only happens inside the open window: with `resume.allowPtyInjection`, the supervisor types the continuation after the free session ends and Freebuff starts the next session in the same chat. A closed window must be reopened manually with `freebuff --continue <chat-id>`.
+- A chat id is the local chat directory name. It is read from Freebuff's own store, not from a structured event stream. The adapter binds a launch to exactly one new chat directory; if zero or several appear, the id stays unknown.
+- Upstream `--continue` with an unknown id reopens the most recent chat. The adapter refuses such an id before any launch.
+- No live free-session continuation was exercised in this environment. Quota detection is textual only, and multi-window recovery is not verified.
+
 ### Cursor CLI and Copilot CLI
 
 - Adapters exist from official documentation. Neither CLI was installed in the reference environment.
