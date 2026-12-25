@@ -93,6 +93,9 @@ describe("per-user guardian (real processes)", () => {
     const firstInstance = first.record.instanceId;
 
     await waitFor(() => guardianStatus(cfg).running, 30_000);
+    // The guardian may still be finishing its first start loop on a loaded
+    // machine, so wait for the verified phase instead of sampling it once.
+    await waitFor(() => guardianStatus(cfg).health?.phase === "protected", 60_000);
     expect(guardianStatus(cfg).health?.phase).toBe("protected");
 
     // Crash, not a graceful stop: no stop marker and no exit record.
