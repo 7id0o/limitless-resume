@@ -13,6 +13,10 @@ All notable changes are recorded here. The project follows semantic versioning f
 ### Tests
 
 - `killFixtureProcs` is skipped on non-Windows platforms. The Ubuntu runner has no `powershell`, so four end-to-end files failed in cleanup with `spawnSync powershell ENOENT`.
+- End-to-end tests find the mock provider wherever the helper writes it. `provider-args` and one `audit-fixes` case pointed at the Windows `.cmd` name on every platform, so off Windows the mock child never started and the tests timed out.
+- The live resize test is skipped where ConPTY does not exist. Its evidence is a Windows console event (`CSI 8;<rows>;<cols>t`), which a Linux pty does not emit.
+- The guardian test waits for the verified phase instead of sampling it once, and the manual-resume waits have headroom for a busy runner.
+- `docs/screenshots/` shows the current dashboard: light, dark and compact overview, sessions, one parked session, launcher, providers, activity, diagnostics and settings.
 
 ## 1.0.0-rc.5 — 2026-12-25
 

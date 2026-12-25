@@ -38,7 +38,7 @@ limitless ui
 
 ![LIMITLESS RESUME overview](docs/screenshots/overview-dark.png)
 
-<sub>Captured from an isolated demo profile with seeded session metadata. Screens: [dark](docs/screenshots/overview-dark.png) · [light](docs/screenshots/overview-light.png) · [compact](docs/screenshots/overview-compact.png) · [sessions](docs/screenshots/sessions.png) · [session detail](docs/screenshots/session-detail.png) · [activity](docs/screenshots/activity.png) · [diagnostics](docs/screenshots/diagnostics.png) · [launcher](docs/screenshots/launcher.png) · [providers](docs/screenshots/providers.png) · [settings](docs/screenshots/settings.png)</sub>
+<sub>Captured from an isolated demo profile with seeded sessions and mock provider binaries. Screens: [dark](docs/screenshots/overview-dark.png) · [light](docs/screenshots/overview-light.png) · [compact](docs/screenshots/overview-compact.png) · [sessions](docs/screenshots/sessions.png) · [session detail](docs/screenshots/session-detail.png) · [activity](docs/screenshots/activity.png) · [diagnostics](docs/screenshots/diagnostics.png) · [launcher](docs/screenshots/launcher.png) · [providers](docs/screenshots/providers.png) · [settings](docs/screenshots/settings.png)</sub>
 
 ---
 
