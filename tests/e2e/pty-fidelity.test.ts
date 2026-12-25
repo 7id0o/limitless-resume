@@ -51,7 +51,10 @@ describe("native ConPTY terminal fidelity", () => {
     }
   });
 
-  it.skipIf(!isPtyAvailable())("live resize propagation: ConPTY receives the new dimensions (ESC 8;<rows>;<cols>t)", async () => {
+  // The evidence is a Windows ConPTY console event (CSI 8;<rows>;<cols>t).
+  // Linux pty resize changes the size without emitting that sequence, so the
+  // assertion is ConPTY-only.
+  it.skipIf(!isPtyAvailable() || process.platform !== "win32")("live resize propagation: ConPTY receives the new dimensions (ESC 8;<rows>;<cols>t)", async () => {
     const factory = new AgentProcessFactory(log);
     const { proc, onData } = await factory.spawn({
       argv: [process.execPath, "-e", "setInterval(()=>console.log('tick'),300);"],

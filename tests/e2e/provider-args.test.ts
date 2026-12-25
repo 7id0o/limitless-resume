@@ -93,8 +93,8 @@ async function sessionFor(prompt: string): Promise<string> {
 
 describe("provider argument pass-through — real CLI subprocesses", () => {
   it("`run --provider codex -- --yolo --model m` forwards `--yolo` EXACTLY, never auto-inserted", async () => {
-    writeMockLauncher(fx.ws, "codex", "echo-task");
-    fx.cfg = testConfig(fx.root, "codex", join(fx.ws, "mock-codex.cmd"));
+    const bin = writeMockLauncher(fx.ws, "codex", "echo-task");
+    fx.cfg = testConfig(fx.root, "codex", bin);
     writeFileSync(fx.cfgPath, JSON.stringify(fx.cfg, null, 2));
     fx.store = new Store(fx.statePath);
     runCLI(["run", "--provider", "codex", "--headless", "--workspace", fx.ws, "-p", "args passthrough A", "--", "--yolo", "--model", "m-test"]);
@@ -115,8 +115,8 @@ describe("provider argument pass-through — real CLI subprocesses", () => {
   });
 
   it("`run -- codex --yolo` (provider named after the separator) works identically", async () => {
-    writeMockLauncher(fx.ws, "codex", "echo-task");
-    fx.cfg = testConfig(fx.root, "codex", join(fx.ws, "mock-codex.cmd"));
+    const bin = writeMockLauncher(fx.ws, "codex", "echo-task");
+    fx.cfg = testConfig(fx.root, "codex", bin);
     writeFileSync(fx.cfgPath, JSON.stringify(fx.cfg, null, 2));
     fx.store = new Store(fx.statePath);
     runCLI(["run", "--headless", "--workspace", fx.ws, "-p", "args passthrough B", "--", "codex", "--yolo"]);
@@ -129,8 +129,8 @@ describe("provider argument pass-through — real CLI subprocesses", () => {
   });
 
   it("`codex -- --yolo --profile pλ` (shortcut + unicode arg) survives the OS argv boundary", async () => {
-    writeMockLauncher(fx.ws, "codex", "echo-task");
-    fx.cfg = testConfig(fx.root, "codex", join(fx.ws, "mock-codex.cmd"));
+    const bin = writeMockLauncher(fx.ws, "codex", "echo-task");
+    fx.cfg = testConfig(fx.root, "codex", bin);
     writeFileSync(fx.cfgPath, JSON.stringify(fx.cfg, null, 2));
     fx.store = new Store(fx.statePath);
     runCLI(["codex", "--headless", "--workspace", fx.ws, "-p", "args passthrough C", "--", "--yolo", "--profile", "pλ-Ω"]);
@@ -143,8 +143,8 @@ describe("provider argument pass-through — real CLI subprocesses", () => {
   });
 
   it("multiple repeated raw flags (`--config a=1 --config b=2` style values) are NOT re-split, re-ordered or dropped", async () => {
-    writeMockLauncher(fx.ws, "codex", "echo-task");
-    fx.cfg = testConfig(fx.root, "codex", join(fx.ws, "mock-codex.cmd"));
+    const bin = writeMockLauncher(fx.ws, "codex", "echo-task");
+    fx.cfg = testConfig(fx.root, "codex", bin);
     writeFileSync(fx.cfgPath, JSON.stringify(fx.cfg, null, 2));
     fx.store = new Store(fx.statePath);
     runCLI([
@@ -172,11 +172,11 @@ describe("provider argument pass-through — real CLI subprocesses", () => {
   it("explicitly supplied provider args survive an AUTOMATIC exact-session resumption", async () => {
     // Fast-forwardable timings: zero margin/extra delay so the automatic wake
     // fires within seconds of the mock's own reset seconds.
-    writeMockLauncher(fx.ws, "codex", "quota-twice");
+    const bin = writeMockLauncher(fx.ws, "codex", "quota-twice");
     const env = { LIMITLESS_MOCK_RESET_SECONDS: "2" };
     process.env.LIMITLESS_MOCK_RESET_SECONDS = env.LIMITLESS_MOCK_RESET_SECONDS;
     try {
-      fx.cfg = testConfig(fx.root, "codex", join(fx.ws, "mock-codex.cmd"));
+      fx.cfg = testConfig(fx.root, "codex", bin);
       fx.cfg.autoResume = true;
       fx.cfg.resumeSafetyMarginMs = 0;
       fx.cfg.postResetExtraDelayMs = 0;

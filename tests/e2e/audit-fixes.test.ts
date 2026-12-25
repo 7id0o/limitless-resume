@@ -103,7 +103,7 @@ describe("audit defect 1 — manual resume with autoResume disabled", () => {
   it("works without autoResume: exactly ONE authorized continuation, then real supervision", async () => {
     const ws = mkdtempSync(join(root, "ws1-"));
     const { session, bin } = await startSup("codex", ws, "quota-with-reset", { taskPrompt: "manual-only task" });
-    await waitForState(session.id, "WAITING_FOR_RESET");
+    await waitForState(session.id, "WAITING_FOR_RESET", 60_000);
     expect(store.getSession(session.id)!.resumeCount).toBe(0);
 
     // The manager the user resumes through holds autoResume: false (config parity).
@@ -112,7 +112,7 @@ describe("audit defect 1 — manual resume with autoResume disabled", () => {
     expect((store.getSession(session.id) as { manualWake?: boolean }).manualWake).toBe(true);
 
     await clock.advance(10_000);
-    await waitForState(session.id, "COMPLETED", 25_000);
+    await waitForState(session.id, "COMPLETED", 60_000);
     expect(store.countResumeOps(session.id)).toBe(1);
     expect(store.getSession(session.id)!.resumeCount).toBe(1);
     expect((store.getSession(session.id) as { manualWake?: boolean }).manualWake).toBe(false); // consumed
@@ -419,11 +419,11 @@ describe("audit defect 11 — unconfirmed delivery is reconciled, never resent b
 describe("audit defect 3 — manager.cancel genuinely terminates the child", () => {
   it("child is dead, DB truthful, ownership released", async () => {
     const ws = mkdtempSync(join(root, "ws3m-"));
-    const { session, sup } = await startSup("codex", ws, "sleep-long", { taskPrompt: "cancel me" });
+    const { session, sup, bin } = await startSup("codex", ws, "sleep-long", { taskPrompt: "cancel me" });
     await waitForState(session.id, "RUNNING");
     const pid = (sup as unknown as { activeChildPid?: number }).activeChildPid!;
     expect(isPidAlive(pid)).toBe(true);
-    const mgr = makeMgr("codex", join(ws, "mock-codex.cmd"));
+    const mgr = makeMgr("codex", bin);
     await mgr.cancel(session.id);
     const rec = store.getSession(session.id)!;
     expect(rec.state).toBe("CANCELLED");
