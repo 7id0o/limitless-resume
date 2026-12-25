@@ -8,7 +8,7 @@ import { Scheduler } from "../scheduler/scheduler.ts";
 import { ResumeCoordinator } from "../resume/coordinator.ts";
 import { Notifier } from "../notify/notify.ts";
 import { getAdapter } from "../providers/registry.ts";
-import { loadConfig, type AppConfig } from "../config/config.ts";
+import { loadConfig, resolveHome, type AppConfig } from "../config/config.ts";
 import { SessionSupervisor, type SupervisorContext } from "./sessionSupervisor.ts";
 import { isTerminal } from "../core/stateMachine.ts";
 import type { ProviderId } from "../detect/rules.ts";
@@ -141,7 +141,11 @@ export class SessionManager {
   }
 
   private logFilePath(provider: string): string {
-    const dir = resolve(this.config.background.logDir.replace("~", process.env.HOME ?? process.env.USERPROFILE ?? "."));
+    // Only a LEADING ~ is a home marker. A plain replace rewrote Windows 8.3
+    // short paths such as C:\Users\RUNNER~1\AppData\Local\Temp into a
+    // broken C:\Users\RUNNERC:\Users\runneradmin1\... and every log write
+    // failed with ENOENT.
+    const dir = resolveHome(this.config.background.logDir);
     mkdirSync(dir, { recursive: true });
     return join(dir, `${provider}-${Date.now()}.log`);
   }

@@ -6,6 +6,8 @@ All notable changes are recorded here. The project follows semantic versioning f
 
 ### Fixed
 
+- The supervisor's log directory expands only a leading `~`. It used to replace the first `~` anywhere in the path, so a Windows 8.3 short path such as `C:\Users\RUNNER~1\AppData\Local\Temp` became `C:\Users\RUNNERC:\Users\runneradmin1\...` and every log write failed with `ENOENT`.
+- The version-consistency test compares line endings as LF, so a Windows checkout with `core.autocrlf` no longer fails on the Tauri lockfile.
 - The support bundle redacts POSIX temporary and system paths (`/tmp`, `/var`, `/private`, `/root`, `/opt`, `/srv`, `/mnt`, `/media`, `/run`) as well as `/home` and `/Users`, so a Linux or macOS daemon no longer exports its workspace path. A URL's own path is left alone.
 
 ### Tests
