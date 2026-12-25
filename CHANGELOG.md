@@ -4,7 +4,13 @@ All notable changes are recorded here. The project follows semantic versioning f
 
 ## Unreleased
 
-Nothing yet.
+### Fixed
+
+- The support bundle redacts POSIX temporary and system paths (`/tmp`, `/var`, `/private`, `/root`, `/opt`, `/srv`, `/mnt`, `/media`, `/run`) as well as `/home` and `/Users`, so a Linux or macOS daemon no longer exports its workspace path. A URL's own path is left alone.
+
+### Tests
+
+- `killFixtureProcs` is skipped on non-Windows platforms. The Ubuntu runner has no `powershell`, so four end-to-end files failed in cleanup with `spawnSync powershell ENOENT`.
 
 ## 1.0.0-rc.5 — 2026-12-25
 
