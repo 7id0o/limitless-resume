@@ -152,6 +152,11 @@ export async function waitFor(cond: () => boolean, timeoutMs = 8000): Promise<vo
  * WS-dependent tests call this in their cleanup hook BEFORE rmRfRetry.
  */
 export function killFixtureProcs(root: string): void {
+  // This sweep is Windows-only (CIM command lines + Stop-Process) and the
+  // Linux runners have no powershell binary. Killing the tree is not needed
+  // there, because POSIX releases the files a removed workspace held.
+  if (process.platform !== "win32") return;
+  if (!existsSync(root)) return;
   // Base64-encoded UTF-16LE PowerShell avoids catastrophic quoting on Win bash.
   const cmd = [
     `$PROOT = $env:LIMITLESS_FIXTURE_ROOT;`,

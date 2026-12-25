@@ -142,8 +142,10 @@ export function sanitizeDiagnosticText(value: string | undefined, paths: readonl
   out = out.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "<id>");
   // Windows absolute paths, including UNC paths.
   out = out.replace(/(?:\\\\[^\\\s"'<>]+\\[^\s"'<>]*|[A-Za-z]:\\(?:[^\\\s"'<>]+\\)*[^\\\s"'<>]*)/g, "<path>");
-  // POSIX home/project paths.
-  out = out.replace(/\/(?:home|Users)\/[^/\s"'<>]+(?:\/[^\s"'<>]*)?/g, "<path>");
+  // POSIX home/project and temporary paths. /tmp is included because the
+  // tests and the daemon isolate their state under it on Linux and macOS.
+  // The lookbehind keeps a URL's own path (https://host/home/x) intact.
+  out = out.replace(/(?<![\w:])\/(?:home|Users|tmp|private|var|root|opt|srv|mnt|media|run)\/[^\s"'<>]+/g, "<path>");
   return out.length > MAX_TEXT ? out.slice(0, MAX_TEXT - 1) + "…" : out;
 }
 
