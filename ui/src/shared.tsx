@@ -108,7 +108,7 @@ export function projectName(path: string): string {
 }
 
 export function providerName(id: string, display?: string): string {
-  return display ?? ({ codex: "Codex", claude: "Claude Code", gemini: "Gemini", opencode: "OpenCode", cursor: "Cursor", copilot: "Copilot" } as Record<string, string>)[id] ?? id;
+  return display ?? ({ codex: "Codex", claude: "Claude Code", gemini: "Gemini", opencode: "OpenCode", cursor: "Cursor", copilot: "Copilot", freebuff: "Freebuff" } as Record<string, string>)[id] ?? id;
 }
 
 export function modelFromArgs(args?: string[]): string | undefined {

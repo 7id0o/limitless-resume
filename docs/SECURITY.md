@@ -10,7 +10,7 @@ LIMITLESS RESUME is a local supervisor around provider CLIs you already installe
 2. **No credential handling.** The supervisor does not read, store, refresh or print API keys, OAuth tokens, cookies or keychain contents. Authentication belongs to each provider CLI.
 3. **No automatic approvals.** Permission, login, billing and context-window prompts park the session. The supervisor never sends `y`, Enter, or an equivalent.
 4. **No dangerous flags added.** It never adds `--yolo`, `--dangerously-skip-permissions`, `danger-full-access`, or similar. Explicit user arguments are forwarded with a warning; the decision remains the user's.
-5. **No blind injection.** PTY keystroke injection is opt-in and disabled by default. The idle-TUI handoff is a separate, explicit process handoff, not keystroke automation, and is blocked while output or an approval prompt is active.
+5. **No blind injection.** Same-window typing (`resume.allowPtyInjection`, on by default) needs verified quota evidence, a window this supervisor owns, and no approval prompt. It sends one continuation message and Enter. The idle-TUI handoff is a separate, explicit process handoff, not keystroke automation, and is blocked while output or an approval prompt is active.
 6. **No duplicate agents.** Ownership is transactional and a live process that owns the conversation is not raced.
 7. **No shell construction for provider arguments.** Arguments are passed as an argv array. Provider output is data, never a command.
 8. **No telemetry.** There is no analytics endpoint, crash upload, or remote logging. The control plane binds to loopback.
@@ -87,7 +87,7 @@ Idle handoff is disabled by default and requires `resume.handoffOpenTui=true` pl
 
 The supervisor tree-terminates the child, verifies death, and reopens the exact conversation after the reset. It cannot observe provider-internal tool state; the quiet period is a safety heuristic. This limitation is documented rather than hidden.
 
-`resume.allowPtyInjection` is off by default and never used for approvals. Modern provider paths use a documented resume command instead.
+`resume.allowPtyInjection` is on by default, because an interactive Codex window stays open at a quota limit. It only types the continuation message after a verified quota block, and it never answers an approval prompt; approvals stay manual. Modern provider paths still use a documented resume command.
 
 ## Data inventory
 

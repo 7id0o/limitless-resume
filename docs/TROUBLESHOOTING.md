@@ -88,7 +88,7 @@ Do not add `unsafe-inline`, `unsafe-eval` or a wildcard to silence an error; fix
 
 ## Native terminals
 
-### `codex`, `claude`, `gemini`, `opencode`, `cursor` or `copilot` is not found
+### `codex`, `claude`, `gemini`, `opencode`, `cursor`, `copilot` or `freebuff` is not found
 
 The CLI is not on `PATH`. Install it, or configure an explicit binary:
 
@@ -146,13 +146,13 @@ Native executables receive multiline values as one argv entry. A `.cmd`/`.bat` n
 
 ### `WAITING_FOR_USER — auto-resume not enabled`
 
-This is expected. Automatic continuation is opt-in:
+Automatic continuation is on by default. If the log says `auto-resume not enabled`, that setting is off in your config. Turn it on:
 
 ```bash
 limitless codex --auto-resume
 ```
 
-or set `"autoResume": true` in config, then:
+or press **Turn on automatic resume** in the dashboard overview, or set `"autoResume": true` in config, then:
 
 ```bash
 limitless resume <id>

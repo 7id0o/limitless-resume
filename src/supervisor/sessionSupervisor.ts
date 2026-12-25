@@ -22,6 +22,12 @@ import { precreateSessionRef } from "./identity.ts";
 import { assessUnattendedBudget, effectiveUnattendedCapMs, initialUnattendedBudgetDeadline } from "../core/unattended.ts";
 
 /**
+ * Delay before typing a continuation into an agent that starts a NEW provider
+ * session on the next message (Freebuff's hourly free session).
+ */
+const CONTINUE_ON_NEXT_MESSAGE_DELAY_MS = 2_000;
+
+/**
  * Session supervisor engine: owns one agent session. Runs the FSM,
  * watches the agent stream, keeps exactly one pending wake per session, and
  * delivers continuations only through provider-supported commands. Delivery is
@@ -868,7 +874,17 @@ export class SessionSupervisor {
       store.updateSession(this.session.id, { lastKind: undefined, lastError: undefined });
       this.res.lastKind = undefined;
     }
-    const spec = adapter.launch(opts);
+    let spec: LaunchSpec;
+    try {
+      spec = adapter.launch(opts);
+    } catch (e) {
+      // A provider that refuses this launch shape (e.g. TUI-only Freebuff in
+      // non-interactive mode) must park, never crash the supervisor.
+      const reason = `agent launch refused: ${(e as Error).message}`;
+      store.audit("launch-refused", `session=${this.session.id}: ${reason}`);
+      this.apply({ state: "WAITING_FOR_USER", reason, lastError: reason });
+      return;
+    }
     if (!this.apply({ state: "RUNNING", reason: "agent launched" })) {
       store.audit("launch-abandoned", `session=${this.session.id} state=${this.res.state}; launch not started (transition rejected)`);
       return;
@@ -1060,6 +1076,20 @@ export class SessionSupervisor {
    * never chosen from a session list — it is only ever what the provider
    * itself announced in its own output (structured thread/session events).
    */
+  /**
+   * Adapters that can name the conversation from their own local store
+   * (Freebuff chat directories) expose `discoverSessionRef`. Used only for
+   * diagnostics and exact-id display; it never selects the newest chat.
+   */
+  private discoverSessionRefFromStore(): void {
+    if (this.res.sessionRef) return;
+    const a = this.ctx.adapter as ProviderAdapter & { discoverSessionRef?: (ws: string) => string | undefined };
+    if (!a.discoverSessionRef) return;
+    let ref: string | undefined;
+    try { ref = a.discoverSessionRef(this.res.workspace); } catch { ref = undefined; }
+    if (ref) this.noteSessionRef(ref);
+  }
+
   private noteSessionRef(ref: string | undefined): void {
     if (!ref) return;
     if (ref === this.res.sessionRef) return;
@@ -1318,6 +1348,26 @@ export class SessionSupervisor {
         }
         return;
       }
+      // A provider that starts a NEW session on the next message (Freebuff's
+      // hourly free session) needs no reset wait: type the continuation into
+      // the open window shortly. Without an open window + explicit injection
+      // opt-in, park with exact guidance instead of guessing.
+      if (ev.resetAtMs === undefined && this.ctx.adapter.capabilities.continuesOnNextMessage === true) {
+        this.discoverSessionRefFromStore();
+        const pid = this.activeChildPid ?? res.detachPid;
+        if (pid && isPidAlive(pid) && this.canInjectContinueIntoTui(pid)) {
+          const at = this.ctx.clock.nowMs() + CONTINUE_ON_NEXT_MESSAGE_DELAY_MS;
+          this.ctx.store.audit("continue-on-next-message", `session=${res.id} pid=${pid}; provider starts a new session on the next message`);
+          this.prepareWait(at, `${ev.summary} — a new message starts a new provider session`, ev.kind, ev.raw, "relative-delay", { extraDelayMs: 0 });
+          return;
+        }
+        const reopen = res.sessionRef ? ` Reopen the exact chat with: freebuff --continue ${res.sessionRef}.` : "";
+        this.humanize({
+          kind: ev.kind, confidence: 1, source: "inference", rulesetVersion: 0,
+          summary: `${this.ctx.adapter.displayName} starts a new session on the next message, but no open window with continuation typing is available. Keep that window open and send a message.${reopen} Enable resume.allowPtyInjection ('Type the continuation into the open window') to let LIMITLESS type it automatically.`,
+        });
+        return;
+      }
       // vague wording ("try again in 5m") without a parsable reset
       // time must never schedule an automatic recovery on its own.
       if (ev.requiresReset && !ev.resetAtMs) {
@@ -1430,7 +1480,7 @@ export class SessionSupervisor {
 
   /* ================= waits ================= */
 
-  private prepareWait(resetAtMs: number | undefined, why: string, kind: EventKind, raw?: string, resetBasisHint?: SessionRecord["resetBasis"]): void {
+  private prepareWait(resetAtMs: number | undefined, why: string, kind: EventKind, raw?: string, resetBasisHint?: SessionRecord["resetBasis"], opts: { extraDelayMs?: number } = {}): void {
     let res = this.res;
     const now = this.ctx.clock.nowMs();
     const cfg = this.ctx.config;
@@ -1496,7 +1546,7 @@ export class SessionSupervisor {
     // Conservative-policy waits (`at` right-shifted from now) respect their own
     // self-imposed safety margin; the extra provider-reset delay doesn't apply —
     // they already can't fire early by defination.
-    const withMargin = basis === "conservative-policy" ? at : at + cfg.resumeSafetyMarginMs + cfg.postResetExtraDelayMs;
+    const withMargin = basis === "conservative-policy" ? at : at + cfg.resumeSafetyMarginMs + (opts.extraDelayMs ?? cfg.postResetExtraDelayMs);
     // Initialize the LOCAL cap from the provider plan (not from the provider
     // deadline itself), and surface a shortfall before the wake is scheduled.
     // Existing caps are never changed here; explicit authorization is required.
@@ -1796,13 +1846,17 @@ export class SessionSupervisor {
       const whereToGo = res.sessionRef && adapter.id === "codex"
         ? ` The provider conversation id (${res.sessionRef}) is persisted; when the current process exits, the recorded wake plan resumes THAT exact conversation non-interactively, or continue it manually with: codex resume ${res.sessionRef}`
         : "";
-      const reason = `original agent process (pid ${originalChildPid}) is STILL alive — refusing to start a second agent on the same conversation; close the interactive agent or run: limitless resume ${res.id.slice(0, 8)}.${whereToGo}`;
-      if (this.apply({ state: "WAITING_FOR_USER", reason, lastError: undefined, resumeAfterChildExit: true })) {
+      const tuiOnly = adapter.capabilities.nonInteractive === false;
+      const reason = tuiOnly
+        ? `original ${adapter.displayName} window (pid ${originalChildPid}) is STILL alive. ${adapter.displayName} has no headless resume, so this conversation can only continue inside that window: send a message there, or enable resume.allowPtyInjection and the continuation is typed automatically.`
+        : `original agent process (pid ${originalChildPid}) is STILL alive — refusing to start a second agent on the same conversation; close the interactive agent or run: limitless resume ${res.id.slice(0, 8)}.${whereToGo}`;
+      if (this.apply({ state: "WAITING_FOR_USER", reason, lastError: undefined, resumeAfterChildExit: !tuiOnly })) {
         // Follow-through: once the user closes the TUI, the recorded plan
         // resumes this exact conversation automatically. The flag is PERSISTED
         // so a supervisor/daemon restart does not lose the plan; onAgentExit
-        // and the heartbeat liveness poll both honor it.
-        this.resumeAfterLiveChildExit = true;
+        // and the heartbeat liveness poll both honor it. A TUI-only provider
+        // cannot deliver after exit, so it is never re-armed there.
+        this.resumeAfterLiveChildExit = !tuiOnly;
       }
       this.ctx.store.audit("resume-refused-live-child", `session=${res.id} pid=${originalChildPid}; no duplicate agent launched`);
       this.ctx.notifier.notify("resume-refused", reason);
@@ -1825,6 +1879,17 @@ export class SessionSupervisor {
         return;
       }
       await this.launchResume(spec);
+      return;
+    }
+    if (adapter.capabilities.nonInteractive === false) {
+      // TUI-only provider (Freebuff): no headless resume exists, and the window
+      // that could accept a typed continuation is gone. Park instead of
+      // spawning an unattended terminal.
+      const ref = res.sessionRef ? ` Reopen the exact chat with: freebuff --continue ${res.sessionRef}.` : "";
+      this.humanize({
+        kind: "UNKNOWN_ERROR", confidence: 1, source: "inference", rulesetVersion: 0,
+        summary: `${adapter.displayName} has no headless resume and its window is not open for a continuation.${ref}`,
+      });
       return;
     }
     if (!res.sessionRef) {

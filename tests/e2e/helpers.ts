@@ -123,6 +123,10 @@ export function writeMockLauncher(ws: string, provider: string, scenario: string
 export function testConfig(root: string, provider: ProviderId, binPath: string): AppConfig {
   return ConfigSchema.parse({
     autoResume: true,
+    // Tests are explicit about same-window typing. The shipping default is ON
+    // (it is what makes an open Codex TUI resume), but the refusal/park paths
+    // are asserted across many suites, so keep injection opt-in here.
+    resume: { allowPtyInjection: false },
     resumeSafetyMarginMs: 100,
     retry: { maxRetriesPerInterruption: 3, maxUsageWindows: 5, noResetTimeDelayMs: 2000, backoffMultiplier: 2, maxBackoffMs: 60_000 },
     background: { enabled: false, logDir: join(root, "logs") },

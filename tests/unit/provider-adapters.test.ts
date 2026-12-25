@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
+import { mkdtempSync, mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { getAdapter, listAdapters } from "../../src/providers/registry.ts";
+import { FreebuffAdapter, splitExplicitFreebuffContinue } from "../../src/providers/freebuff.ts";
 import { capabilityMatrixFor, CAPABILITY_KEYS } from "../../src/providers/capabilities.ts";
 import { extractStructured } from "../../src/providers/structured.ts";
 import { rulesFor } from "../../src/detect/rules.ts";
 
 describe("provider registry / capability matrix", () => {
-  it("registers all six primary adapters and each has a matrix entry", () => {
-    expect(listAdapters().map(a => a.id).sort()).toEqual(["claude", "codex", "copilot", "cursor", "gemini", "opencode"]);
+  it("registers all seven primary adapters and each has a matrix entry", () => {
+    expect(listAdapters().map(a => a.id).sort()).toEqual(["claude", "codex", "copilot", "cursor", "freebuff", "gemini", "opencode"]);
     for (const a of listAdapters()) {
       const m = capabilityMatrixFor(a.id);
       expect(m, `matrix for ${a.id}`).toBeDefined();
@@ -23,6 +27,8 @@ describe("provider registry / capability matrix", () => {
     // Documented but uninstalled here: never advertised as verified.
     expect(capabilityMatrixFor("cursor")!.capabilities.exactSessionResume).toBe("NOT VERIFIED");
     expect(capabilityMatrixFor("copilot")!.capabilities.exactSessionResume).toBe("NOT VERIFIED");
+    expect(capabilityMatrixFor("freebuff")!.capabilities.headlessLaunch).toBe("UNAVAILABLE");
+    expect(capabilityMatrixFor("freebuff")!.capabilities.autoResumeWhileTuiOpen).toBe("LIMITED");
   });
 
   it("reports provider-specific limitations with the matrix", () => {
@@ -97,6 +103,60 @@ describe("Gemini CLI adapter", () => {
     expect(ref).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     const spec = a.launch({ workspace: "C:/w", mode: "interactive", sessionRef: ref });
     expect(spec.argv).toEqual(["gemini", "--session-id", ref]);
+  });
+});
+
+describe("Freebuff adapter", () => {
+  function fixture() {
+    const root = mkdtempSync(join(tmpdir(), "freebuff-chats-"));
+    const adapter = new FreebuffAdapter({ configRoot: root });
+    const workspace = join(root, "work", "proj");
+    const chats = join(root, "projects", "proj", "chats");
+    mkdirSync(chats, { recursive: true });
+    return { root, adapter, workspace, chats };
+  }
+
+  it("launches the TUI only and forwards user args", () => {
+    const { adapter, workspace } = fixture();
+    const spec = adapter.launch({ workspace, mode: "interactive", adapterArgs: ["--trust-agents"] });
+    expect(spec.argv).toEqual(["freebuff", "--trust-agents"]);
+    expect(spec.usePty).toBe(true);
+    expect(adapter.capabilities.nonInteractive).toBe(false);
+    expect(adapter.capabilities.continuesOnNextMessage).toBe(true);
+    expect(() => adapter.launch({ workspace, mode: "non-interactive", prompt: "x" })).toThrow(/no headless mode/i);
+    expect(() => adapter.resumeExec({ sessionRef: "x", continuation: "y", workspace })).toThrow(/no non-interactive resume/i);
+  });
+
+  it("reopens only a chat id whose directory really exists", () => {
+    const { adapter, workspace, chats } = fixture();
+    mkdirSync(join(chats, "2026-12-25T10-00-00.000Z"));
+    const spec = adapter.launch({ workspace, mode: "interactive", sessionRef: "2026-12-25T10-00-00.000Z" });
+    expect(spec.argv).toEqual(["freebuff", "--continue", "2026-12-25T10-00-00.000Z"]);
+    expect(adapter.hasChat(workspace, "2026-12-25T10-00-00.000Z")).toBe(true);
+    expect(() => adapter.launch({ workspace, mode: "interactive", sessionRef: "2026-01-01T00-00-00.000Z" })).toThrow(/most recent chat/i);
+  });
+
+  it("binds a launch to exactly one new chat directory and never guesses", () => {
+    const { adapter, workspace, chats } = fixture();
+    mkdirSync(join(chats, "2026-12-24T10-00-00.000Z"));
+    adapter.launch({ workspace, mode: "interactive" });
+    expect(adapter.discoverSessionRef(workspace)).toBeUndefined();
+    mkdirSync(join(chats, "2026-12-25T10-00-00.000Z"));
+    expect(adapter.discoverSessionRef(workspace)).toBe("2026-12-25T10-00-00.000Z");
+    mkdirSync(join(chats, "2026-12-25T11-00-00.000Z"));
+    expect(adapter.discoverSessionRef(workspace)).toBeUndefined();
+  });
+
+  it("parses an explicit --continue id out of forwarded args", () => {
+    expect(splitExplicitFreebuffContinue(["--continue", "chat-1", "--cwd", "x"])).toEqual({ adapterArgs: ["--cwd", "x"], sessionRef: "chat-1", receivedContinue: true });
+    expect(splitExplicitFreebuffContinue(["--continue=chat-2"])).toEqual({ adapterArgs: [], sessionRef: "chat-2", receivedContinue: true });
+    expect(splitExplicitFreebuffContinue(["--continue"])).toEqual({ adapterArgs: [], sessionRef: undefined, receivedContinue: true });
+  });
+
+  it("classifies the free session boundary as a quota event", () => {
+    const rule = rulesFor("freebuff").find(r => r.kind === "QUOTA_EXHAUSTED" && r.pattern.test("Your free session ended, so the agent stopped here. Send a message to start a new session and continue."));
+    expect(rule).toBeDefined();
+    expect(rule!.confidence).toBeGreaterThanOrEqual(0.9);
   });
 });
 

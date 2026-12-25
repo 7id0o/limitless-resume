@@ -2,6 +2,29 @@
 
 All notable changes are recorded here. The project follows semantic versioning for its public CLI and desktop UI.
 
+## Unreleased
+
+Nothing yet.
+
+## 1.0.0-rc.5 — 2026-12-25
+
+### Added
+
+- Freebuff provider (`limitless freebuff`). It has no headless mode, so automatic continuation happens in its open window: after the free session ends, the supervisor types the continuation there (explicit `resume.allowPtyInjection` opt-in) and Freebuff starts the next session in the same chat. A closed window is parked with the exact `freebuff --continue <chat-id>` command.
+- `limitless freebuff --continue <chat-id>` supervises one exact saved chat. A bare `--continue` picker and an unknown chat id are refused, because Freebuff would silently reopen the most recent chat.
+
+### Changed
+
+- **Automatic resume is ON by default.** A real log showed a wake firing on time and then parking with `auto-resume not enabled`, because a first-run config file wrote `autoResume: false`. The same applies to `resume.allowPtyInjection`, which is now `true`, so an open Codex window gets the continuation typed into it instead of waiting for the window to close. `manualOnly` and `dryRun` remain available, and the destructive idle handoff stays opt-in.
+- Config files with `schema: 1` are migrated on load to `schema: 2`: `autoResume` and `resume.allowPtyInjection` become `true` unless the file sets `manualOnly: true`. The old file is kept as `config.json.pre-v2.bak`.
+- `limitless ui` opens the browser through `cmd /c start` on Windows and falls back to `explorer.exe`. The old single `explorer.exe <url>` call is the usual reason the dashboard never opened. If no launcher starts, the command prints the one-time 60-second link instead of reporting success.
+- The overview shows a warning banner with a `Turn on automatic resume` button whenever `autoResume` is off, and the launch notice for an off setting is now a boxed block instead of one quiet line.
+- `limitless setup` asks for automatic resume with `[Y/n]`, and `limitless config init` now says the setting is on.
+- The dashboard has a new design: a control-room panel with graphite surfaces, hairline rules and one warm signal colour. The overview leads with the time to the next continuation and a three-station rail (now, quota reset, continues) built from real times only.
+- The dashboard bundles its own fonts (Space Grotesk, IBM Plex Sans, IBM Plex Mono) in `ui/fonts.css`, so it needs no network and stops falling back to system fonts. The control plane now serves `.woff2` with the `font/woff2` type.
+- An interactive launch now says `Auto-resume is OFF for this run` when `autoResume` is not enabled. Before this, a default install printed nothing and a supervised run looked automatic when nothing could continue.
+- `limitless doctor` reports the effective continuation policy: auto-resume, open-window typing (`resume.allowPtyInjection`), TUI reopen (`resume.reopenTui`) and idle handoff (`resume.handoffOpenTui`). A disabled auto-resume is listed as a problem with the exact repair action.
+
 ## 1.0.0-rc.4 — 2026-12-24
 
 ### Changed

@@ -8,6 +8,7 @@ import { RealClock } from "../core/clock.ts";
 import { StructuredLogger } from "../logging/logger.ts";
 import { getAdapter, listAdapters, listTier2 } from "../providers/registry.ts";
 import { splitExplicitCodexResume } from "../providers/codex.ts";
+import { splitExplicitFreebuffContinue } from "../providers/freebuff.ts";
 import { CAPABILITY_KEYS, CAPABILITY_LABELS, capabilityMatrixFor } from "../providers/capabilities.ts";
 import { runDashboard, type DashboardAction } from "../dashboard/dashboard.ts";
 import { SessionSupervisor } from "../supervisor/sessionSupervisor.ts";
@@ -33,7 +34,7 @@ import { buildSupportBundle } from "../ui/diagnostics.ts";
 import { deriveSessionStatus } from "../ui/sessionStatus.ts";
 import { VERSION } from "../core/version.ts";
 
-const PROVIDER_IDS = ["codex", "claude", "gemini", "opencode", "cursor", "copilot"] as const;
+const PROVIDER_IDS = ["codex", "claude", "gemini", "opencode", "cursor", "copilot", "freebuff"] as const;
 
 function makeLogger(cfg: AppConfig, quiet = false): StructuredLogger {
   return new StructuredLogger({
@@ -145,6 +146,16 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
   const workspace = String(cmdOpts.workspace ?? process.cwd());
   const prompt = cmdOpts.prompt as string | undefined;
   const interactive = !cmdOpts.headless;
+  // A provider without a non-interactive mode (Freebuff) cannot be run
+  // headless or detached; fail before any child or daemon is started.
+  if (cmdOpts.headless || cmdOpts.detach) {
+    const nonInteractiveAdapter = getAdapter(provider);
+    if (!nonInteractiveAdapter.capabilities.nonInteractive) {
+      console.error(`${nonInteractiveAdapter.displayName} has no non-interactive mode: launch its terminal without --headless/--detach (example: limitless ${provider}).`);
+      process.exitCode = 1;
+      return;
+    }
+  }
   const spec = {
     provider, workspace, prompt,
     interactive,
@@ -223,6 +234,23 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
       explicitRef = parsed.sessionRef;
       launchArgs = parsed.adapterArgs;
     }
+    if (provider === "freebuff") {
+      const parsed = splitExplicitFreebuffContinue(launchArgs);
+      if (parsed.receivedContinue && !parsed.sessionRef) {
+        console.error("A bare `freebuff --continue` picker cannot be supervised because the exact chat is not known yet. Pass the chat id: limitless freebuff --continue <chat-id>");
+        process.exitCode = 1;
+        store.close();
+        return;
+      }
+      if (parsed.sessionRef && !(adapter as { hasChat?(ws: string, id: string): boolean }).hasChat?.(workspace, parsed.sessionRef)) {
+        console.error(`Freebuff chat ${parsed.sessionRef} was not found in this workspace's saved chats. Refusing to launch: \`--continue\` would silently reopen a different (most recent) chat.`);
+        process.exitCode = 1;
+        store.close();
+        return;
+      }
+      explicitRef = parsed.sessionRef;
+      launchArgs = parsed.adapterArgs;
+    }
     if (explicitRef) {
       const prior = store.findSessions({ includeArchived: true })
         .filter(s => s.sessionRef === explicitRef && !isTerminal(s.state));
@@ -264,6 +292,33 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
       } else {
         console.error("Interactive TUI note: if this TUI reports a quota while it stays open, no second agent will be started. Close the TUI when safe and the saved exact-session plan resumes automatically; for fully unattended recovery, use --headless.");
       }
+    } else {
+      // Loud on purpose. A real user watched a wake fire and then read
+      // "auto-resume not enabled" in the log; the warning was one quiet line.
+      console.error([
+        "",
+        "  ================================================================",
+        "   AUTOMATIC RESUME IS OFF. Nothing continues by itself:",
+        "   not at a quota reset, and not when this session ends.",
+        "",
+        "   Fix it:  limitless codex --auto-resume   (or the same flag for",
+        "            any provider), or turn on Settings -> Automatic recovery",
+        "            in the dashboard.",
+        "  ================================================================",
+        "",
+      ].join("\n"));
+    }
+    if (config.ui.controlPlane.enabled) {
+      console.error("Watch this session: run `limitless ui` in a second terminal. It opens the dashboard in your browser.");
+    }
+    if (provider === "freebuff") {
+      // Freebuff accepts no launch prompt argument. Say so instead of dropping it.
+      if (prompt) console.error("Freebuff has no launch prompt argument: type the task in the Freebuff window. The -p text is kept only as this session's task reference.");
+      if (config.autoResume && config.resume.allowPtyInjection) {
+        console.error("Freebuff note: when the free session ends and its window stays open, LIMITLESS types the continuation there to start the next session. The window must stay open.");
+      } else {
+        console.error("Freebuff note: it has no headless resume. When the free session ends, keep the window open and send a message, or enable 'Type the continuation into the open window' (resume.allowPtyInjection) for automatic continuation.");
+      }
     }
     if (provider === "claude") {
       // First-run onboarding stays interactive and human-controlled: LIMITLESS
@@ -280,7 +335,7 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
     if (explicitRef) {
       sessionRef = explicitRef;
       store.updateSession(session.id, { sessionRef: explicitRef });
-      console.error(`Resuming existing Codex conversation ${explicitRef} under supervision`);
+      console.error(`Resuming existing ${adapter.displayName} conversation ${explicitRef} under supervision`);
     } else {
       sessionRef = await precreateSessionRef({
         adapter,
@@ -1005,15 +1060,18 @@ export function buildProgram(): Command {
       st.close();
       console.log("");
       console.log("Unattended limits: max 3 retries, max 5 quota windows, 72h standard local budget (reset-aware when a quota window is scheduled). The local cap is separate from provider quota resets; long-running supervision is explicit opt-in. No provider bypass, no auto-approval.");
-      const a1 = await question("Enable automatic resumption after quota resets? [y/N] ");
+      const a1 = await question("Enable automatic resumption after quota resets? [Y/n] ");
       const a2 = await question("Install login autostart for the background supervisor? [y/N] ");
       prompter.close();
-      if (a1 === "y" || a1 === "yes") {
+      if (a1 === "" || a1 === "y" || a1 === "yes") {
         config.autoResume = true;
+        config.resume = { ...config.resume, allowPtyInjection: true };
         saveConfig(config, load.path);
-        console.log("autoResume: true — resumption happens automatically at reset.");
+        console.log("autoResume: true — the same conversation continues at reset, and an open agent window gets the continuation typed into it.");
       } else {
-        console.log("autoResume stays disabled — the supervisor will wait for `limitless resume <id>`.");
+        config.autoResume = false;
+        saveConfig(config, load.path);
+        console.log("autoResume: false — the supervisor will wait for `limitless resume <id>`.");
       }
       if (a2 === "y" || a2 === "yes") {
         const r = installLoginAutostart(program.opts().config, config.background.logDir);
@@ -1180,6 +1238,14 @@ export function buildProgram(): Command {
     console.log(`- config file: ${cfgPath} (autoResume=${cfg.autoResume ? "true" : "false"})`);
     console.log(`- state file:  ${program.opts().stateFile ?? cfg.stateFile}`);
     console.log(`- log dir:     ${cfg.logging.fileDir}`);
+    // Effective continuation policy: the three switches that decide whether a
+    // supervised interactive run can continue by itself. Without this line a
+    // default install looks automatic but never resumes anything.
+    if (cfg.autoResume) {
+      ok(`continuation: auto-resume ON — open-window typing ${cfg.resume.allowPtyInjection ? "ON" : "OFF"} (resume.allowPtyInjection), reopen TUI ${cfg.resume.reopenTui ? "ON" : "OFF"} (resume.reopenTui), idle handoff ${cfg.resume.handoffOpenTui ? "ON" : "OFF"} (resume.handoffOpenTui)`);
+    } else {
+      warn(`continuation: auto-resume OFF — nothing continues at a quota limit or a session end. Enable it with --auto-resume or set autoResume=true in ${cfgPath}`);
+    }
 
     console.log(problems === 0 ? "doctor: no problems found" : `doctor: ${problems} problem(s) above — each lists a specific repair action; no data was modified or deleted`);
     if (problems > 0) process.exitCode = 1;
@@ -1270,7 +1336,7 @@ export function buildProgram(): Command {
   const cfgCmd = program.command("config").description("configuration lifecycle");
   cfgCmd.command("init [path]").description("write a default config file").action((path?: string) => {
     const p = saveConfig(JSON.parse(configTemplate()) as AppConfig, path);
-    console.error(`wrote ${p} — set autoResume=true to opt in (or pass --auto-resume)`);
+    console.error(`wrote ${p} — automatic resume is ON. Set autoResume=false if you want manual control.`);
   });
   cfgCmd.command("show").description("print effective config").action(() => {
     const { config, path } = loadConfig(program.opts().config);

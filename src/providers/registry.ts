@@ -4,6 +4,7 @@ import { GeminiAdapter } from "./gemini.ts";
 import { OpenCodeAdapter } from "./opencode.ts";
 import { CursorAdapter } from "./cursor.ts";
 import { CopilotAdapter } from "./copilot.ts";
+import { FreebuffAdapter } from "./freebuff.ts";
 import { TIER2_DECLARATIONS } from "./tier2.ts";
 import type { ProviderAdapter } from "./types.ts";
 import type { ProviderId } from "../detect/rules.ts";
@@ -20,6 +21,7 @@ const adapters: Record<ProviderId, ProviderAdapter> = {
   opencode: new OpenCodeAdapter(),
   cursor: new CursorAdapter(),
   copilot: new CopilotAdapter(),
+  freebuff: new FreebuffAdapter(),
 };
 
 export function getAdapter(id: ProviderId): ProviderAdapter {

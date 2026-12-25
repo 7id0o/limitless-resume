@@ -141,7 +141,7 @@ export function Settings(props: { theme: Theme; setTheme: (t: Theme) => void; na
               <label class="field"><span>Default agent</span>
                 <select value={defaults.provider ?? "codex"} onChange={e => void patch({ defaults: { ...defaults, provider: (e.target as HTMLSelectElement).value } })}>
                   <option value="codex">OpenAI Codex CLI</option><option value="claude">Anthropic Claude Code</option><option value="gemini">Google Gemini CLI</option>
-                  <option value="opencode">OpenCode</option><option value="cursor">Cursor CLI</option><option value="copilot">GitHub Copilot CLI</option>
+                  <option value="opencode">OpenCode</option><option value="cursor">Cursor CLI</option><option value="copilot">GitHub Copilot CLI</option><option value="freebuff">Freebuff</option>
                 </select>
               </label>
               <label class="field"><span>Default mode</span>
