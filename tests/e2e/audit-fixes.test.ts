@@ -116,7 +116,7 @@ describe("audit defect 1 — manual resume with autoResume disabled", () => {
     expect(store.countResumeOps(session.id)).toBe(1);
     expect(store.getSession(session.id)!.resumeCount).toBe(1);
     expect((store.getSession(session.id) as { manualWake?: boolean }).manualWake).toBe(false); // consumed
-  });
+  }, 150_000);
 
   it("without a manual attempt, the wait does NOT continue by itself", async () => {
     const ws = mkdtempSync(join(root, "ws1b-"));

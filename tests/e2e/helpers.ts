@@ -179,12 +179,20 @@ export function killFixtureProcs(root: string): void {
  * tree handles / indexers). REAL awaited sleeps between attempts — a busy-spin
  * starves the kernel's handle-release path and just burns CPU.
  */
-export async function rmRfRetry(p: string, attempts = 10): Promise<void> {
+export async function rmRfRetry(p: string, attempts = 15): Promise<void> {
+  let swept = false;
   for (let i = 0; i < attempts; i++) {
     try { rmSync(p, { recursive: true, force: true }); return; }
     catch (e) {
+      // A live descendant still owns a directory handle on Windows. Sweep the
+      // fixture processes once, then keep retrying with backoff.
+      const code = (e as NodeJS.ErrnoException).code;
+      if (!swept && i >= 2 && (code === "EBUSY" || code === "EPERM" || code === "ENOTEMPTY")) {
+        swept = true;
+        try { killFixtureProcs(p); } catch { /* best effort */ }
+      }
       if (i === attempts - 1) throw e;
-      await new Promise(r => setTimeout(r, 250 * (i + 1))); // 250ms .. ~2.5s
+      await new Promise(r => setTimeout(r, 250 * (i + 1))); // 250ms .. ~3.75s
     }
   }
 }
