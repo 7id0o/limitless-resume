@@ -36,7 +36,10 @@ jobs:
       - name: Build backend
         run: npm run build
       - name: Unit, mock e2e and integration tests
-        run: npm test
+        # One worker: every e2e file spawns real CLI children, PTYs and timers.
+        # Two workers on a shared 4-vCPU runner starved the state-machine waits
+        # and produced timeout failures unrelated to product behaviour.
+        run: npm test -- --maxWorkers=1 --minWorkers=1
       - name: Database-concurrency repro (multi-process writers)
         run: npx vitest run tests/e2e/multi-process-writers.test.ts
       - name: Pack sanity (contents only)
