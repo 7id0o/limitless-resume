@@ -1,6 +1,6 @@
 {
   "name": "limitless-resume",
-  "version": "1.0.0-rc.6",
+  "version": "1.0.0-rc.7",
   "description": "Local-first background supervisor that automatically resumes AI coding agents (Codex, Claude Code, Gemini CLI, OpenCode, Cursor CLI, Copilot CLI, Freebuff) after their usage/rate limits reset — legitimately, without bypassing provider restrictions.",
   "private": false,
   "license": "MIT",
@@ -38,6 +38,8 @@
     "docs/",
     "examples/",
     "ui/index.html",
+    "ui/shell.html",
+    "ui/shell.css",
     "ui/app.js",
     "ui/app.css",
     "ui/fonts.css",

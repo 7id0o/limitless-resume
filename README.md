@@ -36,6 +36,8 @@ The desktop companion is a viewer, not a second supervisor:
 limitless ui
 ```
 
+Run this command after you install the desktop shell. The Start Menu shortcut alone cannot sign in, so it shows a page that asks for this command.
+
 ![LIMITLESS RESUME overview](docs/screenshots/overview-dark.png)
 
 <sub>Captured from an isolated demo profile with seeded sessions and mock provider binaries. Screens: [dark](docs/screenshots/overview-dark.png) · [light](docs/screenshots/overview-light.png) · [compact](docs/screenshots/overview-compact.png) · [sessions](docs/screenshots/sessions.png) · [session detail](docs/screenshots/session-detail.png) · [activity](docs/screenshots/activity.png) · [diagnostics](docs/screenshots/diagnostics.png) · [launcher](docs/screenshots/launcher.png) · [providers](docs/screenshots/providers.png) · [settings](docs/screenshots/settings.png)</sub>
@@ -119,7 +121,7 @@ Or install the packed package:
 
 ```bash
 npm pack
-npm install -g ./limitless-resume-1.0.0-rc.6.tgz
+npm install -g ./limitless-resume-1.0.0-rc.7.tgz
 ```
 
 ## Start supervising
@@ -222,10 +224,12 @@ Outputs:
 
 ```
 desktop/tauri/src-tauri/target/release/limitless-resume-ui.exe
-desktop/tauri/src-tauri/target/release/bundle/nsis/Limitless Resume UI_1.0.0-rc.6_x64-setup.exe
+desktop/tauri/src-tauri/target/release/bundle/nsis/Limitless Resume UI_1.0.0-rc.7_x64-setup.exe
 ```
 
 The installer is per-user and **unsigned** in this repository. SmartScreen or endpoint protection may warn. Release builds should be signed in CI; never disable security software to work around a warning.
+
+Start the dashboard with `limitless ui`, not with the Start Menu shortcut. The shortcut starts the viewer alone and has no dashboard to show; it displays the command to run.
 
 See [docs/RELEASE.md](docs/RELEASE.md).
 

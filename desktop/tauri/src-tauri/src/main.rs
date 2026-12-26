@@ -24,6 +24,18 @@ fn parse_arg(args: &[String], flag: &str) -> Option<String> {
     args.get(i + 1).map(|v| v.to_string()).filter(|v| !v.is_empty())
 }
 
+/// The authenticated dashboard URL from a command line, if the launcher
+/// passed one (`limitless ui` does). `None` means the shell was started on its
+/// own — for example from the Start Menu — and must show the fallback page.
+fn dashboard_url(args: &[String]) -> Option<tauri::Url> {
+    let port = parse_arg(args, "--ctl-port")?;
+    let raw = match parse_arg(args, "--handoff-nonce") {
+        Some(n) => format!("http://127.0.0.1:{port}/auth?t={n}"),
+        None => format!("http://127.0.0.1:{port}/"),
+    };
+    raw.parse().ok()
+}
+
 fn show_main(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
@@ -39,6 +51,10 @@ fn loopback_navigation(url: &tauri::Url) -> bool {
     if url.scheme() == "about" {
         return true; // initial about:blank when launched without a daemon
     }
+    // Bundled fallback page ("shell.html") — local assets only.
+    if url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost") {
+        return true;
+    }
     let loopback = matches!(url.host_str(), Some("127.0.0.1") | Some("localhost") | Some("::1"));
     if loopback && (url.scheme() == "http" || url.scheme() == "https") {
         return true;
@@ -53,29 +69,37 @@ fn main() {
     // Args BEFORE tauri::Builder consumes them (std::env::args includes program name;
     // tauri passes plugin-injected args through its invoke system — we only need ours).
     let raw: Vec<String> = std::env::args().skip(1).collect();
-    let ctl_port = parse_arg(&raw, "--ctl-port");
-    let nonce = parse_arg(&raw, "--handoff-nonce");
     let minimized = raw.iter().any(|a| a == "--minimized");
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .plugin(single_instance(|app, _args, _cwd| show_main(app)))
+        .plugin(single_instance(|app, args, _cwd| {
+            // A second `limitless ui` carries a fresh nonce. Navigate the
+            // existing window instead of only focusing a stale/blank one.
+            if let Some(url) = dashboard_url(&args) {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.navigate(url);
+                }
+            }
+            show_main(app);
+        }))
         .setup(move |app| {
             let handle = app.handle();
 
             // The control-plane URL: /auth?t=<nonce> sets the HttpOnly cookie and
             // redirects to the real app ("/"). Without args we still open the app
             // root — it renders the unauthorized HTML state and never blocks login.
-            let url = match (&ctl_port, &nonce) {
-                (Some(port), Some(n)) => format!("http://127.0.0.1:{port}/auth?t={n}"),
-                (Some(port), None) => format!("http://127.0.0.1:{port}/"),
-                _ => "about:blank".to_string(),
+            let url = match dashboard_url(&raw) {
+                Some(url) => WebviewUrl::External(url),
+                // Launched on its own (Start Menu shortcut): show a real page,
+                // not a black about:blank window.
+                None => WebviewUrl::App("shell.html".into()),
             };
 
             let mut win = WebviewWindowBuilder::new(
                 handle,
                 "main",
-                WebviewUrl::External(url.parse().expect("valid control-plane URL")),
+                url,
             )
             .title("Limitless Resume")
             .inner_size(1080.0, 720.0)

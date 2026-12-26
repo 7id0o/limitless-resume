@@ -76,6 +76,10 @@ npm run ui:build
 
 Quit the tray shell and run `limitless ui` again. Rebuild/reinstall the Tauri shell only when `desktop/tauri` changed. The UI refreshes on its own for native-terminal sessions within about 5 seconds; a manual **Refresh** is only needed if the daemon itself is unreachable.
 
+### The window is black when started from the Start Menu
+
+The Start Menu shortcut starts the viewer alone. It gets no dashboard URL, so there is nothing to show at first. The shell shows a page that asks you to run `limitless ui`. That command starts the supervisor and loads the dashboard in the same window. To open the dashboard, always run `limitless ui` rather than the shortcut. A second `limitless ui` also loads the dashboard in a window that is already open.
+
 ### The window is blank, unstyled, or some controls do nothing
 
 Check the webview console for `Refused to …` messages. The daemon must serve the Content-Security-Policy header, and the bundle must contain no inline script, inline `style=` attribute or `eval`. Verify the live header:
