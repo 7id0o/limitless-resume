@@ -119,7 +119,7 @@ Or install the packed package:
 
 ```bash
 npm pack
-npm install -g ./limitless-resume-1.0.0-rc.5.tgz
+npm install -g ./limitless-resume-1.0.0-rc.6.tgz
 ```
 
 ## Start supervising
@@ -222,7 +222,7 @@ Outputs:
 
 ```
 desktop/tauri/src-tauri/target/release/limitless-resume-ui.exe
-desktop/tauri/src-tauri/target/release/bundle/nsis/Limitless Resume UI_1.0.0-rc.5_x64-setup.exe
+desktop/tauri/src-tauri/target/release/bundle/nsis/Limitless Resume UI_1.0.0-rc.6_x64-setup.exe
 ```
 
 The installer is per-user and **unsigned** in this repository. SmartScreen or endpoint protection may warn. Release builds should be signed in CI; never disable security software to work around a warning.
@@ -280,6 +280,8 @@ limitless daemon status
 limitless daemon stop
 limitless ui
 ```
+
+`sessions`, `status`, `providers` and `doctor` accept `--json` for scripts and agents. The output has a fixed shape (`{"sessions": [...]}`, `{"providers": [...], "tier2": [...]}`) and leaves stored argv, the task prompt and the continuation message out. `limitless diagnostics` emits the sanitized support bundle as JSON.
 
 ## Architecture in one minute
 

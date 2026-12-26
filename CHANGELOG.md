@@ -2,9 +2,18 @@
 
 All notable changes are recorded here. The project follows semantic versioning for its public CLI and desktop UI.
 
-## Unreleased
+## 1.0.0-rc.6 — 2026-12-26
+
+### Added
+
+- `limitless doctor --json` prints the same checks in one machine-readable report (`ok`, `problems`, `checks[]` with `ok`/`warn`/`info` levels, version, platform). Text output is unchanged.
+- `limitless sessions --json`, `limitless status --json` and `limitless providers --json` print a stable machine-readable shape for scripts and agents. The session shape is a fixed projection: stored argv, the task prompt and the continuation message stay out of the output.
 
 ### Fixed
+
+- A misspelled command now says `error: unknown command '<name>'` and points to `limitless --help`. Before this, it reported "too many arguments" from the guided-launch action.
+- The overview lead card no longer repeats the session reason in the footer, and "Next action" names the real action (Reply, Sign in, Resume) instead of a dash.
+- Control-plane error replies carry `x-content-type-options: nosniff`, like every other reply.
 
 - The supervisor's log directory expands only a leading `~`. It used to replace the first `~` anywhere in the path, so a Windows 8.3 short path such as `C:\Users\RUNNER~1\AppData\Local\Temp` became `C:\Users\RUNNERC:\Users\runneradmin1\...` and every log write failed with `ENOENT`.
 - The version-consistency test compares line endings as LF, so a Windows checkout with `core.autocrlf` no longer fails on the Tauri lockfile.

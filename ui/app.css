@@ -390,6 +390,8 @@ h1 {
   margin-top: 6px;
 }
 .readout-value small { color: var(--ink-3); font-size: 12px; letter-spacing: 0; margin-left: 4px; }
+/* A verb such as "Reply" is an action, not a countdown; keep it quiet. */
+.readout-value.word { font-size: 20px; letter-spacing: -0.01em; }
 .readout-note { margin-top: 6px; color: var(--ink-3); font-family: var(--font-mono); font-size: 10.5px; }
 .readout.tone-live .readout-value { color: var(--mint); }
 .readout.tone-wait .readout-value { color: var(--amber); }

@@ -613,7 +613,12 @@ function fail(res: ServerResponse, e: unknown, log: ((line: string) => void) | u
   if (status >= 500) log?.(`control-plane 500 ${ctxPath}: ${msg}`);
   if (res.headersSent) { try { res.end(); } catch { /* gone */ } return; }
   try {
-    res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+    res.writeHead(status, {
+      "content-type": "application/json",
+      "cache-control": "no-store",
+      // Error bodies are JSON too; never let a browser re-interpret one.
+      "x-content-type-options": "nosniff",
+    });
     res.end(JSON.stringify({ error: msg }));
   } catch { /* socket gone */ }
 }
