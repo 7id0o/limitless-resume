@@ -38,6 +38,25 @@ function focusSubtitle(s: SessionRecord, waiting: boolean, armed: boolean): stri
   return s.stateReason ?? "Open the session for details.";
 }
 
+/** One short next step for the foot of the lead-session card. */
+function focusHint(s: SessionRecord): string {
+  if (s.state === "PAUSED") return "Open the session to resume supervision.";
+  if (s.state === "COMPLETED") return "Open the session to read the history.";
+  if (s.state === "WAITING_FOR_USER") return "Open the session to see what the agent needs.";
+  return "Open the session for details.";
+}
+
+/** The action behind "Next action", in the same words as the session page. */
+function nextActionLabel(s: SessionRecord): string {
+  if (s.status?.needsKind === "approval") return "Reply";
+  if (s.status?.needsKind === "auth") return "Sign in";
+  if (s.status?.needsKind === "identity") return "Fix ID";
+  if (s.status?.needsKind === "budget") return "Extend";
+  if (s.state === "PAUSED") return "Resume";
+  if (s.state === "WAITING_FOR_USER") return "Open";
+  return "—";
+}
+
 function focusHeadline(s: SessionRecord): string {
   if (s.state === "RUNNING" || s.state === "RESUMING" || s.state === "CHECKING_AVAILABILITY") return "Agent running";
   if (s.state === "PAUSED") return "Supervision stopped";
@@ -211,7 +230,7 @@ function FocusCard(props: { s: SessionRecord; now: number; nav: Nav; cfg: Resume
           ) : (
             <>
               <span class="readout-label">{waiting ? "Supervision" : "Next action"}</span>
-              <b class="readout-value">{waiting ? "Paused" : s.state === "RUNNING" ? "Live" : "—"}</b>
+              <b class="readout-value word">{waiting ? "Paused" : s.state === "RUNNING" ? "Live" : nextActionLabel(s)}</b>
               <span class="readout-note">{s.status?.readiness ? readinessLabel(s.status.readiness) : ""}</span>
             </>
           )}
@@ -239,7 +258,7 @@ function FocusCard(props: { s: SessionRecord; now: number; nav: Nav; cfg: Resume
         <span class="hint">
           {waiting
             ? <>Next message: <b class="mono">“{cfg.message}”</b>{!cfg.allow && " · sending into the open window is off in Settings"}</>
-            : focusSubtitle(s, waiting, armed)}
+            : focusHint(s)}
         </span>
         <div class="focus-actions">
           <button class="btn sm" onClick={() => nav("session", s.id)}>Open session</button>

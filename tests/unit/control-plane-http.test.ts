@@ -84,6 +84,8 @@ describe("transport hardening", () => {
   it("rejects requests without a token", async () => {
     const r = await fetch(base("/api/sessions"));
     expect(r.status).toBe(401);
+    // The error body carries its own no-sniff marker, like every other reply.
+    expect(r.headers.get("x-content-type-options")).toBe("nosniff");
   });
 
   it("rejects a wrong Bearer token", async () => {

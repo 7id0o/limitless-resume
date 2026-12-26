@@ -106,6 +106,28 @@ function versionDriftNote(installed: string, verified: string): string | undefin
   return `installed ${installed} differs from the verified baseline ${verified}; automatic recovery was not proven on this version`;
 }
 
+/** `providers --json`: the same probe, one bounded machine-readable row per adapter. */
+async function providersJson(cfg: AppConfig): Promise<{ providers: Array<Record<string, unknown>>; tier2: Array<Record<string, unknown>> }> {
+  const providers: Array<Record<string, unknown>> = [];
+  for (const a of listAdapters()) {
+    const m = capabilityMatrixFor(a.id);
+    const p = await a.probe(cfg.providers[a.id]?.bin);
+    providers.push({
+      provider: a.id,
+      displayName: a.displayName,
+      installed: p.available,
+      version: p.version,
+      binPath: p.binPath,
+      detail: p.detail,
+      verifiedAgainst: a.verifiedAgainstVersion,
+      capabilities: m?.capabilities ?? a.capabilities,
+      limitations: m?.limitations ?? [],
+    });
+  }
+  const tier2 = listTier2().map(t => ({ provider: t.id, displayName: t.displayName, status: t.status, reason: t.reason }));
+  return { providers, tier2 };
+}
+
 function warnOnBypassFlags(adapterArgs: string[]): void {
   if (adapterArgs.some(a => BYPASS_FLAGS.has(a.replace(/=.*$/, "")))) {
     console.error(
@@ -528,10 +550,24 @@ export function buildProgram(): Command {
   // Let `limitless codex --yolo --no-daemon resume <id>` forward every token
   // after the provider name verbatim to that provider CLI.
   program.enablePositionalOptions();
+  // A misspelled command must be reported as an unknown command, not as an
+  // excess argument to the guided-launch action. Excess arguments are allowed
+  // ONLY here so the default action can name the unknown token; every
+  // subcommand keeps commander's strict argument check.
+  program.allowExcessArguments(true);
 
   /* ---------------- guided launch (bare `limitless`) ---------------- */
   program
-    .action(async () => { await wizardAction(program); });
+    .action(async (_opts: Record<string, unknown>, command: Command) => {
+      const unknown = command.args[0];
+      if (unknown !== undefined) {
+        console.error(`error: unknown command '${unknown}'`);
+        console.error("Run 'limitless --help' to list the commands, or 'limitless setup' to get started.");
+        process.exitCode = 1;
+        return;
+      }
+      await wizardAction(program);
+    });
 
   program
     .command("start")
@@ -593,16 +629,23 @@ export function buildProgram(): Command {
   }
 
   /* ---------------- control commands ---------------- */
-  program.command("sessions").description("list persisted sessions").action(() => {
-    const { config } = loadConfig(program.opts().config);
-    const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile, true);
-    const rows = store.findSessions();
-    if (rows.length === 0) { console.log("no sessions"); return; }
-    for (const s of rows) {
-      console.log(`${s.id.slice(0, 8)}  ${s.provider.padEnd(7)} ${s.state.padEnd(20)} ${s.sessionRef ? `ref=${s.sessionRef.slice(0, 12)} ` : ""}${s.workspace}`);
-    }
-    store.close();
-  });
+  program.command("sessions")
+    .description("list persisted sessions")
+    .option("--json", "machine-readable output")
+    .action((cmdOpts: { json?: boolean }) => {
+      const { config } = loadConfig(program.opts().config);
+      const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile, true);
+      try {
+        const rows = store.findSessions();
+        if (cmdOpts.json) { console.log(JSON.stringify({ sessions: rows.map(sessionJson) }, null, 2)); return; }
+        if (rows.length === 0) { console.log("no sessions"); return; }
+        for (const s of rows) {
+          console.log(`${s.id.slice(0, 8)}  ${s.provider.padEnd(7)} ${s.state.padEnd(20)} ${s.sessionRef ? `ref=${s.sessionRef.slice(0, 12)} ` : ""}${s.workspace}`);
+        }
+      } finally {
+        store.close();
+      }
+    });
 
   program
     .command("reconcile")
@@ -639,11 +682,22 @@ export function buildProgram(): Command {
     .command("status [id]")
     .description("show status of one or all sessions (--watch: live reset countdown)")
     .option("--watch", "refresh every second until Ctrl+C (requires an interactive terminal)")
-    .action((id: string | undefined, cmdOpts: { watch?: boolean }) => {
+    .option("--json", "machine-readable output (one-shot; not with --watch)")
+    .action((id: string | undefined, cmdOpts: { watch?: boolean; json?: boolean }) => {
       const { config } = loadConfig(program.opts().config);
       const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile, true);
       const collect = (): SessionRecord[] =>
         id ? store.findSessions().filter(s => s.id.startsWith(id)) : store.findSessions();
+      if (cmdOpts.json) {
+        try {
+          const rows = collect();
+          if (cmdOpts.watch) console.error("--json prints one snapshot; --watch was ignored.");
+          console.log(JSON.stringify({ sessions: rows.map(sessionJson) }, null, 2));
+        } finally {
+          store.close();
+        }
+        return;
+      }
       const rows = collect();
       if (rows.length === 0) {
         console.log("no matching sessions");
@@ -1115,11 +1169,16 @@ export function buildProgram(): Command {
     store.close();
   });
 
-  program.command("doctor").description("check environment, provider CLIs, state database health and daemon status").action(async () => {
+  program.command("doctor").description("check environment, provider CLIs, state database health and daemon status")
+    .option("--json", "machine-readable output")
+    .action(async (cmdOpts: { json?: boolean }) => {
     const { config } = loadConfig(program.opts().config);
     let problems = 0;
-    const warn = (msg: string) => { problems++; console.log(`⚠ ${msg}`); };
-    const ok = (msg: string) => console.log(`✓ ${msg}`);
+    const json = Boolean(cmdOpts.json);
+    const entries: string[] = [];
+    const emit = (msg: string) => { entries.push(msg); if (!json) console.log(msg); };
+    const warn = (msg: string) => { problems++; emit(`⚠ ${msg}`); };
+    const ok = (msg: string) => emit(`✓ ${msg}`);
 
     // 1. Node.js compatibility
     const minor = Number(process.versions.node.split(".")[0]);
@@ -1134,7 +1193,7 @@ export function buildProgram(): Command {
         // most machines; do not make doctor fail merely because an OPTIONAL
         // provider is not installed. They are never advertised as verified.
         if (/not installed|not verified/i.test(a.verifiedAgainstVersion)) {
-          console.log(`- ${a.displayName.padEnd(22)} not installed (optional; recovery capability NOT VERIFIED)`);
+          emit(`- ${a.displayName.padEnd(22)} not installed (optional; recovery capability NOT VERIFIED)`);
         } else {
           warn(`${a.displayName} NOT FOUND — ${p.detail ?? "install it, then re-run doctor"}`);
         }
@@ -1143,10 +1202,10 @@ export function buildProgram(): Command {
       const m = capabilityMatrixFor(a.id);
       const exact = m?.capabilities.exactSessionResume ?? (a.capabilities.resumeById === "exec" || a.capabilities.resumeById === "both" ? "SUPPORTED" : "LIMITED");
       const auto = m?.capabilities.autoResumeAfterExit ?? "NOT VERIFIED";
-      console.log(`✓ ${a.displayName.padEnd(22)} ${p.version ?? "?"} — exact-session resume: ${exact}; auto-resume after exit: ${auto}`);
+      emit(`✓ ${a.displayName.padEnd(22)} ${p.version ?? "?"} — exact-session resume: ${exact}; auto-resume after exit: ${auto}`);
     }
     for (const t of listTier2()) {
-      console.log(`- ${t.displayName.padEnd(22)} ${t.status.toUpperCase()} — ${t.reason}`);
+      emit(`- ${t.displayName.padEnd(22)} ${t.status.toUpperCase()} — ${t.reason}`);
     }
 
     // 4–7. Database accessibility, WAL, concurrent write, stale-owner state
@@ -1156,7 +1215,7 @@ export function buildProgram(): Command {
       const allSessions = st.findSessions({ includeArchived: true });
       ok(`state db: ${st.file} (${allSessions.length} persisted sessions, ${activeSessions.length} active/unarchived; mode: read-only probe)`);
       // 4/5. Data-level sanity reads through the same engine the supervisor uses.
-      if (st.tailAudit(1).length === 0) console.log("- no audit history yet (fresh install is fine)");
+      if (st.tailAudit(1).length === 0) emit("- no audit history yet (fresh install is fine)");
       // 6. Concurrency sanity: two read probes in a row must not block (display commands never take write locks).
       const t0 = Date.now();
       void st.findSessions(); void st.findSessions();
@@ -1179,41 +1238,41 @@ export function buildProgram(): Command {
         if (actionableDead.length > 0) {
           warn(`${actionableDead.length} dead-supervisor ownership record(s) on unfinished sessions: ${actionableDead.map(v => v.sessionId.slice(0, 8)).join(", ")}`);
           const deadPids = [...new Set(actionableDead.map(v => v.pid))].join(", ");
-          console.log(`  owner pid(s): ${deadPids}; repair: ensure no daemon/supervisor is running for these, then run \'limitless daemon start\' (recovery adopts them; nothing is deleted)`);
+          emit(`  owner pid(s): ${deadPids}; repair: ensure no daemon/supervisor is running for these, then run \'limitless daemon start\' (recovery adopts them; nothing is deleted)`);
         }
         if (actionableLive.length > 0) {
           warn(`${actionableLive.length} unfinished session(s) supervised by a STILL-ALIVE but unresponsive supervisor (stale heartbeat): ${actionableLive.map(v => v.sessionId.slice(0, 8)).join(", ")}`);
-          for (const v of actionableLive.slice(0, 5)) console.log(`  owner pid ${v.pid}; last heartbeat ${Math.round((Date.now() - v.heartbeatAtMs) / 1_000)}s ago`);
-          console.log("  repair: a live process must NOT be taken over automatically (duplicate-supervisor protection). Exit the hung supervisor (Ctrl+C) or cancel its session with `limitless cancel <id>`; once the owner process has exited, recovery adopts the session. If that pid is actually an UNRELATED process (the owner exited and its pid was reused), the session stays parked until that pid exits — check the pid before acting.");
+          for (const v of actionableLive.slice(0, 5)) emit(`  owner pid ${v.pid}; last heartbeat ${Math.round((Date.now() - v.heartbeatAtMs) / 1_000)}s ago`);
+          emit("  repair: a live process must NOT be taken over automatically (duplicate-supervisor protection). Exit the hung supervisor (Ctrl+C) or cancel its session with `limitless cancel <id>`; once the owner process has exited, recovery adopts the session. If that pid is actually an UNRELATED process (the owner exited and its pid was reused), the session stays parked until that pid exits — check the pid before acting.");
         }
         const historical = [...historicalDead, ...historicalLive];
         if (historical.length > 0) {
-          console.log(`- ownership: ${historical.length} historical record(s) on terminal sessions (completed/failed/cancelled: ${historical.map(v => v.sessionId.slice(0, 8)).join(", ")}) — harmless; rows retained, no repair needed`);
+          emit(`- ownership: ${historical.length} historical record(s) on terminal sessions (completed/failed/cancelled: ${historical.map(v => v.sessionId.slice(0, 8)).join(", ")}) — harmless; rows retained, no repair needed`);
         }
         if (actionableDead.length === 0 && actionableLive.length === 0) ok("ownership: no stale supervisor records on unfinished sessions");
       } catch (e) { warn(`ownership probe failed: ${(e as Error).message}`); }
       // 8. Daemon status
       const d = daemonStatus(config);
-      console.log(`${d.running ? `✓ daemon: RUNNING (pid ${d.pid})` : "- daemon: not running (start with: limitless daemon start)"}`);
+      emit(`${d.running ? `✓ daemon: RUNNING (pid ${d.pid})` : "- daemon: not running (start with: limitless daemon start)"}`);
       const g = guardianStatus(config);
-      if (g.running) console.log(`✓ crash guardian: RUNNING (pid ${g.pid}, ${g.health?.phase ?? "active"})`);
+      if (g.running) emit(`✓ crash guardian: RUNNING (pid ${g.pid}, ${g.health?.phase ?? "active"})`);
       else if (config.background.loginAutostart) warn(`crash guardian: not running (${g.detail ?? "unknown"}) — login protection is enabled but currently inactive`);
-      else console.log("- crash guardian: not installed (opt in with `limitless daemon install`; no automatic restart after a crash or reboot)");
+      else emit("- crash guardian: not installed (opt in with `limitless daemon install`; no automatic restart after a crash or reboot)");
       const lastExit = readLastExit(resolveHome(config.background.logDir.replace(/\/$/, "")));
-      if (lastExit) console.log(`${lastExit.unexpected ? "!" : "-"} last supervisor exit: ${lastExit.reason} at ${new Date(lastExit.atMs).toLocaleString()}${lastExit.detail ? ` — ${lastExit.detail}` : ""}`);
+      if (lastExit) emit(`${lastExit.unexpected ? "!" : "-"} last supervisor exit: ${lastExit.reason} at ${new Date(lastExit.atMs).toLocaleString()}${lastExit.detail ? ` — ${lastExit.detail}` : ""}`);
       // 9. Duplicate supervisors for the SAME session (two pids claiming one session cannot persist, but report anomalies).
       try {
         for (const s of writableProbe.findSessions({ includeArchived: true })) {
           const owner = writableProbe.ownerInfo(s.id);
-          if (owner && owner.pid === process.pid) console.log(`⚠ session ${s.id.slice(0, 8)} ownership row points at THIS doctor process (screen artifact from a test run) — harmless`);
+          if (owner && owner.pid === process.pid) emit(`⚠ session ${s.id.slice(0, 8)} ownership row points at THIS doctor process (screen artifact from a test run) — harmless`);
         }
       } catch { /* diagnostic best-effort */ }
       // 10. Sessions that a recovery process will pick up
       const pendingRecovery = writableProbe.findOrphanable();
       if (pendingRecovery.length > 0) {
         warn(`${pendingRecovery.length} unfinished session(s) not currently owned by a live supervisor:`);
-        for (const s of pendingRecovery.slice(0, 5)) console.log(`  ${s.id.slice(0, 8)} ${s.provider} ${s.state} — ${s.stateReason ?? ""}`);
-        console.log("  repair: `limitless daemon start` adopts and reconciles them safely (live agents are never duplicated)");
+        for (const s of pendingRecovery.slice(0, 5)) emit(`  ${s.id.slice(0, 8)} ${s.provider} ${s.state} — ${s.stateReason ?? ""}`);
+        emit("  repair: `limitless daemon start` adopts and reconciles them safely (live agents are never duplicated)");
       }
       writableProbe.close();
     }
@@ -1228,16 +1287,16 @@ export function buildProgram(): Command {
         builtVersion = /VERSION\s*=\s*"([^"]+)"/.exec(builtSrc)?.[1];
       } catch { /* not built / not installed from source */ }
       const ver = pkg.version ?? "?";
-      if (!builtVersion) console.log(`- version: ${ver} (no built-bundle marker — dev checkout without a build is fine)`);
+      if (!builtVersion) emit(`- version: ${ver} (no built-bundle marker — dev checkout without a build is fine)`);
       else if (builtVersion === ver) ok(`version: ${ver} matches built bundle`);
       else warn(`version mismatch: package ${ver} vs built ${builtVersion} — re-run npm run build or reinstall`);
-    } catch (e) { console.log(`- version check unavailable: ${(e as Error).message}`); }
+    } catch (e) { emit(`- version check unavailable: ${(e as Error).message}`); }
 
     // 12. Configuration and state-file paths
     const { config: cfg, path: cfgPath } = loadConfig(program.opts().config);
-    console.log(`- config file: ${cfgPath} (autoResume=${cfg.autoResume ? "true" : "false"})`);
-    console.log(`- state file:  ${program.opts().stateFile ?? cfg.stateFile}`);
-    console.log(`- log dir:     ${cfg.logging.fileDir}`);
+    emit(`- config file: ${cfgPath} (autoResume=${cfg.autoResume ? "true" : "false"})`);
+    emit(`- state file:  ${program.opts().stateFile ?? cfg.stateFile}`);
+    emit(`- log dir:     ${cfg.logging.fileDir}`);
     // Effective continuation policy: the three switches that decide whether a
     // supervised interactive run can continue by itself. Without this line a
     // default install looks automatic but never resumes anything.
@@ -1247,7 +1306,25 @@ export function buildProgram(): Command {
       warn(`continuation: auto-resume OFF — nothing continues at a quota limit or a session end. Enable it with --auto-resume or set autoResume=true in ${cfgPath}`);
     }
 
-    console.log(problems === 0 ? "doctor: no problems found" : `doctor: ${problems} problem(s) above — each lists a specific repair action; no data was modified or deleted`);
+    if (json) {
+      const checks = entries.map(text => {
+        const level = text.startsWith("⚠") ? "warn" : text.startsWith("✓") ? "ok" : "info";
+        return { level, message: text.replace(/^[⚠✓]\s?/, "") };
+      });
+      console.log(JSON.stringify({
+        tool: "limitless-resume",
+        version: VERSION,
+        generatedAt: new Date().toISOString(),
+        node: process.versions.node,
+        platform: process.platform,
+        arch: process.arch,
+        ok: problems === 0,
+        problems,
+        checks,
+      }, null, 2));
+    } else {
+      console.log(problems === 0 ? "doctor: no problems found" : `doctor: ${problems} problem(s) above — each lists a specific repair action; no data was modified or deleted`);
+    }
     if (problems > 0) process.exitCode = 1;
   });
 
@@ -1302,35 +1379,42 @@ export function buildProgram(): Command {
       }
     });
 
-  program.command("providers").description("provider capability matrix (never a single blanket 'supported' badge)").action(async () => {
-    // Probe the binary that is actually on PATH. The capability matrix records a
-    // verified BASELINE; printing that baseline as "installed" misreports the
-    // machine (e.g. codex 0.170.0 installed while the baseline is 0.163.0).
-    const { config: cfg } = loadConfig(program.opts().config);
-    for (const a of listAdapters()) {
-      const m = capabilityMatrixFor(a.id);
-      const p = await a.probe(cfg.providers[a.id]?.bin);
-      const version = p.available ? `installed ${p.version ?? "unknown version"}` : "not installed here";
-      console.log(`${a.displayName} [${a.id}] — ${version} (adapter verified against ${a.verifiedAgainstVersion})`);
-      if (!p.available && p.detail) console.log(`  ! ${p.detail}`);
-      if (p.available && p.version) {
-        const drift = versionDriftNote(p.version, a.verifiedAgainstVersion);
-        if (drift) console.log(`  ! ${drift}`);
+  program.command("providers")
+    .description("provider capability matrix (never a single blanket 'supported' badge)")
+    .option("--json", "machine-readable output")
+    .action(async (cmdOpts: { json?: boolean }) => {
+      // Probe the binary that is actually on PATH. The capability matrix records a
+      // verified BASELINE; printing that baseline as "installed" misreports the
+      // machine (e.g. codex 0.170.0 installed while the baseline is 0.163.0).
+      const { config: cfg } = loadConfig(program.opts().config);
+      if (cmdOpts.json) {
+        console.log(JSON.stringify(await providersJson(cfg), null, 2));
+        return;
       }
-      if (m) {
-        for (const k of CAPABILITY_KEYS) {
-          console.log(`  ${CAPABILITY_LABELS[k].padEnd(30)} ${m.capabilities[k]}`);
+      for (const a of listAdapters()) {
+        const m = capabilityMatrixFor(a.id);
+        const p = await a.probe(cfg.providers[a.id]?.bin);
+        const version = p.available ? `installed ${p.version ?? "unknown version"}` : "not installed here";
+        console.log(`${a.displayName} [${a.id}] — ${version} (adapter verified against ${a.verifiedAgainstVersion})`);
+        if (!p.available && p.detail) console.log(`  ! ${p.detail}`);
+        if (p.available && p.version) {
+          const drift = versionDriftNote(p.version, a.verifiedAgainstVersion);
+          if (drift) console.log(`  ! ${drift}`);
         }
-        for (const limitation of m.limitations) console.log(`  ! ${limitation}`);
-      } else {
-        console.log(`  capabilities: ${JSON.stringify(a.capabilities)}`);
+        if (m) {
+          for (const k of CAPABILITY_KEYS) {
+            console.log(`  ${CAPABILITY_LABELS[k].padEnd(30)} ${m.capabilities[k]}`);
+          }
+          for (const limitation of m.limitations) console.log(`  ! ${limitation}`);
+        } else {
+          console.log(`  capabilities: ${JSON.stringify(a.capabilities)}`);
+        }
+        console.log("");
       }
-      console.log("");
-    }
-    for (const t of listTier2()) {
-      console.log(`${t.displayName} [${t.id}] tier2 ${t.status} — ${t.reason}`);
-    }
-  });
+      for (const t of listTier2()) {
+        console.log(`${t.displayName} [${t.id}] tier2 ${t.status} — ${t.reason}`);
+      }
+    });
 
   /* ---------------- config ---------------- */
   const cfgCmd = program.command("config").description("configuration lifecycle");
@@ -1388,6 +1472,39 @@ export function buildDashboardActions(
     { key: "l", label: "logs", run: id => { for (const e of store.eventsFor(id, 12)) console.log(`${new Date(e.atMs).toISOString()} ${e.kind} ${e.summary}`); } },
     { key: "d", label: "diagnostics", run: id => console.log(JSON.stringify(store.getSession(id), null, 2)) },
   ];
+}
+
+/**
+ * Stable machine-readable session shape for `sessions --json` and
+ * `status --json`. It is a fixed projection on purpose: persisted argv, the
+ * task prompt and the continuation message stay out of script output, so a
+ * token or private instruction cannot leak through a log capture.
+ */
+function sessionJson(s: SessionRecord): Record<string, unknown> {
+  return {
+    id: s.id,
+    provider: s.provider,
+    displayName: s.displayName,
+    state: s.state,
+    stateReason: s.stateReason,
+    sessionRef: s.sessionRef,
+    workspace: s.workspace,
+    taskRef: s.taskRef,
+    resumeCount: s.resumeCount,
+    retryCount: s.retryCount,
+    usageWindow: s.usageWindow,
+    resetAtMs: s.resetAtMs,
+    resetBasis: s.resetBasis,
+    nextWakeAtMs: s.nextWakeAtMs,
+    wakeReason: s.wakeReason,
+    budgetExpiresAtMs: s.budgetExpiresAtMs,
+    lastKind: s.lastKind,
+    lastError: s.lastError,
+    detachPid: s.detachPid,
+    archivedAtMs: s.archivedAtMs,
+    createdAtMs: s.createdAtMs,
+    updatedAtMs: s.updatedAtMs,
+  };
 }
 
 function findSessionId(store: { findSessions(): Array<{ id: string }> }, prefix: string): string {
