@@ -2,6 +2,21 @@
 
 All notable changes are recorded here. The project follows semantic versioning for its public CLI and desktop UI.
 
+## 1.0.0-rc.7 — 2026-12-26
+
+### Fixed
+
+- The installed desktop shell no longer opens a black window when it is started from the Start Menu. A launch without a dashboard URL now shows a page that asks you to run `limitless ui`. Before this, the window loaded `about:blank` and stayed black.
+- A second `limitless ui` loads the dashboard in a shell window that is already open. Before this, the single-instance handler only focused the old window, so a window without a dashboard stayed empty.
+
+### Changed
+
+- The npm package includes `ui/shell.html` and `ui/shell.css`, the fallback page for the desktop shell. The desktop shell may now open `tauri.localhost` assets; the dashboard origin still has to be loopback.
+
+### Tests
+
+- The wall-clock reset-text test (`4:30 PM today`) now uses a fixed morning time. With `Date.now()` it failed for the rest of the day after 4:30 PM local, which is when the full suite happened to run.
+
 ## 1.0.0-rc.6 — 2026-12-26
 
 ### Added

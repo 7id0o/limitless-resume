@@ -213,9 +213,12 @@ describe("quota classification", () => {
     const ev = classify("codex", line);
     expect(ev?.kind).toBe("QUOTA_EXHAUSTED");
     expect(ev?.raw).toContain("4:30 PM");       // complete message retained
-    const parsed = parseResetTime(ev!.raw!, Date.now(), { wallClockAssumesLocal: true });
+    // Fixed morning time: with Date.now() this test failed for the rest of
+    // the day once the local clock passed 4:30 PM.
+    const now = new Date(2026, 0, 15, 9, 0, 0).getTime();
+    const parsed = parseResetTime(ev!.raw!, now, { wallClockAssumesLocal: true });
     expect(parsed?.atMs).toBeDefined();
-    expect(parsed?.atMs!).toBeGreaterThan(Date.now());
+    expect(parsed?.atMs!).toBeGreaterThan(now);
   });
 
   it("relative 'in 45 minutes' reset wording parses", () => {
