@@ -2,6 +2,18 @@
 
 All notable changes are recorded here. The project follows semantic versioning for its public CLI and desktop UI.
 
+## 1.0.0-rc.8 — 2026-12-27
+
+### Fixed
+
+- On Linux, a quota reset that landed just after the agent process exited could be refused with "original agent process is STILL alive". An exited child that the kernel has not reaped yet still answers `kill(pid, 0)`, so the supervisor read that zombie as a live agent and parked the session until the next heartbeat. `isPidAlive` now reads the process state from `/proc/<pid>/stat` on Linux and treats a zombie as gone. macOS keeps the conservative answer because it has no `/proc`.
+- `limitless run --headless` installed its SIGINT/SIGTERM handlers only after the child was launched. A Ctrl+C in that window hit Node's default action, so the process died by signal instead of stopping supervision and exiting 0. The handlers are now installed before the launch.
+
+### Tests
+
+- New `tests/unit/pid-liveness.test.ts` covers the zombie and dead process states and the pid sanity checks.
+- The Linux end-to-end flakes (`mock-e2e`, `audit-fixes`, `regressions`, `cli-lifecycle`) are reproduced in WSL and pass in repeated runs after the two fixes above.
+
 ## 1.0.0-rc.7 — 2026-12-26
 
 ### Fixed

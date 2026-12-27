@@ -443,6 +443,31 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
   }
 
   // Headless run: supervisor manages the child and its wake timers.
+  // The signal handlers are installed BEFORE the child is launched. Otherwise a
+  // Ctrl+C or SIGTERM that lands between "the child runs" and the handler
+  // registration hits Node's default action: the process dies without the
+  // graceful stop, and the caller sees a signal exit instead of code 0.
+  let headSid: string | undefined;
+  let ticker: ReturnType<typeof startResetTicker> | undefined;
+  let exiting = false;
+  const shutdown = (reason: string, code = 0): void => {
+    if (exiting) return;
+    exiting = true;
+    ticker?.stop();
+    void (async () => {
+      console.error(reason);
+      const sup = headSid ? mgr.supervisor(headSid) : undefined;
+      try { if (sup) await sup.stop(); } catch { /* best-effort; state is persisted */ }
+      try { mgr.dispose(); } catch { /* best-effort */ }
+      try { store.close(); } catch { /* best-effort */ }
+      process.exit(code);
+    })();
+  };
+  const onSignal = (): void => shutdown("\nheadless supervision stopped (state is persisted; sessions recover on restart).");
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+  process.on("SIGBREAK", onSignal);
+
   const headRec = await mgr.run(spec);
   console.error("Headless supervision running. Ctrl+C to stop (state is persisted; sessions recover on restart).");
   console.error("Tip: run `limitless daemon start` so supervision survives this terminal closing.");
@@ -455,23 +480,10 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
   //   • Ctrl+C / SIGTERM / SIGBREAK       → stop supervision gracefully,
   //                                         persist state, exit 0.
   const sid = headRec.id;
-  const ticker = startResetTicker(() => {
+  headSid = sid;
+  ticker = startResetTicker(() => {
     try { return store.getSession(sid); } catch { return undefined; }
   });
-  let exiting = false;
-  const shutdown = (reason: string, code = 0): void => {
-    if (exiting) return;
-    exiting = true;
-    ticker.stop();
-    void (async () => {
-      console.error(reason);
-      const sup = mgr.supervisor(sid);
-      try { if (sup) await sup.stop(); } catch { /* best-effort; state is persisted */ }
-      try { mgr.dispose(); } catch { /* best-effort */ }
-      try { store.close(); } catch { /* best-effort */ }
-      process.exit(code);
-    })();
-  };
   const watch = setInterval(() => {
     let rec: SessionRecord | undefined;
     try { rec = store.getSession(sid); } catch { rec = undefined; }
@@ -480,10 +492,6 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
       shutdown(`\nsession ${sid.slice(0, 8)} finished in state ${rec.state}; supervision complete.`);
     }
   }, 500);
-  const onSignal = (): void => shutdown("\nheadless supervision stopped (state is persisted; sessions recover on restart).");
-  process.on("SIGINT", onSignal);
-  process.on("SIGTERM", onSignal);
-  process.on("SIGBREAK", onSignal);
 }
 
 /**

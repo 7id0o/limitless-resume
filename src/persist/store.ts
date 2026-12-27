@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import os from "node:os";
 import { randomUUID } from "node:crypto";
@@ -1162,12 +1162,37 @@ function parseJsonStringArray(v: string | null | undefined): string[] | undefine
   } catch { return undefined; }
 }
 
+/**
+ * True when a /proc/<pid>/stat line reports a zombie or a dead entry. A child
+ * the kernel has not reaped yet still answers kill(pid, 0), so the signal check
+ * alone would call a finished agent "still running". The comm field can hold
+ * spaces and parentheses, so the state is read after the LAST ")".
+ */
+export function isZombieProcStat(stat: string): boolean {
+  const close = stat.lastIndexOf(")");
+  if (close < 0) return false;
+  const state = stat.slice(close + 1).trim()[0];
+  return state === "Z" || state === "X" || state === "x";
+}
+
 /** Windows-safe pid liveness (utils/process equivalent). */
 export function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
-    return true;
   } catch (e) {
     return (e as NodeJS.ErrnoException).code === "EPERM";
   }
+  // Linux: an exited-but-unreaped child (zombie) is not a running agent. This
+  // is the normal state for a few milliseconds after a child exits, and the
+  // quota wake can land inside that window. Treating it as alive made the
+  // supervisor refuse the resume ("original agent process is STILL alive") and
+  // park the session until the next heartbeat. macOS keeps the conservative
+  // kill(0) answer because it has no /proc.
+  if (process.platform === "linux") {
+    try {
+      if (isZombieProcStat(readFileSync(`/proc/${pid}/stat`, "utf8"))) return false;
+    } catch { /* no procfs entry: keep the kill(0) answer */ }
+  }
+  return true;
 }
