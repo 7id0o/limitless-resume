@@ -9,6 +9,8 @@ import { summarizeSessions } from "./sessionCounts.ts";
 import { ConfigSchema, type AppConfig } from "../config/config.ts";
 import { redactArgvSecrets, redactSecretShapes } from "../logging/logger.ts";
 import { buildSupportBundle } from "./diagnostics.ts";
+import { collectProjectContext } from "../prompt/projectContext.ts";
+import { DRAFT_KIND_LABEL, enhancePrompt } from "../prompt/enhance.ts";
 import { guardianStatus } from "../daemon/guardian.ts";
 import { readLastExit } from "../daemon/lifecycleState.ts";
 
@@ -314,6 +316,55 @@ export function startControlPlane(
       const spec = normalizeLaunchInput(await body(req));
       const r = await deps.openTerminal(spec);
       return json(res, r.ok ? 200 : 409, r);
+    }
+
+    /**
+     * Prompt enhancer. Read-only: it scans the workspace for facts (stack,
+     * commands, folders, git state), adds a start rule, a done check and the
+     * project's safety limits around the user's own words, and returns the
+     * text for review. Nothing is sent to a provider and nothing is written.
+     */
+    if (req.method === "POST" && path === "/api/prompt/enhance") {
+      const input = await body(req);
+      const draft = typeof input.draft === "string" ? input.draft : "";
+      if (!draft.trim()) throw badRequest("draft must be text");
+      if (draft.length > 20_000) throw badRequest("draft is too long (20,000 characters max)");
+      const session = typeof input.sessionId === "string" ? deps.store.getSession(input.sessionId) : undefined;
+      const requested = typeof input.workspace === "string" && input.workspace.trim() ? input.workspace.trim() : session?.workspace;
+      if (!requested) throw badRequest("workspace is required (or pass a sessionId that has a workspace)");
+      const workspace = resolve(requested);
+      const context = collectProjectContext(workspace);
+      const result = enhancePrompt({
+        draft,
+        mode: input.mode === "continuation" ? "continuation" : "task",
+        context: context.exists ? context : undefined,
+        session: session
+          ? {
+              provider: session.provider,
+              state: session.state,
+              taskRef: session.taskRef,
+              resumeCount: session.resumeCount,
+              resetAtMs: session.resetAtMs,
+              lastError: session.lastError,
+            }
+          : undefined,
+      });
+      return json(res, 200, {
+        prompt: result.prompt,
+        kind: result.kind,
+        kindLabel: DRAFT_KIND_LABEL[result.kind],
+        findings: result.findings,
+        context: {
+          workspace,
+          exists: context.exists,
+          facts: result.facts,
+          fileCount: context.fileCount,
+          stack: context.stack,
+          commands: context.commands,
+          conventions: context.conventions,
+          truncated: context.truncated,
+        },
+      });
     }
 
     if (req.method === "POST" && path === "/api/open-folder") {

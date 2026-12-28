@@ -477,6 +477,82 @@ describe("log tailing", () => {
   });
 });
 
+describe("prompt enhancer", () => {
+  const fs = async () => import("node:fs");
+  const workspaceDir = (): string => join(root, "prompt-ws");
+
+  it("requires the control token like every other API route", async () => {
+    const r = await fetch(base("/api/prompt/enhance"), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ draft: "fix the total", workspace: root }),
+    });
+    expect(r.status).toBe(401);
+  });
+
+  it("reads the workspace and returns a brief with real facts", async () => {
+    const dir = workspaceDir();
+    const f = await fs();
+    f.mkdirSync(join(dir, "src"), { recursive: true });
+    f.writeFileSync(join(dir, "package.json"), JSON.stringify({
+      name: "prompt-sample",
+      scripts: { test: "vitest run", build: "tsc" },
+      devDependencies: { typescript: "^5.6.0", vitest: "^2.0.0" },
+    }));
+    f.writeFileSync(join(dir, "src", "index.ts"), "export {};\n");
+
+    const r = await fetch(base("/api/prompt/enhance"), {
+      method: "POST",
+      headers: { ...B(), "content-type": "application/json" },
+      body: JSON.stringify({ draft: "Fix the rounding in the invoice total", workspace: dir }),
+    });
+    expect(r.status).toBe(200);
+    const j = await r.json() as {
+      prompt: string; kind: string; kindLabel: string;
+      findings: Array<{ level: string; text: string }>;
+      context: { exists: boolean; facts: string[]; fileCount: number; stack: string[] };
+    };
+    expect(j.kind).toBe("bug");
+    expect(j.kindLabel).toBe("bug fix");
+    expect(j.prompt).toContain("## Goal\nFix the rounding in the invoice total");
+    expect(j.prompt).toContain("## Done means");
+    expect(j.context.exists).toBe(true);
+    expect(j.context.facts.some(fact => fact.includes("vitest") || fact.includes("npm run test"))).toBe(true);
+    expect(j.context.fileCount).toBeGreaterThan(0);
+    expect(j.context.stack).toContain("TypeScript");
+  });
+
+  it("uses the session workspace for a continuation message", async () => {
+    const dir = workspaceDir();
+    const id = store.createSession({ provider: "codex", displayName: "Codex", workspace: dir, taskRef: "invoice work" }).id;
+    const r = await fetch(base("/api/prompt/enhance"), {
+      method: "POST",
+      headers: { ...B(), "content-type": "application/json" },
+      body: JSON.stringify({ draft: "Continue with the tests", sessionId: id, mode: "continuation" }),
+    });
+    expect(r.status).toBe(200);
+    const j = await r.json() as { prompt: string; context: { workspace: string } };
+    expect(j.context.workspace.endsWith("prompt-ws")).toBe(true);
+    expect(j.prompt).toContain("Continue the same conversation");
+    expect(j.prompt).not.toContain("## Goal");
+  });
+
+  it("rejects an empty draft and a missing workspace", async () => {
+    const empty = await fetch(base("/api/prompt/enhance"), {
+      method: "POST",
+      headers: { ...B(), "content-type": "application/json" },
+      body: JSON.stringify({ draft: "   ", workspace: root }),
+    });
+    expect(empty.status).toBe(400);
+    const noWs = await fetch(base("/api/prompt/enhance"), {
+      method: "POST",
+      headers: { ...B(), "content-type": "application/json" },
+      body: JSON.stringify({ draft: "do something" }),
+    });
+    expect(noWs.status).toBe(400);
+  });
+});
+
 describe("sse", () => {
   it("pushes a coalesced sessions-changed event when the store is written", async () => {
     const ctrl = new AbortController();

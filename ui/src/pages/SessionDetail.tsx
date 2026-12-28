@@ -5,6 +5,7 @@ import {
   modelFromArgs, projectName, providerName, useUI,
 } from "../shared";
 import { TERMINAL } from "../sessionView";
+import { ImprovePrompt } from "../promptImprove";
 import type { Nav } from "../app";
 
 interface EventRow { id: number; atMs: number; kind: string; confidence: number; source: string; summary: string }
@@ -222,6 +223,8 @@ export function SessionDetail(props: { id: string; now: number; nav: Nav; onChan
                   onInput={e => setMessageDraft((e.target as HTMLTextAreaElement).value)} />
                 <small class="hint">Limitless types this into this window after the reset. Leave empty to use the Settings default (“{message.text}”).</small>
               </label>
+              <ImprovePrompt draft={messageDraft} workspace={s.workspace} mode="continuation" sessionId={s.id}
+                label="Improve message" onUse={text => setMessageDraft(text)} />
               <div class="message-actions">
                 <button class="btn sm primary" disabled={busy === "message"} onClick={() => void saveMessage()}>{busy === "message" ? "Saving…" : "Save message"}</button>
                 <button class="btn sm" onClick={() => setEditingMessage(false)}>Cancel</button>

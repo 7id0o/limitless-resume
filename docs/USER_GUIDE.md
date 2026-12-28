@@ -245,7 +245,8 @@ Opening flow:
 2. Choose a project folder from recent projects or type a path.
 3. Choose **Native terminal** or **Headless task**.
 4. Native mode requires no prompt; it opens the provider TUI outside the dashboard.
-5. Recovery settings are changed in **Settings**, not on the launch screen.
+5. Run-a-task mode takes the task text. **Improve prompt** turns that text into a work brief (see section 18).
+6. Recovery settings are changed in **Settings**, not on the launch screen.
 
 The desktop app has these areas:
 
@@ -284,6 +285,8 @@ limitless logs <id>
 `status` reports the reset basis, next wake, retry count, usage windows, exact conversation reference and the reason automation is or is not armed. `logs` is the structured event history, not a raw transcript dump.
 
 In the UI, **Recovery plan** shows what will happen. **Activity** shows classified events with confidence and source. **Process** shows only OS-verified facts. **Audit trail** records control actions.
+
+The per-window **Message** editor has an **Improve message** button. It keeps your sentence and adds the session facts that matter to a follow-up: the last stop, the continuation number, the original task and the real test command. The message stays short, because Limitless types it into the agent window. Nothing is saved until you press **Save message**.
 
 ## 13. Workspace continuity
 
@@ -366,3 +369,17 @@ limitless daemon start|stop|restart|status|install|uninstall
 limitless setup
 limitless test --mock
 ```
+
+## 18. Improve a prompt
+
+**New session → Run a task** has an **Improve prompt** button under the task box. **Session detail → Message** has **Improve message**. Both are opt-in: nothing happens until you press the button, and nothing is sent to an agent.
+
+What the button does:
+
+1. It reads the project folder you chose: stack, package manager, real scripts, main folders, file count, entry files, agent instruction files such as `AGENTS.md`, the git branch, uncommitted files and the last commits. It reads file names only, never file contents, and it skips `node_modules`, `dist`, `target` and the like.
+2. It keeps your own words verbatim as **Goal** and adds a start rule for the kind of work it recognised (bug fix, feature, refactor, tests, docs or review), a **Done means** check with the real commands, and the limits this project follows: no commit or push unless asked, no silent data deletion, no credentials.
+3. It shows what it found, what your draft is missing, and the full text. Press **Use this brief** to insert it, **Copy** to keep it elsewhere, or **Keep mine**. **Undo** puts your own text back.
+
+The enhancer does not call a model. It needs no quota, no account and no network, and the same draft always gives the same brief. A second feature uses the same rule: it never invents files, commands or requirements. If the folder is missing, the brief is built without project facts and says so.
+
+The brief is a starting point. Read it, cut what you do not want, and start the session yourself.

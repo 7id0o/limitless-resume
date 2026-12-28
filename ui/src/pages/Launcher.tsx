@@ -5,6 +5,7 @@ import {
   providerName, useUI,
 } from "../shared";
 import { displayArgs, splitArgs } from "../argv";
+import { ImprovePrompt } from "../promptImprove";
 import type { Nav } from "../app";
 
 interface LauncherConfig {
@@ -151,10 +152,13 @@ export function Launcher(props: { sessions: SessionRecord[]; nav: Nav }) {
               </div>
             )}
             {mode === "unattended" && (
-              <label class="field task-prompt"><span>Task</span>
-                <textarea rows={4} value={prompt} placeholder="Describe the task the agent should complete."
-                  onInput={e => setPrompt((e.target as HTMLTextAreaElement).value)} />
-              </label>
+              <div class="task-block">
+                <label class="field task-prompt"><span>Task</span>
+                  <textarea rows={4} value={prompt} placeholder="Describe the task the agent should complete."
+                    onInput={e => setPrompt((e.target as HTMLTextAreaElement).value)} />
+                </label>
+                <ImprovePrompt draft={prompt} workspace={workspace} mode="task" onUse={text => setPrompt(text)} />
+              </div>
             )}
           </section>
 

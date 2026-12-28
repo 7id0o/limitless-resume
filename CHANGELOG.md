@@ -2,6 +2,20 @@
 
 All notable changes are recorded here. The project follows semantic versioning for its public CLI and desktop UI.
 
+## Unreleased
+
+### Added
+
+- **Prompt enhancer.** **New session → Run a task** has an **Improve prompt** button, and the per-window **Message** editor has **Improve message**. On an explicit press, the daemon reads the chosen folder (stack, package manager, real scripts, main folders, file count, entry files, `AGENTS.md`-style instructions, git branch, uncommitted files, last commits) and returns a work brief: your words verbatim as **Goal**, a start rule for the recognised kind of work, a **Done means** check with the real commands, and the limits this project follows. File names are read, file contents are not, and `node_modules`/`dist`/`target` are skipped.
+- The brief text can be previewed, copied, inserted, or discarded. **Undo** restores your own text after insertion. A continuation message stays short because Limitless types it into the agent window; it adds the last stop, the continuation number, the original task and the real test command.
+- The enhancer calls no model: no quota, no account, no network, and the same draft always gives the same brief. It never invents files, commands or requirements, and it says so when the folder cannot be read.
+
+### Tests
+
+- `tests/unit/prompt-context.test.ts`: real stack/commands/conventions/entry files, build-folder skips, a missing folder, git facts.
+- `tests/unit/prompt-enhance.test.ts`: kind detection, vague/secret/question warnings, verbatim goal, facts and limits, structured drafts, short continuation messages, empty draft.
+- `tests/unit/control-plane-http.test.ts`: token requirement, real facts in the response, session workspace for a continuation, empty draft and missing workspace.
+
 ## 1.0.0 — 2026-12-28
 
 First stable release. The installer is unsigned (see [docs/RELEASE.md](docs/RELEASE.md)).

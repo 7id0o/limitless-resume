@@ -650,6 +650,38 @@ select { font-family: var(--font-body); }
 .message-editor textarea { min-height: 64px; font-family: var(--font-mono); font-size: 12.5px; background: var(--bg-deep); }
 [data-theme="light"] .message-editor textarea { background: var(--panel); }
 .message-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* ------------------------------------------------------- prompt enhancer */
+
+.task-block { margin-top: 16px; }
+.task-block .field.task-prompt { margin-top: 0; margin-bottom: 8px; }
+.improve { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.improve-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.improve-bar .hint { margin: 0; }
+.improve-undo { color: var(--ink-3); font-size: 11px; }
+.improve-undo .link-btn { font-size: 11px; }
+.improve-panel {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 12px; border: 1px solid var(--line-2); border-radius: var(--radius);
+  background: var(--panel-2);
+}
+.improve-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.improve-head b { display: block; font-size: 12.5px; font-weight: 600; }
+.improve-head small { display: block; margin-top: 2px; color: var(--ink-3); font-family: var(--font-mono); font-size: 10.5px; overflow-wrap: anywhere; }
+.improve-facts, .improve-findings { margin: 0; padding: 0 0 0 16px; display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; color: var(--ink-2); }
+.improve-facts li { overflow-wrap: anywhere; }
+.improve-findings li { overflow-wrap: anywhere; }
+.improve-findings li.warn { color: var(--amber); }
+.improve-findings li.info { color: var(--ink-3); }
+.improve-preview {
+  margin: 0; padding: 10px 12px; max-height: 260px; overflow: auto;
+  border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--bg-deep); color: var(--ink-2);
+  font-family: var(--font-mono); font-size: 11.5px; line-height: 1.6;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+[data-theme="light"] .improve-preview { background: var(--panel); }
+.improve-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .detail-plan > .btn { align-self: flex-start; }
 .inline-form { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
 .inline-form .field { margin: 0; flex: 1; min-width: 200px; }

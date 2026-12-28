@@ -53,6 +53,28 @@ export interface SessionRecord {
   resumeOpState?: string;
 }
 
+export interface PromptFinding {
+  level: "info" | "warn";
+  text: string;
+}
+
+export interface EnhancedPrompt {
+  prompt: string;
+  kind: string;
+  kindLabel: string;
+  findings: PromptFinding[];
+  context: {
+    workspace: string;
+    exists: boolean;
+    facts: string[];
+    fileCount: number;
+    stack: string[];
+    commands: Array<{ name: string; command: string }>;
+    conventions: string[];
+    truncated: boolean;
+  };
+}
+
 export interface Health {
   ok: boolean;
   daemonPid: number;
@@ -189,6 +211,8 @@ export const api = {
   activity: (limit = 200) => req<{ activity: ActivityRow[]; nowMs: number }>("/api/activity?limit=" + Math.max(1, Math.min(500, limit))),
   diagnostics: () => req<DiagnosticBundle>("/api/diagnostics"),
   logs: (id: string, after: number, limit = 300, tail = false) => req<{ path: string | null; lines: string[]; nextOffset: number; total: number }>(`/api/logs/${id}?after=${after}&limit=${limit}${tail ? "&tail=1" : ""}`),
+  enhancePrompt: (input: { draft: string; workspace: string; mode?: "task" | "continuation"; sessionId?: string }) =>
+    req<EnhancedPrompt>("/api/prompt/enhance", { method: "POST", body: input }),
 };
 
 /** Single SSE connection; consumers re-quantize their own data. */
