@@ -81,8 +81,7 @@ function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!e.altKey || e.ctrlKey || e.metaKey) return;
-      const map: Record<string, Page> = { "1": "overview", "2": "sessions", "3": "launcher", "7": "settings" };
-      const page = map[e.key];
+      const page = ALT_SHORTCUTS.find(s => s.key === e.key)?.page;
       if (page) { e.preventDefault(); nav(page); }
     };
     window.addEventListener("keydown", onKey);
@@ -104,10 +103,9 @@ function App() {
         </button>
 
         <nav class="nav-group" aria-label="Main">
-          <NavItem page="overview" current={route.page} nav={nav} label="Overview" icon="overview" />
-          <NavItem page="sessions" current={route.page} nav={nav} label="Sessions" icon="sessions" />
-          <NavItem page="launcher" current={route.page} nav={nav} label="New session" icon="launcher" />
-          <NavItem page="settings" current={route.page} nav={nav} label="Settings" icon="settings" />
+          {NAV_ITEMS.map(item => (
+            <NavItem key={item.page} page={item.page} current={route.page} nav={nav} label={item.label} icon={item.icon} />
+          ))}
         </nav>
 
         <div class="sidebar-spacer" />
@@ -166,16 +164,34 @@ function App() {
   );
 }
 
+const NAV_ITEMS: Array<{ page: Page; label: string; icon: keyof typeof NAV_ICONS; key: string }> = [
+  { page: "overview", label: "Overview", icon: "overview", key: "1" },
+  { page: "sessions", label: "Sessions", icon: "sessions", key: "2" },
+  { page: "launcher", label: "New session", icon: "launcher", key: "3" },
+  { page: "providers", label: "Providers", icon: "providers", key: "4" },
+  { page: "activity", label: "Activity", icon: "activity", key: "5" },
+  { page: "diagnostics", label: "Diagnostics", icon: "diagnostics", key: "6" },
+  { page: "settings", label: "Settings", icon: "settings", key: "7" },
+];
+
+/** Alt+1..7 opens the matching sidebar page (also shown in the item tooltip). */
+const ALT_SHORTCUTS = NAV_ITEMS.map(item => ({ key: item.key, page: item.page }));
+
 const NAV_ICONS: Record<string, ComponentChildren> = {
   overview: <><rect x="2" y="2" width="5" height="5" /><rect x="9" y="2" width="5" height="5" /><rect x="2" y="9" width="5" height="5" /><rect x="9" y="9" width="5" height="5" /></>,
   sessions: <><path d="M2 4h12M2 8h12M2 12h8" /></>,
   launcher: <><rect x="2" y="2" width="12" height="12" /><path d="M8 5.5v5M5.5 8h5" /></>,
+  providers: <><rect x="4" y="4" width="8" height="8" rx="1" /><path d="M6 1.5v2.5M10 1.5v2.5M6 12v2.5M10 12v2.5M1.5 6h2.5M1.5 10h2.5M12 6h2.5M12 10h2.5" /></>,
+  activity: <><path d="M1 8h3l2-4.5 3 9 2-4.5h4" /></>,
+  diagnostics: <><rect x="3" y="2" width="10" height="12" rx="1.5" /><path d="M5.5 6h5M5.5 9h5M5.5 12h3" /></>,
   settings: <><path d="M2 5h4M9 5h5M2 11h7M12 11h2" /><circle cx="7.5" cy="5" r="1.6" /><circle cx="10.5" cy="11" r="1.6" /></>,
 };
 
 function NavItem(props: { page: Page; current: Page; nav: Nav; label: string; icon: keyof typeof NAV_ICONS }) {
+  const shortcut = NAV_ITEMS.find(item => item.page === props.page)?.key;
+  const hint = shortcut ? `${props.label} (Alt+${shortcut})` : props.label;
   return (
-    <button class={"nav-item" + (props.current === props.page ? " active" : "")} aria-current={props.current === props.page ? "page" : undefined} aria-label={props.label} title={props.label} onClick={() => props.nav(props.page)}>
+    <button class={"nav-item" + (props.current === props.page ? " active" : "")} aria-current={props.current === props.page ? "page" : undefined} aria-label={props.label} title={hint} onClick={() => props.nav(props.page)}>
       <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">{NAV_ICONS[props.icon]}</svg>
       <span>{props.label}</span>
     </button>

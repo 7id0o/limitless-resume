@@ -188,7 +188,7 @@ export const api = {
   providers: (refresh = false) => req<{ providers: ProviderInfo[]; nowMs: number }>("/api/providers" + (refresh ? "?refresh=1" : "")),
   activity: (limit = 200) => req<{ activity: ActivityRow[]; nowMs: number }>("/api/activity?limit=" + Math.max(1, Math.min(500, limit))),
   diagnostics: () => req<DiagnosticBundle>("/api/diagnostics"),
-  logs: (id: string, after: number, limit = 300) => req<{ path: string | null; lines: string[]; nextOffset: number; total: number }>(`/api/logs/${id}?after=${after}&limit=${limit}`),
+  logs: (id: string, after: number, limit = 300, tail = false) => req<{ path: string | null; lines: string[]; nextOffset: number; total: number }>(`/api/logs/${id}?after=${after}&limit=${limit}${tail ? "&tail=1" : ""}`),
 };
 
 /** Single SSE connection; consumers re-quantize their own data. */

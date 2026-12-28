@@ -460,6 +460,21 @@ describe("log tailing", () => {
     const j2 = (await (await fetch(base(`/api/logs/${id}?after=${j.nextOffset}`), { headers: B() })).json()) as { lines: string[] };
     expect(j2.lines).toEqual([]);
   });
+
+  it("tail=1 returns the last lines and points nextOffset at the end", async () => {
+    const id = sess();
+    const logPath = join(root, "mock-tail.log");
+    (await import("node:fs")).writeFileSync(logPath, Array.from({ length: 25 }, (_, i) => `row ${i + 1}`).join("\n") + "\n", { flag: "w" });
+    store.updateSession(id, { logPath });
+    const j = (await (await fetch(base(`/api/logs/${id}?tail=1&limit=10`), { headers: B() })).json()) as { lines: string[]; nextOffset: number; total: number };
+    expect(j.total).toBe(25);
+    expect(j.lines).toEqual(["row 16", "row 17", "row 18", "row 19", "row 20", "row 21", "row 22", "row 23", "row 24", "row 25"]);
+    expect(j.nextOffset).toBe(25);
+    (await import("node:fs")).appendFileSync(logPath, "row 26\n");
+    const j2 = (await (await fetch(base(`/api/logs/${id}?after=${j.nextOffset}`), { headers: B() })).json()) as { lines: string[]; nextOffset: number };
+    expect(j2.lines).toEqual(["row 26"]);
+    expect(j2.nextOffset).toBe(26);
+  });
 });
 
 describe("sse", () => {

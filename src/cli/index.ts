@@ -725,6 +725,17 @@ export function buildProgram(): Command {
         return;
       }
 
+      // Draw inside the terminal's alternate screen buffer: the periodic clear
+      // never wipes the user's scrollback, and leaving the watch restores the
+      // terminal exactly as it was (the same model as less/vim/htop).
+      const ENTER_ALT = "\x1b[?1049h\x1b[?25l";
+      const LEAVE_ALT = "\x1b[?25h\x1b[?1049l";
+      let leftAlt = false;
+      const leaveAlt = (): void => {
+        if (leftAlt) return;
+        leftAlt = true;
+        try { process.stdout.write(LEAVE_ALT); } catch { /* terminal gone */ }
+      };
       let stopping = false;
       let timer: ReturnType<typeof setInterval> | undefined;
       const draw = (): void => {
@@ -744,14 +755,15 @@ export function buildProgram(): Command {
         if (stopping) return;
         stopping = true;
         if (timer) clearInterval(timer);
-        process.stdout.write("\x1b[?25h\n");
+        leaveAlt();
         try { store.close(); } catch { /* already closed */ }
         process.exit(0);
       };
+      process.on("exit", leaveAlt);
       process.on("SIGINT", stop);
       process.on("SIGTERM", stop);
       process.on("SIGBREAK", stop);
-      process.stdout.write("\x1b[?25l");
+      process.stdout.write(ENTER_ALT);
       draw();
       timer = setInterval(draw, 1_000);
     });

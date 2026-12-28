@@ -2,6 +2,29 @@
 
 All notable changes are recorded here. The project follows semantic versioning for its public CLI and desktop UI.
 
+## 1.0.0 — 2026-12-28
+
+First stable release. The installer is unsigned (see [docs/RELEASE.md](docs/RELEASE.md)).
+
+### Fixed
+
+- On Windows, Backspace could erase a whole word in an agent TUI started with `limitless <provider>`. ConPTY reads byte `0x08` as Ctrl+Backspace (delete word) and `0x7f` as plain Backspace; terminals that hand a plain Backspace to Node as `0x08` (legacy console input) hit the wrong mapping. The interactive wrapper now sends `0x7f` for a standalone `0x08`. Escape sequences — including win32-input-mode key records, bracketed paste and OSC strings — pass through unchanged, also when split across reads.
+- `limitless status --watch` and `limitless dashboard` cleared the screen every second on the main terminal buffer, so scrolling up was impossible and the user's scrollback was overwritten. Both views now draw on the terminal's alternate screen buffer (like `less` or `htop`) and restore the previous screen, cursor and scrollback when they exit.
+- Session **Agent log** viewer: a log longer than one page opened on its oldest lines and crawled forward 300 lines per poll. It now opens on the newest 1000 lines (`GET /api/logs/:id?tail=1`).
+- Session **Agent log** viewer: auto-follow scrolled before the new lines were in the DOM, so the next chunk kicked the view into the middle of the log and turned follow off. Follow now pins to the newest line after the render. Scrolling up keeps your position while new output arrives, and a **Jump to latest ↓** button re-attaches follow.
+- Page navigation jumps to the top of the page instantly. The main area no longer animates a smooth scroll, which felt laggy with a touchpad and delayed the new page.
+
+### Changed
+
+- Providers, Activity and Diagnostics are now first-level sidebar items (they were only reachable from Settings).
+- Alt+1 to Alt+7 switch pages in sidebar order; each sidebar tooltip shows its shortcut.
+
+### Tests
+
+- `tests/unit/windows-input-normalizer.test.ts`: Backspace normalization, win32-input-mode records, bracketed paste, OSC strings and split reads.
+- `tests/unit/control-plane-http.test.ts`: `tail=1` returns the last lines and points `nextOffset` at the end of the log.
+- `tests/e2e/provider-contract.test.ts`: added the Freebuff version probe and interactive-only capability check.
+
 ## 1.0.0-rc.8 — 2026-12-27
 
 ### Fixed

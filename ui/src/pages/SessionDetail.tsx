@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api, fmtDateTime, fmtDuration, subscribe, type SessionRecord } from "../api";
 import {
   PageHeader, StateBadge, copyText, errorText,
@@ -361,22 +361,26 @@ function humanKind(kind: string): string {
 function LogViewer(props: { id: string }) {
   const [lines, setLines] = useState<string[]>([]);
   const [path, setPath] = useState<string | null>(null);
+  const [following, setFollowing] = useState(true);
   const offset = useRef(0);
   const box = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
 
   useEffect(() => {
     let cancelled = false;
+    // The FIRST request opens at the end of the log (newest 1000 lines).
+    // Paging from line one meant a long-running session opened on old output
+    // and crawled forward 300 lines every two seconds.
+    let first = true;
     const pull = async () => {
       try {
-        const r = await api.logs(props.id, offset.current);
+        const r = first ? await api.logs(props.id, 0, 1000, true) : await api.logs(props.id, offset.current);
+        first = false;
         if (cancelled) return;
         setPath(r.path);
         if (r.lines.length) {
           offset.current = r.nextOffset;
           setLines(prev => [...prev.slice(-2000), ...r.lines]);
-          const el = box.current;
-          if (el && follow.current) el.scrollTop = el.scrollHeight;
         }
         if (r.total < offset.current) { offset.current = 0; setLines([]); }
       } catch { /* transient */ }
@@ -386,13 +390,37 @@ function LogViewer(props: { id: string }) {
     return () => { cancelled = true; };
   }, [props.id]);
 
+  // Pin the view to the newest line AFTER the lines are in the DOM. Scrolling
+  // inside pull() used the old height, so the browser then fired a scroll event
+  // with a big gap, turned follow off, and left the viewer in the middle of the
+  // log whenever output arrived in more than one chunk.
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (el && follow.current) el.scrollTop = el.scrollHeight;
+  }, [lines]);
+
+  const onScroll = () => {
+    const el = box.current;
+    if (!el) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+    follow.current = atBottom;
+    if (following !== atBottom) setFollowing(atBottom);
+  };
+
+  const jumpToLatest = () => {
+    follow.current = true;
+    setFollowing(true);
+    const el = box.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  };
+
   return (
     <>
-      <p class="hint mono">{path ?? "The log becomes available when the agent writes to it."}</p>
-      <div class="logviewer" ref={box} onScroll={() => {
-        const el = box.current;
-        if (el) follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-      }}>
+      <div class="log-head">
+        <p class="hint mono">{path ?? "The log becomes available when the agent writes to it."}</p>
+        {!following && lines.length > 0 && <button class="btn sm" onClick={jumpToLatest}>Jump to latest ↓</button>}
+      </div>
+      <div class="logviewer" ref={box} onScroll={onScroll} aria-label="Agent log output">
         {lines.length === 0 ? "(no output captured yet)" : lines.map((line, i) => <span key={i}><span class="ln">{i + 1}</span>{line}{"\n"}</span>)}
       </div>
     </>

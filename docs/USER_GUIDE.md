@@ -253,10 +253,12 @@ The desktop app has these areas:
 - **Sessions** — Active, Needs you, and History filters, search, recovery controls, and archive.
 - **New session** — agent and project selection, recent projects, terminal or background task mode.
 - **Settings** — Recovery (including **Default message after reset** and **Wait after reset**), New sessions, Desktop, collapsible Advanced, and System links.
-- **System pages** — Providers, Activity, and Diagnostics, linked from Settings.
+- **Providers** — installed agent CLIs, versions, and the resume capability matrix.
+- **Activity** — recent supervisor actions and session events.
+- **Diagnostics** — health checks, support bundle, and recovery details.
 - **Session detail** — plain status, next-step card, controls, and collapsed session details, activity, log, and history.
 
-Alt+1, Alt+2, Alt+3, and Alt+7 open Overview, Sessions, New session, and Settings. Theme is remembered per device and mirrored to the daemon config. The UI uses Server-Sent Events for changes and reconciles sessions every five seconds for supervisors outside the daemon. Only the log viewer tails at a two-second interval, and only while it is open.
+Alt+1 to Alt+7 open Overview, Sessions, New session, Providers, Activity, Diagnostics, and Settings. Theme is remembered per device and mirrored to the daemon config. The UI uses Server-Sent Events for changes and reconciles sessions every five seconds for supervisors outside the daemon. Only the log viewer tails at a two-second interval, and only while it is open.
 
 Need a support artifact without the UI?
 

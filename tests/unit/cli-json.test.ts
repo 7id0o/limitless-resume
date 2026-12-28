@@ -106,7 +106,8 @@ describe("CLI machine output", () => {
       checks: Array<{ level: string; message: string }>;
     };
     expect(parsed.tool).toBe("limitless-resume");
-    expect(parsed.version).toMatch(/^1\.0\.0-rc\./);
+    // Any 1.0.0 build: the release itself or a release candidate.
+    expect(parsed.version).toMatch(/^1\.0\.0(-rc\.\d+)?$/);
     expect(parsed.generatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     expect(typeof parsed.ok).toBe("boolean");
     expect(parsed.problems).toBeGreaterThanOrEqual(0);

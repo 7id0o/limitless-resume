@@ -17,6 +17,11 @@ export interface DashboardAction {
 }
 
 const CLEAR = "\x1b[2J\x1b[H";
+// The live table is drawn on the terminal's alternate screen buffer, so each
+// refresh clears only the viewer's own screen: the user's scrollback is never
+// wiped and the previous terminal contents return when the viewer quits.
+const ENTER_ALT = "\x1b[?1049h\x1b[?25l";
+const LEAVE_ALT = "\x1b[?25h\x1b[?1049l";
 
 export function renderTable(sessions: SessionRecord[], now: number): string {
   const lines: string[] = [];
@@ -64,10 +69,21 @@ Keys: 1-9 select session · p pause · r resume · c cancel/stop · l logs · d 
 export async function runDashboard(listSessions: () => SessionRecord[], actions: DashboardAction[], refreshMs = 10_000): Promise<void> {
   let selected = "";
   let open = true;
+  // Only a real terminal gets alternate-screen control codes (pipes stay clean).
+  const fullScreen = Boolean(process.stdout.isTTY);
+  let leftAlt = !fullScreen;
+  const leaveAlt = (): void => {
+    if (leftAlt) return;
+    leftAlt = true;
+    try { process.stdout.write(LEAVE_ALT); } catch { /* terminal gone */ }
+  };
   const draw = () => {
+    if (!open) return;
     const sessions = listSessions();
     process.stdout.write(CLEAR + renderTable(sessions, Date.now()) + HELP + "\n");
   };
+  if (fullScreen) process.stdout.write(ENTER_ALT);
+  process.on("exit", leaveAlt);
   draw();
   const timer = setInterval(draw, refreshMs);
 
@@ -103,13 +119,21 @@ export async function runDashboard(listSessions: () => SessionRecord[], actions:
     process.stdout.write("(stdin is not a TTY — dashboard keys disabled, showing read-only view)\n");
   }
 
+  const onSignal = (): void => { quit(); };
+  process.on("SIGTERM", onSignal);
+  process.on("SIGBREAK", onSignal);
+
   function quit(): void {
+    if (!open) return;
     open = false;
     clearInterval(timer);
+    process.removeListener("SIGTERM", onSignal);
+    process.removeListener("SIGBREAK", onSignal);
     if (process.stdin.isTTY) {
       try { process.stdin.setRawMode?.(false); } catch { /* TTY gone */ }
       process.stdin.pause();
     }
+    leaveAlt();
   }
 
   // Block until quit (the interval watch is the exit path; key handler ends it).

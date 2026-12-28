@@ -121,7 +121,7 @@ Or install the packed package:
 
 ```bash
 npm pack
-npm install -g ./limitless-resume-1.0.0-rc.8.tgz
+npm install -g ./limitless-resume-1.0.0.tgz
 ```
 
 ## Start supervising
@@ -224,7 +224,7 @@ Outputs:
 
 ```
 desktop/tauri/src-tauri/target/release/limitless-resume-ui.exe
-desktop/tauri/src-tauri/target/release/bundle/nsis/Limitless Resume UI_1.0.0-rc.8_x64-setup.exe
+desktop/tauri/src-tauri/target/release/bundle/nsis/Limitless Resume UI_1.0.0_x64-setup.exe
 ```
 
 The installer is per-user and **unsigned** in this repository. SmartScreen or endpoint protection may warn. Release builds should be signed in CI; never disable security software to work around a warning.

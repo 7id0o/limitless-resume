@@ -221,7 +221,7 @@ button:disabled { cursor: default; }
 @keyframes breathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 .db-bad { color: var(--red); font-size: 10.5px; }
 
-main { min-width: 0; overflow-y: auto; height: 100vh; scroll-behavior: smooth; }
+main { min-width: 0; overflow-y: auto; height: 100vh; }
 
 .topbar {
   position: sticky; top: 0; z-index: var(--z-sticky);
@@ -672,6 +672,12 @@ select { font-family: var(--font-body); }
 .event-confidence { padding: 1px 5px; border-radius: var(--radius-sm); background: var(--panel-3); color: var(--ink-3); font-family: var(--font-mono); font-size: 9.5px; }
 .timeline-body p { margin: 3px 0; color: var(--ink-2); font-size: 11.5px; line-height: 1.45; overflow-wrap: anywhere; }
 .timeline-body small { color: var(--ink-3); font-family: var(--font-mono); font-size: 10px; }
+.log-head {
+  display: flex; align-items: flex-end; justify-content: space-between; gap: 10px;
+  width: 100%; margin-top: 6px;
+}
+.log-head .hint { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.log-head .btn { flex: none; }
 .logviewer {
   height: 280px; overflow: auto; margin-top: 6px;
   padding: 10px 12px;
@@ -701,7 +707,7 @@ select { font-family: var(--font-body); }
 .advanced-card > summary:hover { background: var(--panel-2); }
 .advanced-card[open] > summary { border-bottom: 1px solid var(--line); }
 .advanced-body { padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
-.advanced-body > .facts, .advanced-body > .timeline, .advanced-body > .audit-list, .advanced-body > .logviewer, .advanced-body > .hint { width: 100%; }
+.advanced-body > .facts, .advanced-body > .timeline, .advanced-body > .audit-list, .advanced-body > .logviewer, .advanced-body > .log-head, .advanced-body > .hint { width: 100%; }
 .audit-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .audit-list li { padding-bottom: 6px; border-bottom: 1px solid var(--line); font-size: 11.5px; }
 .audit-list li:last-child { border: 0; padding-bottom: 0; }

@@ -141,7 +141,7 @@ Then, with a built shell or `limitless ui --web`:
 5. Launcher requires a provider and project for native mode; prompt is optional.
 6. Settings persist, survive reload, and apply the theme in both directions.
 7. Provider cards show installed state separately from capability status.
-8. Keyboard focus is visible; Alt+1..4 navigates.
+8. Keyboard focus is visible; Alt+1..7 navigates.
 9. A narrow window has no horizontal overflow.
 
 Screenshots live in `docs/screenshots/`.

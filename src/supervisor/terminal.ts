@@ -79,6 +79,67 @@ function findOscTerminator(s: string, from: number): number {
 }
 
 /**
+ * Windows ConPTY input fix for Backspace.
+ *
+ * ConPTY's input parser maps byte 0x7f (DEL) to a plain VK_BACK key press, but
+ * maps byte 0x08 (BS) to VK_BACK WITH Ctrl held — a "delete whole word" in
+ * every agent TUI. Terminals that read keyboard input through the legacy
+ * console API (raw mode without VT input, some third-party terminals) hand a
+ * plain Backspace to Node as 0x08, so forwarding it verbatim makes Backspace
+ * erase a word instead of one character. This normalizer rewrites standalone
+ * 0x08 bytes to 0x7f before they reach the child ConPTY (the same fix the
+ * Codex CLI applies to its own Windows writes). Escape sequences — including
+ * win32-input-mode key records like `ESC[8;14;8;1;0;1_` and bracketed paste —
+ * pass through byte for byte, even when split across reads.
+ */
+export class WindowsTtyInputNormalizer {
+  private state: "ground" | "esc" | "ss3" | "csi" | "osc" | "osc-esc" = "ground";
+
+  push(chunk: string | Buffer): string {
+    const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    let out = "";
+    for (const ch of text) {
+      const code = ch.charCodeAt(0);
+      switch (this.state) {
+        case "ground":
+          if (code === 0x1b) { this.state = "esc"; out += ch; }
+          else if (code === 0x08) out += "\x7f";
+          else out += ch;
+          break;
+        case "esc":
+          out += ch;
+          if (ch === "[") this.state = "csi";
+          else if (ch === "O") this.state = "ss3";
+          else if (ch === "]" || ch === "P" || ch === "_" || ch === "^" || ch === "X") this.state = "osc";
+          else this.state = code === 0x1b ? "esc" : "ground";
+          break;
+        case "ss3":
+          out += ch;
+          this.state = "ground";
+          break;
+        case "csi":
+          out += ch;
+          // CSI ends with a final byte in 0x40-0x7e ("_" ends win32-input-mode records).
+          if (code >= 0x40 && code <= 0x7e) this.state = "ground";
+          else if (code === 0x1b) this.state = "esc";
+          break;
+        case "osc":
+          out += ch;
+          if (code === 0x07) this.state = "ground";
+          else if (code === 0x1b) this.state = "osc-esc";
+          break;
+        case "osc-esc":
+          out += ch;
+          if (ch === "\\") this.state = "ground";
+          else if (code !== 0x1b) this.state = "osc";
+          break;
+      }
+    }
+    return out;
+  }
+}
+
+/**
  * Live terminal-resize propagation (spec Part 1.2): the parent's ACTUAL
  * dimensions — never hardcoded ones — are pushed into the child PTY whenever
  * the controlling terminal window changes (node TTY streams emit "resize";
@@ -124,7 +185,13 @@ export async function attachInteractiveAsync(spec: LaunchSpec, log: Logger): Pro
   onErr(chunk => process.stderr.write(String(chunk) + "\n"));
 
   // Forward user input (raw TTY mode so Ctrl+C reaches the child, not us).
-  const onStdin = (buf: Buffer) => write(buf.toString("utf8"));
+  // Windows: normalize plain Backspace (0x08 from legacy console input) to DEL
+  // so ConPTY delivers VK_BACK instead of Ctrl+Backspace (delete word).
+  const inputNormalizer = process.platform === "win32" ? new WindowsTtyInputNormalizer() : undefined;
+  const onStdin = (buf: Buffer) => {
+    if (inputNormalizer) return write(inputNormalizer.push(buf));
+    write(buf.toString("utf8"));
+  };
   if (process.stdin.isTTY) {
     try { process.stdin.setRawMode?.(true); } catch { /* non-TTY stdin */ }
     process.stdin.resume();

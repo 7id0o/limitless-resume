@@ -409,10 +409,13 @@ export function startControlPlane(
       if (!p || !existsSync(p)) return json(res, 200, { path: p ?? null, lines: [], nextOffset: 0, total: 0 });
       const after = Math.max(0, Number(u.searchParams.get("after") ?? 0) || 0);
       const limit = Math.min(1000, Math.max(1, Number(u.searchParams.get("limit") ?? 200) || 200));
+      // `tail=1` opens a long log on its newest output: the last `limit` lines,
+      // with nextOffset = total so the next poll continues from the end.
+      const tail = u.searchParams.get("tail") === "1";
       const rawLines = readFileSync(p, "utf8").split(/\r?\n/);
       if (rawLines.length && rawLines[rawLines.length - 1] === "") rawLines.pop(); // trailing newline is not a line
       const total = rawLines.length;
-      const from = Math.min(after, total);
+      const from = tail ? Math.max(0, total - limit) : Math.min(after, total);
       const items = rawLines.slice(from, from + limit);
       return json(res, 200, { path: p, lines: items.map(redactSecretShapes), nextOffset: from + items.length, total });
     }
