@@ -7,9 +7,10 @@
  * from the workspace (stack, commands, files, git state), a start rule, a done
  * check and the safety limits this project already follows.
  */
-import { contextFacts, type ProjectContext } from "./projectContext.ts";
+import { contextFacts, likelyFiles, type ProjectContext, type ProjectRule } from "./projectContext.ts";
+import { EMPTY_TRANSCRIPT, filesInText, type TranscriptFacts } from "./transcript.ts";
 
-export type PromptMode = "task" | "continuation";
+export type PromptMode = "task" | "continuation" | "short";
 export type DraftKind = "bug" | "feature" | "refactor" | "tests" | "docs" | "review" | "task";
 
 export interface DraftFinding {
@@ -31,6 +32,8 @@ export interface EnhanceInput {
   mode?: PromptMode;
   session?: SessionFacts;
   context?: ProjectContext;
+  /** Last lines of the session log, when the user asked to read the chat. */
+  transcript?: TranscriptFacts;
   now?: number;
 }
 
@@ -38,7 +41,13 @@ export interface EnhancedPrompt {
   prompt: string;
   kind: DraftKind;
   findings: DraftFinding[];
+  /** Human lines for the preview panel. */
   facts: string[];
+  /** Real project paths whose name matches the draft. */
+  files: string[];
+  /** Lines read from the project's own instruction files. */
+  rules: ProjectRule[];
+  transcript: TranscriptFacts;
 }
 
 const KIND_RULES: Array<{ kind: DraftKind; re: RegExp }> = [
@@ -151,7 +160,37 @@ const KIND_PLANS: Record<DraftKind, KindPlan> = {
 function contextBlock(ctx: ProjectContext | undefined): string[] {
   const facts = ctx ? contextFacts(ctx) : [];
   if (facts.length === 0) return [];
-  return ["", "## Project facts (read from the folder, no file contents)", ...facts.map(f => `- ${f}`)];
+  return ["", "## Project facts (read from folder names, file names and your rule files)", ...facts.map(f => `- ${f}`)];
+}
+
+function likelyBlock(files: string[]): string[] {
+  if (files.length === 0) return [];
+  return ["", "## Files that match your words", ...files.map(f => `- \`${f}\``)];
+}
+
+function rulesBlock(rules: ProjectRule[]): string[] {
+  if (rules.length === 0) return [];
+  const lines: string[] = [];
+  for (const rule of rules) {
+    lines.push("", `## Project rules (${rule.file})`, ...rule.lines.map(line => `- ${line}`));
+  }
+  return lines;
+}
+
+function short(text: string, max: number): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > max ? `${line.slice(0, max)}…` : line;
+}
+
+/** The chat tail, kept to a few lines: the agent already has the transcript. */
+function chatBlock(transcript: TranscriptFacts, chatFiles: string[], maxLines: number): string[] {
+  if (!transcript.read) return [];
+  const lines: string[] = [];
+  for (const line of transcript.lines.slice(-maxLines)) lines.push(`- The chat stopped at: “${short(line, 160)}”`);
+  if (transcript.notices.length) lines.push(`- Last notice: ${short(transcript.notices[transcript.notices.length - 1]!, 160)}`);
+  if (chatFiles.length) lines.push(`- Files in play in the chat: ${chatFiles.map(f => `\`${f}\``).join(", ")}`);
+  if (lines.length === 0) return [];
+  return ["", "## Where the chat stopped", ...lines];
 }
 
 function limitsBlock(): string[] {
@@ -174,13 +213,24 @@ function commandsLine(ctx: ProjectContext | undefined): string | undefined {
   return unique.map(c => `\`${c.command}\``).join(" and ");
 }
 
-function taskBrief(draft: string, kind: DraftKind, ctx: ProjectContext | undefined): string {
+interface BriefData {
+  ctx?: ProjectContext;
+  files: string[];
+  rules: ProjectRule[];
+  transcript: TranscriptFacts;
+  chatFiles: string[];
+}
+
+function taskBrief(draft: string, kind: DraftKind, data: BriefData): string {
   const plan = KIND_PLANS[kind];
-  const check = commandsLine(ctx);
+  const check = commandsLine(data.ctx);
   const lines: string[] = [
     "## Goal",
     draft,
-    ...contextBlock(ctx),
+    ...contextBlock(data.ctx),
+    ...likelyBlock(data.files),
+    ...rulesBlock(data.rules),
+    ...chatBlock(data.transcript, data.chatFiles, 2),
     "",
     "## Before you start",
     "- Open every file you change and cite real paths. Do not invent files, APIs or commands.",
@@ -196,21 +246,34 @@ function taskBrief(draft: string, kind: DraftKind, ctx: ProjectContext | undefin
   return lines.join("\n");
 }
 
-function structuredDraft(draft: string, ctx: ProjectContext | undefined): string {
-  return [draft, ...contextBlock(ctx), ...limitsBlock()].join("\n");
+function structuredDraft(draft: string, data: BriefData): string {
+  return [
+    draft,
+    ...contextBlock(data.ctx),
+    ...likelyBlock(data.files),
+    ...rulesBlock(data.rules),
+    ...chatBlock(data.transcript, data.chatFiles, 2),
+    ...limitsBlock(),
+  ].join("\n");
 }
 
-function continuationBrief(draft: string, ctx: ProjectContext | undefined, session: SessionFacts | undefined, now: number): string {
+function continuationBrief(draft: string, data: BriefData, session: SessionFacts | undefined, now: number): string {
   const notes: string[] = [];
   if (session?.state === "WAITING_FOR_RESET") notes.push("The last run stopped at a usage limit.");
   else if (session?.state) notes.push(`Session state: ${session.state.toLowerCase().replace(/_/g, " ")}.`);
   if (session?.resumeCount && session.resumeCount > 0) notes.push(`This is continuation ${session.resumeCount + 1}.`);
   if (session?.taskRef) notes.push(`Original task: ${session.taskRef.replace(/\.$/, "")}.`);
   if (session?.resetAtMs && session.resetAtMs > now) notes.push(`The quota reset was at ${new Date(session.resetAtMs).toLocaleString()}.`);
-  const check = commandsLine(ctx);
+  const stopped = data.transcript.read && data.transcript.lines.length
+    ? `The chat stopped at: “${short(data.transcript.lines[data.transcript.lines.length - 1]!, 140)}”.`
+    : "";
+  const inPlay = data.chatFiles.length ? `Files in play: ${data.chatFiles.slice(0, 4).map(f => f.replace(/\\/g, "/")).join(", ")}.` : "";
+  const check = commandsLine(data.ctx);
   const lines = [
     draft,
     notes.length ? notes.join(" ") : "",
+    stopped,
+    inPlay,
     "Continue the same conversation; do not start over or repeat finished work.",
     check ? `Run ${check}, then report the result.` : "Report what changed, why, and what you could not check.",
   ].filter(Boolean);
@@ -219,22 +282,71 @@ function continuationBrief(draft: string, ctx: ProjectContext | undefined, sessi
   return text.length > 900 ? text.slice(0, 900).trimEnd() : text;
 }
 
+/** A compact brief for a small box or a cramped prompt field. */
+function shortBrief(draft: string, kind: DraftKind, data: BriefData): string {
+  const firstLine = draft.split("\n")[0]!.trim();
+  const target = data.files.length > 0
+    ? data.files.slice(0, 3).map(f => `\`${f}\``).join(", ")
+    : (data.ctx?.entryFiles ?? []).slice(0, 2).map(f => `\`${f}\``).join(", ");
+  const check = commandsLine(data.ctx);
+  const lines = [`Goal: ${short(firstLine, 220)}`];
+  if (target) lines.push(`Files: ${target}`);
+  if (data.rules.length > 0) lines.push(`Rules: follow ${data.rules.map(r => r.file).join(", ")}.`);
+  if (data.transcript.read && data.transcript.lines.length) {
+    lines.push(`The chat stopped at: “${short(data.transcript.lines[data.transcript.lines.length - 1]!, 120)}”.`);
+  }
+  if (check) lines.push(`Check: ${check}.`);
+  lines.push(`Done: ${KIND_PLANS[kind].done[0]}`);
+  lines.push("Limits: no commit, push or deploy; ask before deletes; never print secrets.");
+  return lines.join("\n");
+}
+
 export function enhancePrompt(input: EnhanceInput): EnhancedPrompt {
   const draft = input.draft.replace(/\r\n/g, "\n").trim();
   const kind = classifyDraft(draft);
   const findings = analyzeDraft(draft);
-  const facts = input.context ? contextFacts(input.context) : [];
+  const ctx = input.context?.exists ? input.context : undefined;
+  const transcript = input.transcript ?? EMPTY_TRANSCRIPT;
+  const files = ctx ? likelyFiles(draft, ctx.files) : [];
+  const chatFiles = ctx && transcript.read ? filesInText([...transcript.lines, ...transcript.notices], ctx.files, 4) : [];
+  const rules = ctx?.rules ?? [];
+
+  // Panel lines: the situation first, then what the folder says.
+  const facts: string[] = [];
+  if (transcript.read && transcript.lines.length > 0) facts.push(`Chat: “${short(transcript.lines[transcript.lines.length - 1]!, 140)}”`);
+  if (chatFiles.length > 0) facts.push(`Chat mentions: ${chatFiles.map(f => `\`${f}\``).join(", ")}`);
+  if (files.length > 0) facts.push(`Likely files: ${files.map(f => `\`${f}\``).join(", ")}`);
+  if (ctx) facts.push(...contextFacts(ctx));
+
   if (!draft) {
-    return { prompt: "", kind, findings: [{ level: "warn", text: "Write a few words first, then improve them." }], facts };
+    return {
+      prompt: "",
+      kind,
+      findings: [{ level: "warn", text: "Write a few words first, then improve them." }],
+      facts,
+      files,
+      rules,
+      transcript,
+    };
   }
+
+  const data: BriefData = { ctx, files, rules, transcript, chatFiles };
   const now = input.now ?? Date.now();
   if (input.mode === "continuation") {
     // A typed follow-up only needs real warnings (a secret, a vague line);
     // "no definition of done" advice does not fit a short window message.
-    return { prompt: continuationBrief(draft, input.context, input.session, now), kind, findings: findings.filter(f => f.level === "warn"), facts };
+    return {
+      prompt: continuationBrief(draft, data, input.session, now),
+      kind,
+      findings: findings.filter(f => f.level === "warn"),
+      facts, files, rules, transcript,
+    };
+  }
+  if (input.mode === "short") {
+    return { prompt: shortBrief(draft, kind, data), kind, findings, facts, files, rules, transcript };
   }
   const hasStructure = /^#{1,3}\s/m.test(draft) || /\b(acceptance criteria|definition of done|done when)\b/i.test(draft);
-  const prompt = hasStructure ? structuredDraft(draft, input.context) : taskBrief(draft, kind, input.context);
+  const prompt = hasStructure ? structuredDraft(draft, data) : taskBrief(draft, kind, data);
   if (hasStructure) findings.push({ level: "info", text: "Your draft already has sections. Only the project facts and the limits were added." });
-  return { prompt, kind, findings, facts };
+  return { prompt, kind, findings, facts, files, rules, transcript };
 }

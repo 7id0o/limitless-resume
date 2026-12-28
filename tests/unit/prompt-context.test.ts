@@ -9,7 +9,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { collectProjectContext, contextFacts, PROJECT_CONTEXT_LIMITS } from "../../src/prompt/projectContext.ts";
+import { collectProjectContext, contextFacts, likelyFiles, PROJECT_CONTEXT_LIMITS } from "../../src/prompt/projectContext.ts";
 
 let root: string;
 
@@ -30,7 +30,17 @@ beforeAll(() => {
   }));
   writeFileSync(join(root, "package-lock.json"), "{}");
   writeFileSync(join(root, "tsconfig.json"), "{}");
-  writeFileSync(join(root, "AGENTS.md"), "# agent rules\n");
+  writeFileSync(join(root, "AGENTS.md"), [
+    "# agent rules",
+    "Use plain English in every message.",
+    "```sh",
+    "npm run test",
+    "```",
+    "Never print an API key.",
+    "API_KEY=sk-live-123",
+    "Run the focused test before the full suite.",
+    "",
+  ].join("\n"));
   writeFileSync(join(root, "README.md"), "# sample\n");
   writeFileSync(join(root, "src", "index.ts"), "export {};\n");
   writeFileSync(join(root, "src", "lib", "money.ts"), "export const cents = (n: number) => Math.round(n * 100);\n");
@@ -87,6 +97,29 @@ describe("collectProjectContext", () => {
     expect(facts.some(f => f.includes("npm run test"))).toBe(true);
     expect(facts.some(f => f.startsWith("Conventions: AGENTS.md"))).toBe(true);
     expect(facts.some(f => f.includes("Start here:"))).toBe(true);
+  });
+
+  it("reads the first real lines of the project's own instruction file", () => {
+    const ctx = collectProjectContext(root);
+    expect(ctx.rules?.[0]?.file).toBe("AGENTS.md");
+    const lines = ctx.rules?.[0]?.lines ?? [];
+    expect(lines[0]).toBe("# agent rules");
+    expect(lines).toContain("Use plain English in every message.");
+    expect(lines).toContain("Run the focused test before the full suite.");
+    // A fenced example is not a rule, and a secret line is never copied.
+    expect(lines).not.toContain("npm run test");
+    expect(lines.some(l => l.includes("sk-live-123"))).toBe(false);
+    expect(lines.length).toBeLessThanOrEqual(PROJECT_CONTEXT_LIMITS.MAX_RULE_LINES);
+    expect(contextFacts(ctx).some(f => f.startsWith("Rules: AGENTS.md"))).toBe(true);
+  });
+
+  it("points at real files whose name matches the draft", () => {
+    const ctx = collectProjectContext(root);
+    expect(likelyFiles("the money helper rounds wrong", ctx.files)).toContain("src/lib/money.ts");
+    expect(likelyFiles("money tests are missing", ctx.files)).toContain("tests/money.test.ts");
+    // Nothing in the folder matches, so nothing is invented.
+    expect(likelyFiles("add a login screen", ctx.files)).toEqual([]);
+    expect(likelyFiles("", ctx.files)).toEqual([]);
   });
 
   it("reads git branch and recent commits when the folder is a repository", (ctx) => {

@@ -6,15 +6,23 @@ All notable changes are recorded here. The project follows semantic versioning f
 
 ### Added
 
-- **Prompt enhancer.** **New session → Run a task** has an **Improve prompt** button, and the per-window **Message** editor has **Improve message**. On an explicit press, the daemon reads the chosen folder (stack, package manager, real scripts, main folders, file count, entry files, `AGENTS.md`-style instructions, git branch, uncommitted files, last commits) and returns a work brief: your words verbatim as **Goal**, a start rule for the recognised kind of work, a **Done means** check with the real commands, and the limits this project follows. File names are read, file contents are not, and `node_modules`/`dist`/`target` are skipped.
+- **Prompt enhancer.** **New session → Run a task** has an **Improve prompt** button, and the per-window **Message** editor has **Improve message**. On an explicit press, the daemon reads the chosen folder (stack, package manager, real scripts, main folders, file count, entry files, `AGENTS.md`-style instructions, git branch, uncommitted files, last commits) and returns a work brief: your words verbatim as **Goal**, a start rule for the recognised kind of work, a **Done means** check with the real commands, and the limits this project follows. The folder's own rule files (`AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `copilot-instructions.md`) are read, a few lines each; no other file contents are read. `node_modules`/`dist`/`target` are skipped.
+- **Rules you already wrote.** The panel lists the first lines of your project's rule files, so the brief follows them. Fenced code and secret-shaped lines are skipped, and each file is capped at 6 lines.
+- **Files that match your words.** Words in your draft are matched against the real paths in the folder, and the brief points at the files it finds. It never prints a path that is not there.
+- **Read this chat.** A checkbox in the task panel and in the **Improve prompt** CLI reads the last lines of the current session on this machine, only when you press the button. Interactive sessions now keep a small side file for this (`<log>.chat`, capped at 64 KB), so the full log is not needed. Headless sessions keep no chat text, and the panel says so.
+- **Short brief.** A **Short** toggle returns five lines instead of a full brief, for a small box.
+- **Earlier briefs.** The last five briefs for the current folder are kept in this browser only, with **Use** and **Clear history**.
+- **`limitless enhance [draft...]`** runs the same enhancer from the terminal: `-w/--workspace`, `-f/--file`, `-s/--session`, `--read-chat`, `--mode task|continuation|short`, `--json`. The brief goes to stdout and the notes go to stderr, so it pipes into a file.
 - The brief text can be previewed, copied, inserted, or discarded. **Undo** restores your own text after insertion. A continuation message stays short because Limitless types it into the agent window; it adds the last stop, the continuation number, the original task and the real test command.
 - The enhancer calls no model: no quota, no account, no network, and the same draft always gives the same brief. It never invents files, commands or requirements, and it says so when the folder cannot be read.
 
 ### Tests
 
 - `tests/unit/prompt-context.test.ts`: real stack/commands/conventions/entry files, build-folder skips, a missing folder, git facts.
-- `tests/unit/prompt-enhance.test.ts`: kind detection, vague/secret/question warnings, verbatim goal, facts and limits, structured drafts, short continuation messages, empty draft.
-- `tests/unit/control-plane-http.test.ts`: token requirement, real facts in the response, session workspace for a continuation, empty draft and missing workspace.
+- `tests/unit/prompt-enhance.test.ts`: kind detection, vague/secret/question warnings, verbatim goal, facts and limits, structured drafts, short continuation messages, empty draft, rule lines, short mode, chat tail.
+- `tests/unit/prompt-transcript.test.ts`: chat tail reading, ANSI and supervisor-line removal, redaction, file names in chat text.
+- `tests/unit/chat-tail.test.ts`: append, size cap, trim, a write that fails.
+- `tests/unit/control-plane-http.test.ts`: token requirement, real facts in the response, session workspace for a continuation, empty draft and missing workspace, `readChat`, no secret in the response.
 
 ## 1.0.0 — 2026-12-28
 

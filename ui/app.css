@@ -682,6 +682,19 @@ select { font-family: var(--font-body); }
 }
 [data-theme="light"] .improve-preview { background: var(--panel); }
 .improve-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.improve-toggle { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-3); font-size: 11px; cursor: pointer; user-select: none; }
+.improve-toggle:hover { color: var(--ink-2); }
+.improve-rules summary { color: var(--ink-3); font-size: 11px; cursor: pointer; }
+.improve-rules summary:hover { color: var(--ink); }
+.improve-rules .improve-facts { margin-top: 6px; }
+.improve-recent summary { color: var(--ink-3); font-size: 11px; cursor: pointer; }
+.improve-recent summary:hover { color: var(--ink); }
+.improve-recent-list { list-style: none; margin: 8px 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.improve-recent-list li { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-2); }
+.improve-recent-list b { font-size: 11.5px; font-weight: 600; }
+.improve-recent-list small { color: var(--ink-3); font-size: 10.5px; margin-left: 6px; }
+.improve-recent-text { display: block; margin-top: 3px; color: var(--ink-3); font-size: 11px; overflow-wrap: anywhere; }
+.improve-recent .link-btn { font-size: 11px; }
 .detail-plan > .btn { align-self: flex-start; }
 .inline-form { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
 .inline-form .field { margin: 0; flex: 1; min-width: 200px; }

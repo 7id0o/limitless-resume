@@ -18,10 +18,11 @@ const context: ProjectContext = {
     { name: "build", command: "npm run build" },
   ],
   conventions: ["AGENTS.md", "README.md"],
+  rules: [{ file: "AGENTS.md", lines: ["Use plain English in every message.", "Run the focused test before the full suite."] }],
   entryFiles: ["src/index.ts"],
   git: { branch: "main", dirtyFiles: 2, recentCommits: ["Add invoice totals", "Fix rounding"] },
   topFolders: [{ name: "src", files: 12 }],
-  files: ["src/index.ts"],
+  files: ["src/index.ts", "src/lib/money.ts", "src/pages/InvoiceCreate.tsx"],
   fileCount: 12,
   truncated: false,
 };
@@ -119,6 +120,60 @@ describe("enhancePrompt", () => {
     expect(result.prompt).toContain("Continue the same conversation");
     expect(result.prompt).not.toContain("## Goal");
     expect(result.prompt.length).toBeLessThanOrEqual(900);
+  });
+
+  it("adds the project's own rules and the files that match the draft", () => {
+    const result = enhancePrompt({ draft: "Fix the invoice rounding in money.ts", context });
+    expect(result.prompt).toContain("## Project rules (AGENTS.md)");
+    expect(result.prompt).toContain("- Use plain English in every message.");
+    expect(result.files).toContain("src/lib/money.ts");
+    expect(result.prompt).toContain("## Files that match your words");
+    expect(result.prompt).toContain("`src/lib/money.ts`");
+    expect(result.facts.some(f => f.startsWith("Likely files:"))).toBe(true);
+  });
+
+  it("names no file when the draft matches none", () => {
+    const result = enhancePrompt({ draft: "Explain the deployment story", context });
+    expect(result.files).toEqual([]);
+    expect(result.prompt).not.toContain("## Files that match your words");
+  });
+
+  it("gives a short brief that still holds the real facts", () => {
+    const result = enhancePrompt({ draft: "Fix the invoice rounding in money.ts", context, mode: "short" });
+    expect(result.prompt.startsWith("Goal: Fix the invoice rounding in money.ts")).toBe(true);
+    expect(result.prompt).toContain("Files: `src/lib/money.ts`");
+    expect(result.prompt).toContain("Rules: follow AGENTS.md.");
+    expect(result.prompt).toContain("Check: `npm run test`");
+    expect(result.prompt).toContain("Done:");
+    expect(result.prompt).toContain("Limits: no commit, push or deploy");
+    expect(result.prompt).not.toContain("## Goal");
+    expect(result.prompt.length).toBeLessThanOrEqual(600);
+  });
+
+  it("reads the chat when asked and keeps only the stop line", () => {
+    const result = enhancePrompt({
+      draft: "Continue with the invoice tests",
+      mode: "continuation",
+      context,
+      transcript: {
+        read: true,
+        lines: ["I split the rounding helper into src/lib/money.ts.", "The invoice tests still fail on discounts."],
+        notices: ["[LIMITLESS RESUME] Usage limit reached — supervision maintained"],
+      },
+      session: { provider: "codex", state: "WAITING_FOR_RESET" },
+    });
+    expect(result.prompt).toContain("The chat stopped at: “The invoice tests still fail on discounts.”");
+    expect(result.prompt).toContain("Files in play: src/lib/money.ts");
+    expect(result.prompt).not.toContain("I split the rounding helper");
+    expect(result.transcript.read).toBe(true);
+    expect(result.facts.some(f => f.startsWith("Chat:"))).toBe(true);
+    expect(result.prompt.length).toBeLessThanOrEqual(900);
+  });
+
+  it("says nothing about the chat when the log was not read", () => {
+    const result = enhancePrompt({ draft: "Continue with the invoice tests", mode: "continuation", context });
+    expect(result.prompt).not.toContain("The chat stopped at");
+    expect(result.transcript.read).toBe(false);
   });
 
   it("refuses an empty draft with a warning instead of inventing a task", () => {

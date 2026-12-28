@@ -116,6 +116,34 @@ describe("CLI machine output", () => {
     expect(stdout).not.toContain("test-token");
   }, 120_000);
 
+  it("enhance --json turns a draft into a brief from the real folder", async () => {
+    writeFileSync(join(root, "AGENTS.md"), "Use plain English in every message.\n");
+    const { stdout } = await runJson(["enhance", "Fix the invoice rounding in money.ts", "--workspace", root, "--json"]);
+    const parsed = JSON.parse(stdout) as {
+      prompt: string; kind: string; kindLabel: string; files: string[];
+      rules: Array<{ file: string; lines: string[] }>;
+      workspace: string; exists: boolean; transcript: { read: boolean };
+    };
+    expect(parsed.kind).toBe("bug");
+    expect(parsed.kindLabel).toBe("bug fix");
+    expect(parsed.prompt).toContain("## Goal\nFix the invoice rounding in money.ts");
+    expect(parsed.prompt).toContain("## Limits");
+    expect(parsed.prompt).toContain("## Project rules (AGENTS.md)");
+    expect(parsed.prompt).toContain("- Use plain English in every message.");
+    expect(parsed.rules[0]?.file).toBe("AGENTS.md");
+    expect(parsed.exists).toBe(true);
+    expect(parsed.transcript.read).toBe(false);
+    expect(parsed.workspace.replace(/\\/g, "/")).toContain("lr-cli-json-");
+  });
+
+  it("enhance keeps stdout clean for piping and puts notes on stderr", async () => {
+    const { stdout, stderr } = await runJson(["enhance", "Add a CSV export button", "--workspace", root, "--mode", "short"]);
+    expect(stdout.startsWith("Goal: Add a CSV export button")).toBe(true);
+    expect(stdout).not.toContain("brief ·");
+    expect(stderr).toContain("brief ·");
+    expect(stderr).toContain("file(s) read from");
+  });
+
   it("reports an unknown command instead of an excess-argument error", async () => {
     const { stderr, exitCode } = await runJson(["bogus"]);
     expect(stderr).toContain("unknown command 'bogus'");

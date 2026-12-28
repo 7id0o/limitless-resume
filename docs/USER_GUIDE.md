@@ -361,6 +361,7 @@ limitless logs <id>
 limitless reconcile
 limitless dashboard
 limitless ui [--web|--minimized]
+limitless enhance [draft...] [-w <dir>] [--mode task|continuation|short]
 limitless diagnostics [--out <path>]
 limitless doctor
 limitless providers
@@ -376,10 +377,37 @@ limitless test --mock
 
 What the button does:
 
-1. It reads the project folder you chose: stack, package manager, real scripts, main folders, file count, entry files, agent instruction files such as `AGENTS.md`, the git branch, uncommitted files and the last commits. It reads file names only, never file contents, and it skips `node_modules`, `dist`, `target` and the like.
+1. It reads the project folder you chose: stack, package manager, real scripts, main folders, file count, entry files, your own rule files such as `AGENTS.md`, the git branch, uncommitted files and the last commits. It reads the first lines of your rule files only, never other file contents, and it skips `node_modules`, `dist`, `target` and the like.
 2. It keeps your own words verbatim as **Goal** and adds a start rule for the kind of work it recognised (bug fix, feature, refactor, tests, docs or review), a **Done means** check with the real commands, and the limits this project follows: no commit or push unless asked, no silent data deletion, no credentials.
 3. It shows what it found, what your draft is missing, and the full text. Press **Use this brief** to insert it, **Copy** to keep it elsewhere, or **Keep mine**. **Undo** puts your own text back.
 
 The enhancer does not call a model. It needs no quota, no account and no network, and the same draft always gives the same brief. A second feature uses the same rule: it never invents files, commands or requirements. If the folder is missing, the brief is built without project facts and says so.
+
+### More in the panel
+
+- **Rules from your folder.** The panel shows the first lines of `AGENTS.md`, `CLAUDE.md`, `.cursorrules` or `copilot-instructions.md`. The brief repeats them. Fenced code, secret-shaped lines and long lines are skipped: 6 lines per file, 2 files.
+- **Files that match your words.** Words in your draft are matched against the real paths in the folder. The brief points at the files it finds, and it prints no path that is not there.
+- **Read this chat.** A checkbox appears in a session. When you tick it and press the button, the enhancer reads the last lines of that session on this machine and adds **Where the chat stopped** to the brief. Interactive sessions keep a small side file for this: `<log file>.chat`, 64 KB at most, trimmed to 16 KB of the newest text. Headless runs keep no chat text, and the panel says `read: false`. The checkbox is unticked by default.
+- **Short.** A compact brief of five lines (Goal, Files, Check, Done, Limits) for a small box.
+- **Earlier briefs.** The last five briefs for the current folder are kept in this browser only. Press **Use** to insert one, or **Clear history** to remove them. A different folder shows its own list.
+
+### From the terminal
+
+```
+limitless enhance "add a discount line to the invoice page" --workspace .
+limitless enhance --file draft.txt -w C:/work/shop --mode short
+limitless enhance "continue the fix" --session 47b1baa8 --read-chat --json
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `-w, --workspace <dir>` | The project folder. Default: the current folder. |
+| `-f, --file <path>` | Read the draft from a file instead of the arguments. |
+| `-s, --session <id>` | Use the workspace of that session. Add `--read-chat` to read its tail. |
+| `--read-chat` | Read the last lines of the session. Off unless you set it. |
+| `--mode task\|continuation\|short` | Full brief, a short continuation message, or the five-line brief. |
+| `--json` | Print the whole result as JSON. |
+
+The brief goes to stdout and the notes go to stderr. This keeps `limitless enhance ... > brief.md` clean. With no arguments and no `--file`, the draft is read from stdin: `cat draft.txt | limitless enhance -w .`.
 
 The brief is a starting point. Read it, cut what you do not want, and start the session yourself.

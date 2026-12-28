@@ -537,6 +537,56 @@ describe("prompt enhancer", () => {
     expect(j.prompt).not.toContain("## Goal");
   });
 
+  it("returns a short brief on request", async () => {
+    const r = await fetch(base("/api/prompt/enhance"), {
+      method: "POST",
+      headers: { ...B(), "content-type": "application/json" },
+      body: JSON.stringify({ draft: "Fix the rounding in the invoice total", workspace: workspaceDir(), mode: "short" }),
+    });
+    expect(r.status).toBe(200);
+    const j = await r.json() as { prompt: string; kind: string };
+    expect(j.kind).toBe("bug");
+    expect(j.prompt.startsWith("Goal: Fix the rounding in the invoice total")).toBe(true);
+    expect(j.prompt).not.toContain("## Goal");
+    expect(j.prompt.length).toBeLessThanOrEqual(600);
+  });
+
+  it("reads the chat only when readChat is true, and never leaks a secret", async () => {
+    const f = await fs();
+    const logPath = join(root, "chat-tail.log");
+    f.writeFileSync(logPath, [
+      "I moved the rounding into src/money.ts and the invoice test still fails.",
+      "API_KEY=sk-live-abc123",
+      "2026-12-28T10:00:00.000Z INFO state {\"to\":\"WAITING_FOR_RESET\"}",
+      "[LIMITLESS RESUME] Usage limit reached — supervision maintained",
+    ].join("\n"));
+    const id = store.createSession({ provider: "codex", displayName: "Codex", workspace: workspaceDir(), taskRef: "invoice work" }).id;
+    store.updateSession(id, { logPath });
+
+    const quiet = await fetch(base("/api/prompt/enhance"), {
+      method: "POST",
+      headers: { ...B(), "content-type": "application/json" },
+      body: JSON.stringify({ draft: "Continue with the tests", sessionId: id, mode: "continuation" }),
+    });
+    const quietJson = await quiet.json() as { transcript: { read: boolean }; prompt: string };
+    expect(quietJson.transcript.read).toBe(false);
+    expect(quietJson.prompt).not.toContain("The chat stopped at");
+
+    const read = await fetch(base("/api/prompt/enhance"), {
+      method: "POST",
+      headers: { ...B(), "content-type": "application/json" },
+      body: JSON.stringify({ draft: "Continue with the tests", sessionId: id, mode: "continuation", readChat: true }),
+    });
+    expect(read.status).toBe(200);
+    const raw = await read.text();
+    const j = JSON.parse(raw) as { transcript: { read: boolean; lines: string[] }; prompt: string; context: { facts: string[] } };
+    expect(j.transcript.read).toBe(true);
+    expect(j.prompt).toContain("The chat stopped at");
+    expect(j.prompt).not.toContain("INFO state");
+    expect(j.context.facts.some(fact => fact.startsWith("Chat:"))).toBe(true);
+    expect(raw).not.toContain("sk-live-abc123");
+  });
+
   it("rejects an empty draft and a missing workspace", async () => {
     const empty = await fetch(base("/api/prompt/enhance"), {
       method: "POST",

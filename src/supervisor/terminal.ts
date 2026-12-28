@@ -1,6 +1,7 @@
 import type { Logger } from "../core/types.ts";
 import { AgentProcessFactory, isPtyAvailable } from "./process.ts";
 import type { LaunchSpec } from "../providers/types.ts";
+import { ChatTail } from "./chatTail.ts";
 
 /**
  * Interactive terminal handling: forwards the child's stream to our
@@ -161,7 +162,7 @@ export function forwardResizes(
   return () => { stdoutLike.off("resize", apply); };
 }
 
-export async function attachInteractiveAsync(spec: LaunchSpec, log: Logger): Promise<AttachResult> {
+export async function attachInteractiveAsync(spec: LaunchSpec, log: Logger, sessionLogPath?: string): Promise<AttachResult> {
   if (!process.stdin.isTTY) {
     log.warn("stdin is not a TTY; running without interactive input forwarding");
   }
@@ -177,9 +178,14 @@ export async function attachInteractiveAsync(spec: LaunchSpec, log: Logger): Pro
   // stderr, never into the supervised stdout stream (stderr must not confirm
   // delivery or masquerade as agent output).
   const titleFilter = new TerminalTitleFilter();
+  // Keep a bounded copy of the chat so the prompt enhancer can read what this
+  // session is about. It is a side file: the structured log stays clean.
+  const chatTail = sessionLogPath ? new ChatTail(sessionLogPath) : undefined;
   const forward = (chunk: string | Buffer) => {
     const clean = titleFilter.push(chunk);
-    if (clean) process.stdout.write(clean);
+    if (!clean) return;
+    process.stdout.write(clean);
+    chatTail?.push(String(clean));
   };
   onData(forward);
   onErr(chunk => process.stderr.write(String(chunk) + "\n"));
@@ -222,6 +228,7 @@ export async function attachInteractiveAsync(spec: LaunchSpec, log: Logger): Pro
       detachResize();
       const tail = titleFilter.flush();
       if (tail) process.stdout.write(tail);
+      chatTail?.close();
       process.removeListener("SIGINT", onSig);
       process.removeListener("SIGTERM", onSig);
       process.removeListener("SIGHUP", onSighup);

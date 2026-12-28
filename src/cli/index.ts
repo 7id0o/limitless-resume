@@ -23,7 +23,8 @@ import { readLastExit } from "../daemon/lifecycleState.ts";
 import { killTreePid } from "../supervisor/treeKill.ts";
 import { isPidAlive, MAX_BUDGET_EXTENSION_MS, type Store } from "../persist/store.ts";
 import { assessUnattendedBudget, DEFAULT_UNATTENDED_MAX_MS, effectiveUnattendedCapMs } from "../core/unattended.ts";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { confirmWithEof, createPrompter } from "./prompt.ts";
 import type { ProviderId } from "../detect/rules.ts";
 import { startResetTicker, statusBlock, watchRow } from "./resetDisplay.ts";
@@ -33,6 +34,9 @@ import { splitOwnershipDiagnostics } from "./ownershipDiagnostics.ts";
 import { buildSupportBundle } from "../ui/diagnostics.ts";
 import { deriveSessionStatus } from "../ui/sessionStatus.ts";
 import { VERSION } from "../core/version.ts";
+import { collectProjectContext } from "../prompt/projectContext.ts";
+import { DRAFT_KIND_LABEL, enhancePrompt } from "../prompt/enhance.ts";
+import { readTranscriptFacts } from "../prompt/transcript.ts";
 
 const PROVIDER_IDS = ["codex", "claude", "gemini", "opencode", "cursor", "copilot", "freebuff"] as const;
 
@@ -376,7 +380,7 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
     });
     store.updateSession(session.id, { masterArgv: specFull.argv.join(" ") });
     process.stderr.write(`(command: ${specFull.argv.join(" ")} in ${workspace})\n\n`);
-    const attach = await attachInteractiveAsync(specFull, log);
+    const attach = await attachInteractiveAsync(specFull, log, session.logPath);
     // ONE child process serves both the user's terminal and the supervisor.
     // The same callback lets an automatic resume RE-OPEN the agent TUI on this
     // terminal instead of spawning a hidden headless child (--reopen-tui).
@@ -388,7 +392,7 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
       ticker.setAttached(true);
       console.error("(supervisor re-opened the agent TUI to continue the same conversation)");
       try {
-        return await attachInteractiveAsync(s, log);
+        return await attachInteractiveAsync(s, log, store.getSession(session.id)?.logPath ?? session.logPath);
       } catch (e) {
         ticker.setAttached(false);
         throw e;
@@ -977,6 +981,99 @@ export function buildProgram(): Command {
     }
     store.close();
   });
+
+  /* ---------------- prompt enhancer ---------------- */
+  program
+    .command("enhance [draft...]")
+    .description("turn a rough instruction into a work brief from your folder: facts, a start rule, a done check and limits (no model call)")
+    .option("-w, --workspace <dir>", "project folder to read (default: cwd, or the session workspace)")
+    .option("-f, --file <path>", "read the draft from a file")
+    .option("-s, --session <id>", "take the workspace from this session (and its log with --read-chat)")
+    .option("--read-chat", "also read the last lines of the session log", false)
+    .option("--mode <mode>", "task | continuation | short", "task")
+    .option("--json", "machine-readable output")
+    .action((draftArgs: string[], cmdOpts: {
+      workspace?: string; file?: string; session?: string; readChat?: boolean; mode?: string; json?: boolean;
+    }) => {
+      const mode = cmdOpts.mode === "continuation" || cmdOpts.mode === "short" ? cmdOpts.mode : "task";
+      const { config } = loadConfig(program.opts().config);
+      let workspace = cmdOpts.workspace ?? process.cwd();
+      let session: SessionRecord | undefined;
+      let logPath: string | undefined;
+      if (cmdOpts.session) {
+        const store = loadOrCreateStore(program.opts().stateFile ?? config.stateFile, true);
+        try {
+          session = store.getSession(findSessionId(store, cmdOpts.session));
+          if (!cmdOpts.workspace && session?.workspace) workspace = session.workspace;
+          logPath = session?.logPath;
+        } finally {
+          store.close();
+        }
+      }
+      let draft = "";
+      if (cmdOpts.file) {
+        try {
+          draft = readFileSync(cmdOpts.file, "utf8");
+        } catch (e) {
+          console.error(`error: cannot read ${cmdOpts.file}: ${(e as Error).message}`);
+          process.exitCode = 1;
+          return;
+        }
+      } else if (draftArgs.length > 0) {
+        draft = draftArgs.join(" ");
+      } else if (!process.stdin.isTTY) {
+        draft = readFileSync(0, "utf8");
+      }
+      if (!draft.trim()) {
+        console.error("error: no draft. Give the text, use --file <path>, or pipe it on stdin.");
+        process.exitCode = 1;
+        return;
+      }
+      if (draft.length > 20_000) {
+        console.error("error: draft is too long (20,000 characters max)");
+        process.exitCode = 1;
+        return;
+      }
+      const root = resolve(workspace);
+      const context = collectProjectContext(root);
+      const result = enhancePrompt({
+        draft,
+        mode,
+        context: context.exists ? context : undefined,
+        transcript: cmdOpts.readChat ? readTranscriptFacts(logPath) : undefined,
+        session: session
+          ? {
+              provider: session.provider,
+              state: session.state,
+              taskRef: session.taskRef,
+              resumeCount: session.resumeCount,
+              resetAtMs: session.resetAtMs,
+              lastError: session.lastError,
+            }
+          : undefined,
+      });
+      if (cmdOpts.json) {
+        console.log(JSON.stringify({
+          prompt: result.prompt,
+          kind: result.kind,
+          kindLabel: DRAFT_KIND_LABEL[result.kind],
+          findings: result.findings,
+          facts: result.facts,
+          files: result.files,
+          rules: result.rules,
+          transcript: result.transcript,
+          workspace: root,
+          exists: context.exists,
+          fileCount: context.fileCount,
+        }, null, 2));
+        return;
+      }
+      // stdout is the brief only, so it can be piped straight into an agent.
+      console.log(result.prompt);
+      console.error(`${DRAFT_KIND_LABEL[result.kind]} brief · ${context.exists ? `${context.fileCount} file(s) read from ${root}` : `folder not found: ${root}`}`);
+      if (cmdOpts.readChat && !result.transcript.read) console.error("note: there is no chat log to read");
+      for (const finding of result.findings) console.error(`${finding.level === "warn" ? "warn" : "note"}: ${finding.text}`);
+    });
 
   /* ---------------- background daemon ---------------- */
   const daemonCmd = program.command("daemon").description("background supervisor lifecycle");

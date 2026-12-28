@@ -8,13 +8,18 @@
  *  - every failure degrades to fewer facts instead of an error: a missing
  *    folder, a broken manifest or an absent git binary is normal.
  */
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, resolve } from "node:path";
 
 export interface ProjectCommand {
   name: string;
   command: string;
+}
+
+export interface ProjectRule {
+  file: string;
+  lines: string[];
 }
 
 export interface ProjectContext {
@@ -24,6 +29,8 @@ export interface ProjectContext {
   packageManager?: string;
   commands: ProjectCommand[];
   conventions: string[];
+  /** Lines read from the project's own instruction files. */
+  rules?: ProjectRule[];
   entryFiles: string[];
   git?: { branch?: string; dirtyFiles: number; recentCommits: string[] };
   topFolders: Array<{ name: string; files: number }>;
@@ -50,6 +57,15 @@ const CONVENTION_FILES = [
   ".prettierrc", ".prettierrc.json", ".eslintrc", ".eslintrc.json", "eslint.config.js", "eslint.config.mjs",
   "tsconfig.json", "ruff.toml", "rustfmt.toml",
 ];
+
+// Instruction files that the agent already follows. Only the first lines are
+// read, and only to repeat the rules the project wrote for itself.
+const RULE_FILES = ["AGENTS.md", "CLAUDE.md", ".cursorrules", ".github/copilot-instructions.md"];
+const MAX_RULE_FILES = 2;
+const MAX_RULE_LINES = 6;
+const MAX_RULE_LINE_CHARS = 160;
+const MAX_RULE_BYTES = 4_096;
+const SECRET_LINE = /\b(api[_-]?key|access[_-]?token|password|passwd|secret|bearer|token)\s*[:=]/i;
 
 const ENTRY_CANDIDATES = [
   "src/index.ts", "src/main.ts", "src/app.ts", "src/index.tsx", "src/main.tsx", "src/app.tsx",
@@ -129,6 +145,48 @@ function stackFor(workspace: string, files: Set<string>, pkg: Record<string, unk
   return [...new Set(stack)];
 }
 
+/** Read the first lines of one instruction file. Bounded and secret-safe. */
+function readRuleLines(file: string): string[] {
+  let text: string;
+  try {
+    const fd = openSync(file, "r");
+    try {
+      const buf = Buffer.alloc(MAX_RULE_BYTES);
+      const n = readSync(fd, buf, 0, MAX_RULE_BYTES, 0);
+      text = buf.subarray(0, n).toString("utf8");
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return [];
+  }
+  if (text.includes("\u0000")) return []; // binary file: not a rule list
+  const lines: string[] = [];
+  let inFence = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line.startsWith("```")) { inFence = !inFence; continue; }
+    if (inFence) continue;                      // a code block is an example, not a rule
+    if (!line) continue;
+    if (SECRET_LINE.test(line)) continue;       // never copy a key into a prompt
+    lines.push(line.length > MAX_RULE_LINE_CHARS ? `${line.slice(0, MAX_RULE_LINE_CHARS)}…` : line);
+    if (lines.length >= MAX_RULE_LINES) break;
+  }
+  return lines;
+}
+
+function rulesFor(workspace: string): ProjectRule[] {
+  const out: ProjectRule[] = [];
+  for (const file of RULE_FILES) {
+    if (out.length >= MAX_RULE_FILES) break;
+    const path = join(workspace, file);
+    if (!existsSync(path)) continue;
+    const lines = readRuleLines(path);
+    if (lines.length) out.push({ file, lines });
+  }
+  return out;
+}
+
 function conventionsFor(files: Set<string>): string[] {
   const found = CONVENTION_FILES.filter(f => files.has(f));
   // AGENTS.md / CLAUDE.md first: they are the agent's own instructions.
@@ -201,7 +259,7 @@ function scan(workspace: string): { files: string[]; fileCount: number; truncate
 export function collectProjectContext(workspaceInput: string): ProjectContext {
   const workspace = resolve(workspaceInput);
   const empty: ProjectContext = {
-    workspace, exists: false, stack: [], commands: [], conventions: [], entryFiles: [],
+    workspace, exists: false, stack: [], commands: [], conventions: [], rules: [], entryFiles: [],
     topFolders: [], files: [], fileCount: 0, truncated: false,
   };
   try {
@@ -240,6 +298,7 @@ export function collectProjectContext(workspaceInput: string): ProjectContext {
     packageManager: pm,
     commands,
     conventions: conventionsFor(fileSet),
+    rules: rulesFor(workspace),
     entryFiles: entryFilesFor(fileSet, pkg),
     git: gitFacts,
     topFolders,
@@ -259,8 +318,11 @@ export function contextFacts(ctx: ProjectContext): string[] {
     lines.push(`Files: ${ctx.fileCount}${ctx.truncated ? "+" : ""}${folders ? ` · main folders: ${folders}` : ""}`);
   }
   if (ctx.commands.length) lines.push(`Commands: ${ctx.commands.map(c => `\`${c.command}\``).join(", ")}`);
-  if (ctx.conventions.length) lines.push(`Conventions: ${ctx.conventions.join(", ")}`);
-  if (ctx.entryFiles.length) lines.push(`Start here: ${ctx.entryFiles.map(f => `\`${f}\``).join(", ")}`);
+  const rules = ctx.rules ?? [];
+  if (rules.length) {
+    lines.push(`Rules: ${rules.map(r => `${r.file} (${r.lines.length} line${r.lines.length === 1 ? "" : "s"} read)`).join(", ")}`);
+  }
+  if (ctx.conventions.length) lines.push(`Conventions: ${ctx.conventions.join(", ")}`);  if (ctx.entryFiles.length) lines.push(`Start here: ${ctx.entryFiles.map(f => `\`${f}\``).join(", ")}`);
   if (ctx.git) {
     const parts: string[] = [];
     if (ctx.git.branch) parts.push(`branch ${ctx.git.branch}`);
@@ -271,4 +333,53 @@ export function contextFacts(ctx: ProjectContext): string[] {
   return lines;
 }
 
-export const PROJECT_CONTEXT_LIMITS = { MAX_DEPTH, MAX_FILES, MAX_SCAN_ENTRIES, GIT_TIMEOUT_MS };
+export const PROJECT_CONTEXT_LIMITS = { MAX_DEPTH, MAX_FILES, MAX_SCAN_ENTRIES, GIT_TIMEOUT_MS, MAX_RULE_FILES, MAX_RULE_LINES, MAX_RULE_BYTES };
+
+/** Words that carry no file meaning. Keeping them out avoids false matches. */
+const STOP_WORDS = new Set([
+  "the", "and", "for", "with", "that", "this", "from", "into", "when", "then", "than", "them",
+  "their", "there", "these", "those", "make", "made", "add", "adds", "fix", "fixes", "use", "used",
+  "all", "not", "but", "you", "your", "are", "was", "were", "has", "have", "had", "can", "could",
+  "should", "must", "will", "would", "does", "did", "only", "also", "more", "less", "new", "old",
+  "one", "two", "out", "via", "per", "any", "each", "every", "some", "just", "like", "want",
+  "need", "after", "before", "while", "about", "over", "under", "same", "real", "good", "bad",
+  "work", "works", "working", "thing", "things", "page", "button", "code", "test", "tests", "please",
+]);
+
+const FILE_EXT = new Set([
+  "ts", "tsx", "js", "jsx", "mjs", "cjs", "md", "json", "py", "rs", "go", "rb", "java", "cs",
+  "css", "scss", "html", "yml", "yaml", "toml", "sh", "ps1", "sql", "vue", "svelte", "lock",
+]);
+
+function draftTokens(draft: string): string[] {
+  const found = draft.toLowerCase().match(/[a-z0-9_]{3,}/g) ?? [];
+  return [...new Set(found.filter(t => !STOP_WORDS.has(t)))].slice(0, 40);
+}
+
+/**
+ * Real paths whose name matches the words of the draft. This is how the brief
+ * can point at the files the work will touch without inventing anything.
+ */
+export function likelyFiles(draft: string, files: readonly string[], limit = 6): string[] {
+  const tokens = draftTokens(draft);
+  if (tokens.length === 0 || files.length === 0) return [];
+  const scored: Array<{ file: string; score: number }> = [];
+  for (const file of files) {
+    const parts = file.toLowerCase().split(/[^a-z0-9_]+/).filter(Boolean);
+    if (parts.length === 0) continue;
+    // The name is the part before the extension: "money" in "src/lib/money.ts".
+    const named = parts.length > 1 && FILE_EXT.has(parts[parts.length - 1]!) ? parts.slice(0, -1) : parts;
+    const base = named[named.length - 1]!;
+    let score = 0;
+    for (const token of tokens) {
+      if (base === token || base === `${token}s` || `${base}s` === token) score += 3;
+      else if (parts.includes(token)) score += 2;
+      else if (token.length >= 4 && base.includes(token)) score += 1;
+    }
+    if (score > 0) scored.push({ file, score });
+  }
+  return scored
+    .sort((a, b) => b.score - a.score || a.file.length - b.file.length || a.file.localeCompare(b.file))
+    .slice(0, limit)
+    .map(s => s.file);
+}

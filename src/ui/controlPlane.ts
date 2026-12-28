@@ -11,6 +11,7 @@ import { redactArgvSecrets, redactSecretShapes } from "../logging/logger.ts";
 import { buildSupportBundle } from "./diagnostics.ts";
 import { collectProjectContext } from "../prompt/projectContext.ts";
 import { DRAFT_KIND_LABEL, enhancePrompt } from "../prompt/enhance.ts";
+import { readTranscriptFacts } from "../prompt/transcript.ts";
 import { guardianStatus } from "../daemon/guardian.ts";
 import { readLastExit } from "../daemon/lifecycleState.ts";
 
@@ -320,24 +321,29 @@ export function startControlPlane(
 
     /**
      * Prompt enhancer. Read-only: it scans the workspace for facts (stack,
-     * commands, folders, git state), adds a start rule, a done check and the
-     * project's safety limits around the user's own words, and returns the
-     * text for review. Nothing is sent to a provider and nothing is written.
+     * commands, folders, git state, the first lines of the project's own
+     * instruction files), adds a start rule, a done check and the project's
+     * safety limits around the user's own words, and returns the text for
+     * review. With `readChat` it also reads the last lines of the session log.
+     * Nothing is sent to a provider and nothing is written.
      */
     if (req.method === "POST" && path === "/api/prompt/enhance") {
       const input = await body(req);
       const draft = typeof input.draft === "string" ? input.draft : "";
       if (!draft.trim()) throw badRequest("draft must be text");
       if (draft.length > 20_000) throw badRequest("draft is too long (20,000 characters max)");
+      const mode = input.mode === "continuation" ? "continuation" : input.mode === "short" ? "short" : "task";
       const session = typeof input.sessionId === "string" ? deps.store.getSession(input.sessionId) : undefined;
       const requested = typeof input.workspace === "string" && input.workspace.trim() ? input.workspace.trim() : session?.workspace;
       if (!requested) throw badRequest("workspace is required (or pass a sessionId that has a workspace)");
       const workspace = resolve(requested);
       const context = collectProjectContext(workspace);
+      const transcript = input.readChat === true ? readTranscriptFacts(session?.logPath) : undefined;
       const result = enhancePrompt({
         draft,
-        mode: input.mode === "continuation" ? "continuation" : "task",
+        mode,
         context: context.exists ? context : undefined,
+        transcript,
         session: session
           ? {
               provider: session.provider,
@@ -354,6 +360,9 @@ export function startControlPlane(
         kind: result.kind,
         kindLabel: DRAFT_KIND_LABEL[result.kind],
         findings: result.findings,
+        files: result.files,
+        rules: result.rules,
+        transcript: result.transcript,
         context: {
           workspace,
           exists: context.exists,

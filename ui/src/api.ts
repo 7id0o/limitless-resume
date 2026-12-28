@@ -58,11 +58,25 @@ export interface PromptFinding {
   text: string;
 }
 
+export interface PromptRule {
+  file: string;
+  lines: string[];
+}
+
+export interface PromptTranscript {
+  read: boolean;
+  lines: string[];
+  notices: string[];
+}
+
 export interface EnhancedPrompt {
   prompt: string;
   kind: string;
   kindLabel: string;
   findings: PromptFinding[];
+  files: string[];
+  rules: PromptRule[];
+  transcript: PromptTranscript;
   context: {
     workspace: string;
     exists: boolean;
@@ -211,8 +225,9 @@ export const api = {
   activity: (limit = 200) => req<{ activity: ActivityRow[]; nowMs: number }>("/api/activity?limit=" + Math.max(1, Math.min(500, limit))),
   diagnostics: () => req<DiagnosticBundle>("/api/diagnostics"),
   logs: (id: string, after: number, limit = 300, tail = false) => req<{ path: string | null; lines: string[]; nextOffset: number; total: number }>(`/api/logs/${id}?after=${after}&limit=${limit}${tail ? "&tail=1" : ""}`),
-  enhancePrompt: (input: { draft: string; workspace: string; mode?: "task" | "continuation"; sessionId?: string }) =>
-    req<EnhancedPrompt>("/api/prompt/enhance", { method: "POST", body: input }),
+  enhancePrompt: (input: {
+    draft: string; workspace: string; mode?: "task" | "continuation" | "short"; sessionId?: string; readChat?: boolean;
+  }) => req<EnhancedPrompt>("/api/prompt/enhance", { method: "POST", body: input }),
 };
 
 /** Single SSE connection; consumers re-quantize their own data. */
