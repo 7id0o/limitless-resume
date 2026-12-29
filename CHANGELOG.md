@@ -6,6 +6,9 @@ All notable changes are recorded here. The project follows semantic versioning f
 
 ### Added
 
+- **Command palette.** Ctrl+K, Cmd+K or `/` opens a search over pages, recent sessions (name, folder or id) and a few actions. Arrow keys move, Enter opens, Esc closes, and focus returns to the previous element. A **Jump to…** button in the sidebar makes it discoverable.
+- **Keyboard map.** Press `?` to see every shortcut. A **Show keyboard shortcuts** action is also in the palette.
+- Moving between pages now places keyboard focus on the page content, so arrow keys and Tab continue from the new page.
 - **Prompt enhancer.** **New session → Run a task** has an **Improve prompt** button, and the per-window **Message** editor has **Improve message**. On an explicit press, the daemon reads the chosen folder (stack, package manager, real scripts, main folders, file count, entry files, `AGENTS.md`-style instructions, git branch, uncommitted files, last commits) and returns a work brief: your words verbatim as **Goal**, a start rule for the recognised kind of work, a **Done means** check with the real commands, and the limits this project follows. The folder's own rule files (`AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `copilot-instructions.md`) are read, a few lines each; no other file contents are read. `node_modules`/`dist`/`target` are skipped.
 - **Rules you already wrote.** The panel lists the first lines of your project's rule files, so the brief follows them. Fenced code and secret-shaped lines are skipped, and each file is capped at 6 lines.
 - **Files that match your words.** Words in your draft are matched against the real paths in the folder, and the brief points at the files it finds. It never prints a path that is not there.

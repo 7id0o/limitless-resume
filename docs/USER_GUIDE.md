@@ -259,6 +259,8 @@ The desktop app has these areas:
 - **Diagnostics** — health checks, support bundle, and recovery details.
 - **Session detail** — plain status, next-step card, controls, and collapsed session details, activity, log, and history.
 
+**Jump to…** in the sidebar (or Ctrl+K / Cmd+K, or `/`) opens the command palette. Type part of a page name, a session name, a folder or a session id; arrow keys move, Enter opens, Esc closes. The palette also runs Refresh data, switches the theme and opens the shortcut list. Press `?` anywhere outside a text box to see the keyboard map. Focus returns to where you were when a dialog closes.
+
 Alt+1 to Alt+7 open Overview, Sessions, New session, Providers, Activity, Diagnostics, and Settings. Theme is remembered per device and mirrored to the daemon config. The UI uses Server-Sent Events for changes and reconciles sessions every five seconds for supervisors outside the daemon. Only the log viewer tails at a two-second interval, and only while it is open.
 
 Need a support artifact without the UI?

@@ -2,7 +2,7 @@ import { render } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { api, subscribe, type Health, type SessionRecord } from "./api";
-import { UIContext, type ConfirmOptions, type NotifyKind, type UIControls } from "./shared";
+import { UIContext, projectName, providerName, stateLabel, type ConfirmOptions, type NotifyKind, type UIControls } from "./shared";
 import { useTheme, type Theme } from "./theme";
 import { Overview } from "./pages/Overview.tsx";
 import { Sessions } from "./pages/Sessions.tsx";
@@ -12,6 +12,8 @@ import { Providers } from "./pages/Providers.tsx";
 import { Activity } from "./pages/Activity.tsx";
 import { Diagnostics } from "./pages/Diagnostics.tsx";
 import { Settings } from "./pages/Settings.tsx";
+import { CommandPalette, type PaletteEntry } from "./palette.tsx";
+import { ShortcutsSheet } from "./shortcuts.tsx";
 
 export type Page = "overview" | "sessions" | "session" | "launcher" | "providers" | "activity" | "diagnostics" | "settings";
 export interface AppRoute { page: Page; sessionId?: string }
@@ -37,6 +39,8 @@ function App() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [theme, setTheme] = useTheme();
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const toastId = useRef(0);
   const now = useNow(1000);
 
@@ -63,6 +67,7 @@ function App() {
     if (location.hash !== next) location.hash = next;
     setRoute(routeFromHash());
     mainRef.current?.scrollTo({ top: 0 });
+    mainRef.current?.focus({ preventScroll: true });
   }, []);
 
   const notify = useCallback((kind: NotifyKind, text: string) => {
@@ -78,20 +83,89 @@ function App() {
   const controls = useMemo<UIControls>(() => ({ notify, confirm }), [notify, confirm]);
   const mainRef = useRef<HTMLElement>(null);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!e.altKey || e.ctrlKey || e.metaKey) return;
-      const page = ALT_SHORTCUTS.find(s => s.key === e.key)?.page;
-      if (page) { e.preventDefault(); nav(page); }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [nav]);
-
   const changeTheme = (next: Theme) => {
     setTheme(next);
     void api.patchSettings({ ui: { theme: next } }).catch(() => { /* local preference still applies */ });
   };
+
+  const paletteEntries = useMemo<PaletteEntry[]>(() => {
+    const pages = NAV_ITEMS.map(item => ({
+      id: `page:${item.page}`,
+      group: "Pages",
+      label: item.label,
+      meta: `Alt ${item.key}`,
+      run: () => nav(item.page),
+    }));
+    const recent = sessions
+      .filter(session => !session.archivedAtMs)
+      .slice()
+      .sort((a, b) => (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0))
+      .slice(0, 8)
+      .map(session => ({
+        id: `session:${session.id}`,
+        group: "Sessions",
+        label: session.displayName || projectName(session.workspace),
+        meta: `${providerName(session.provider)} · ${stateLabel(session.state)}`,
+        keywords: `${session.workspace} ${session.id}`,
+        run: () => nav("session", session.id),
+      }));
+    const actions: PaletteEntry[] = [
+      {
+        id: "action:refresh",
+        group: "Actions",
+        label: "Refresh data",
+        run: () => { refresh(); notify("ok", "Data refreshed."); },
+      },
+      {
+        id: "action:theme",
+        group: "Actions",
+        label: theme === "dark" ? "Switch to light theme" : "Switch to dark theme",
+        run: () => changeTheme(theme === "dark" ? "light" : "dark"),
+      },
+      {
+        id: "action:shortcuts",
+        group: "Actions",
+        label: "Show keyboard shortcuts",
+        keywords: "keys help",
+        run: () => setHelpOpen(true),
+      },
+    ];
+    return [...pages, ...recent, ...actions];
+  }, [sessions, nav, refresh, theme, notify]);
+
+  useEffect(() => {
+    const isTyping = (target: EventTarget | null) => {
+      const element = target as HTMLElement | null;
+      if (!element) return false;
+      const tag = element.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || element.isContentEditable;
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen(open => !open);
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey) {
+        const page = ALT_SHORTCUTS.find(s => s.key === e.key)?.page;
+        if (page) { e.preventDefault(); nav(page); }
+        return;
+      }
+      if (isTyping(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === "?" || (e.key === "/" && !paletteOpen)) {
+        e.preventDefault();
+        if (e.key === "?") setHelpOpen(true);
+        else setPaletteOpen(true);
+      }
+    };
+    const onShortcuts = () => setHelpOpen(true);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("limitless:shortcuts", onShortcuts);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("limitless:shortcuts", onShortcuts);
+    };
+  }, [nav, paletteOpen]);
 
   return (
     <UIContext.Provider value={controls}>
@@ -107,6 +181,12 @@ function App() {
             <NavItem key={item.page} page={item.page} current={route.page} nav={nav} label={item.label} icon={item.icon} />
           ))}
         </nav>
+
+        <button class="palette-trigger" onClick={() => setPaletteOpen(true)} title="Command palette (Ctrl+K)">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" /></svg>
+          <span>Jump to…</span>
+          <kbd class="kbd">Ctrl K</kbd>
+        </button>
 
         <div class="sidebar-spacer" />
         <div class="theme-switch" role="group" aria-label="Color theme">
@@ -153,6 +233,9 @@ function App() {
           </div>
         ))}
       </div>
+
+      {paletteOpen && <CommandPalette entries={paletteEntries} close={() => setPaletteOpen(false)} />}
+      {helpOpen && <ShortcutsSheet close={() => setHelpOpen(false)} />}
 
       {confirmState && (
         <ConfirmDialog
