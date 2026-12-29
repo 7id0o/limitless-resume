@@ -2,7 +2,15 @@
 
 All notable changes are recorded here. The project follows semantic versioning for its public CLI and desktop UI.
 
-## Unreleased
+## 1.1.0 — 2026-12-29
+
+### Fixed
+
+- A working session is no longer parked by its own stale quota banner. After Limitless types the continuation into an open agent window, the agent's screen can redraw the old "usage limit" banner without its reset-time line. That redraw was read as a new limit, so the session went to **waiting for you**, used up its retry budget and never continued again (seen on a live codex run 13 seconds after "Continue" was sent). Such a text-only notice with no reset time is now ignored once a known reset was already satisfied. A real new limit still gives its own reset time and is scheduled as before.
+
+### Changed
+
+- `limitless init` now offers to start the background supervisor at login with **Yes** as the default answer, so automatic resume keeps working after a reboot and with no dashboard open. Automatic resume itself was already on by default. `limitless daemon uninstall` removes the login entry.
 
 ### Added
 
@@ -26,6 +34,7 @@ All notable changes are recorded here. The project follows semantic versioning f
 - `tests/unit/prompt-transcript.test.ts`: chat tail reading, ANSI and supervisor-line removal, redaction, file names in chat text.
 - `tests/unit/chat-tail.test.ts`: append, size cap, trim, a write that fails.
 - `tests/unit/control-plane-http.test.ts`: token requirement, real facts in the response, session workspace for a continuation, empty draft and missing workspace, `readChat`, no secret in the response.
+- `tests/unit/tui-continue.test.ts`: a replayed no-reset quota banner after the continuation was typed keeps the session running and uses no retry.
 
 ## 1.0.0 — 2026-12-28
 

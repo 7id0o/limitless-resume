@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../../src/persist/store.ts";
 import { buildProgram } from "../../src/cli/index.ts";
+import { VERSION } from "../../src/core/version.ts";
 
 /** The CLI is what agents and scripts drive; --json must stay stable. */
 describe("CLI machine output", () => {
@@ -106,8 +107,8 @@ describe("CLI machine output", () => {
       checks: Array<{ level: string; message: string }>;
     };
     expect(parsed.tool).toBe("limitless-resume");
-    // Any 1.0.0 build: the release itself or a release candidate.
-    expect(parsed.version).toMatch(/^1\.0\.0(-rc\.\d+)?$/);
+    // The runtime marker must match the shipped version, whatever it is.
+    expect(parsed.version).toBe(VERSION);
     expect(parsed.generatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     expect(typeof parsed.ok).toBe("boolean");
     expect(parsed.problems).toBeGreaterThanOrEqual(0);

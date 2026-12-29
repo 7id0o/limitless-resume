@@ -139,6 +139,8 @@ Automatic continuation is **on by default**. `--auto-resume` still works, but yo
 limitless codex
 ```
 
+`limitless config init` also offers login autostart, with **Yes** as the default answer, so the supervisor starts again after a reboot.
+
 To watch the session, open the dashboard in a second terminal:
 
 ```bash

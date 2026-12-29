@@ -1297,6 +1297,23 @@ export class SessionSupervisor {
           sessionId: res.id, resetAtMs: ev.resetAtMs, satisfiedResetAtMs: this.satisfiedQuotaResetAtMs });
         return;
       }
+      // An open TUI keeps the quota banner in its scrollback, and a repaint can
+      // lose the reset-time line. Once this session has delivered a
+      // continuation for a known reset, a text-only quota event with NO reset
+      // time is not new evidence: live codex redrew its old banner 13 s after
+      // "Continue" was typed, and that false positive parked a WORKING session
+      // as WAITING_FOR_USER and never continued again. A real new limit
+      // carries its own reset time and falls through to the plan logic below.
+      if (ev.resetAtMs === undefined && ev.source === "text" && this.satisfiedQuotaResetAtMs !== undefined) {
+        this.ctx.store.appendEvent({
+          sessionId: res.id, kind: "INFO", confidence: 1, source: "inference",
+          summary: "ignored quota text with no reset time: the session already satisfied a known reset and the agent is working",
+        });
+        this.log.info("ignored no-reset quota text after a satisfied reset", {
+          sessionId: res.id, satisfiedResetAtMs: this.satisfiedQuotaResetAtMs, state: res.state,
+        });
+        return;
+      }
       // Duplicate-terminal-event protection: while a quota wait is
       // already planned, a repeated repaint of the same interruption must not
       // create a second recovery schedule or consume another usage window.

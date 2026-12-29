@@ -121,10 +121,12 @@ describe("provider argument pass-through — real CLI subprocesses", () => {
     fx.store = new Store(fx.statePath);
     runCLI(["run", "--headless", "--workspace", fx.ws, "-p", "args passthrough B", "--", "codex", "--yolo"]);
     const id = await sessionFor("args passthrough B");
+    await waitCompleted(id);
+    // Read the row after the run: adapterArgs is persisted right after the
+    // session row is created, so reading earlier can race the update.
     const rec = fx.store.getSession(id)!;
     expect(rec.provider).toBe("codex");
     expect(rec.adapterArgs).toEqual(["--yolo"]);
-    await waitCompleted(id);
     expect(receivedArgs().argv).toContain("--yolo");
   });
 

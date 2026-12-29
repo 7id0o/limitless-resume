@@ -229,7 +229,7 @@ Supervision should live in one daemon process. The daemon:
 
 The pid file is identity-fenced. A recycled PID is reported as stale, never adopted and never killed.
 
-`limitless daemon install` adds login autostart only with explicit consent. The desktop UI's **Settings → Start the daemon at login** toggle performs the same real install/removal after a confirmation prompt. On Windows it uses a per-user mechanism; Linux uses a systemd user unit; macOS uses a LaunchAgent. A supervisor cannot run while the machine is powered off; wake times resume at the next start.
+`limitless daemon install` adds login autostart only with your consent. `limitless config init` offers it too, with **Yes** as the default answer, so resume keeps working after a reboot. The desktop UI's **Settings → Start the daemon at login** toggle performs the same real install/removal after a confirmation prompt. On Windows it uses a per-user mechanism; Linux uses a systemd user unit; macOS uses a LaunchAgent. A supervisor cannot run while the machine is powered off; wake times resume at the next start.
 
 ## 11. The desktop control centre
 

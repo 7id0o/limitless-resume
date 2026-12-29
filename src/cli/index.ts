@@ -1232,7 +1232,7 @@ export function buildProgram(): Command {
       console.log("");
       console.log("Unattended limits: max 3 retries, max 5 quota windows, 72h standard local budget (reset-aware when a quota window is scheduled). The local cap is separate from provider quota resets; long-running supervision is explicit opt-in. No provider bypass, no auto-approval.");
       const a1 = await question("Enable automatic resumption after quota resets? [Y/n] ");
-      const a2 = await question("Install login autostart for the background supervisor? [y/N] ");
+      const a2 = await question("Install login autostart for the background supervisor? [Y/n] ");
       prompter.close();
       if (a1 === "" || a1 === "y" || a1 === "yes") {
         config.autoResume = true;
@@ -1244,7 +1244,7 @@ export function buildProgram(): Command {
         saveConfig(config, load.path);
         console.log("autoResume: false — the supervisor will wait for `limitless resume <id>`.");
       }
-      if (a2 === "y" || a2 === "yes") {
+      if (a2 === "" || a2 === "y" || a2 === "yes") {
         const r = installLoginAutostart(program.opts().config, config.background.logDir);
         console.log(r.ok ? `login autostart: ${r.detail}` : `login autostart could not be installed: ${r.detail}`);
         if (r.ok) {

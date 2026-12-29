@@ -195,6 +195,34 @@ describe("same-window Continue after reset", () => {
     expect(attach.writes).toEqual(["Message for this window.", "\r"]);
   });
 
+  it("ignores a replayed no-reset quota banner after the continuation was sent", async () => {
+    const ws = mkdtempSync(join(root, "ws-"));
+    const ctx = buildCtx(true);
+    const session = makeWaitingSession(ws);
+    const childPid = spawnLiveProcess();
+    const attach = captureAttach(childPid);
+    const sup = new SessionSupervisor(ctx, session);
+    (sup as unknown as { wireAttach(a: InteractiveAttach): void }).wireAttach(attach);
+
+    await (sup as unknown as { wakeCheck(r: string): Promise<void> }).wakeCheck("quota-reset");
+    await new Promise(r => setTimeout(r, 200));
+    expect(store.getSession(session.id)!.state).toBe("RUNNING");
+
+    // The open codex TUI redraws the OLD banner, and the repaint lost the
+    // reset-time line. This is history, not a new interruption.
+    (sup as unknown as { applyEvent(ev: unknown): void }).applyEvent({
+      kind: "QUOTA_EXHAUSTED", confidence: 0.95, source: "text",
+      summary: "quota exhausted (interactive multiline; no reset time observed)",
+      requiresReset: true, rulesetVersion: 1,
+    });
+
+    const after = store.getSession(session.id)!;
+    expect(after.state).toBe("RUNNING");
+    expect(after.nextWakeAtMs).toBeUndefined();
+    expect(after.retryCount).toBe(1); // the false positive consumed no retry budget
+    expect(attach.writes).toEqual(["Continue", "\r"]);
+  });
+
   it("keeps the old refusal when PTY injection is not enabled", async () => {
     const ws = mkdtempSync(join(root, "ws-"));
     const ctx = buildCtx(false);
