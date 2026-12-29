@@ -37,9 +37,11 @@ afterEach(async () => {
   try { rmSync(root, { recursive: true, force: true }); } catch { /* busy handles */ }
 });
 
-function buildCtx(allowPtyInjection: boolean): SupervisorContext {
+type AnyProvider = SessionRecord["provider"];
+
+function buildCtx(allowPtyInjection: boolean, provider: AnyProvider = "codex"): SupervisorContext {
   const clock = new RealClock();
-  const cfg = testConfig(root, "codex", process.execPath);
+  const cfg = testConfig(root, provider, process.execPath);
   cfg.autoResume = true;
   cfg.resume = { ...cfg.resume, allowPtyInjection };
   return {
@@ -49,7 +51,7 @@ function buildCtx(allowPtyInjection: boolean): SupervisorContext {
     log,
     notifier: new Notifier(cfg),
     config: cfg,
-    adapter: getAdapter("codex"),
+    adapter: getAdapter(provider),
     coordinator: new ResumeCoordinator(store, log, clock),
     interactive: true,
   };
@@ -61,10 +63,10 @@ function spawnLiveProcess(): number {
   return child.pid!;
 }
 
-function makeWaitingSession(workspace: string): SessionRecord {
+function makeWaitingSession(workspace: string, provider: AnyProvider = "codex"): SessionRecord {
   const s = store.createSession({
-    provider: "codex",
-    displayName: "OpenAI Codex CLI",
+    provider,
+    displayName: getAdapter(provider).displayName,
     workspace,
     state: "WAITING_FOR_RESET",
   });
@@ -222,6 +224,56 @@ describe("same-window Continue after reset", () => {
     expect(after.retryCount).toBe(1); // the false positive consumed no retry budget
     expect(attach.writes).toEqual(["Continue", "\r"]);
   });
+
+  it("still continues on a no-reset limit for a provider that starts a new session (freebuff)", async () => {
+    const ws = mkdtempSync(join(root, "ws-"));
+    const ctx = buildCtx(true, "freebuff");
+    const session = makeWaitingSession(ws, "freebuff");
+    // A reset was already satisfied earlier in this session.
+    store.updateSession(session.id, {
+      state: "RUNNING", satisfiedResetAtMs: Date.now() - 600_000,
+      nextWakeAtMs: undefined, resetAtMs: undefined,
+    });
+    const childPid = spawnLiveProcess();
+    const attach = captureAttach(childPid);
+    const sup = new SessionSupervisor(ctx, store.getSession(session.id)!);
+    (sup as unknown as { wireAttach(a: InteractiveAttach): void }).wireAttach(attach);
+
+    // Freebuff prints no reset time: its "free session ended" text is the
+    // normal trigger for a new message, not a repaint of an old banner.
+    (sup as unknown as { applyEvent(ev: unknown): void }).applyEvent({
+      kind: "QUOTA_EXHAUSTED", confidence: 0.95, source: "text",
+      summary: "your free session ended; send a new message to start a new session",
+      rulesetVersion: 1,
+    });
+
+    const after = store.getSession(session.id)!;
+    expect(after.nextWakeAtMs).toBeDefined(); // a continuation stays scheduled
+    expect(after.state).toBe("WAITING_FOR_RESET");
+  });
+
+  it.each(["codex", "claude", "gemini", "opencode", "cursor", "copilot"] as const)(
+    "ignores a replayed no-reset quota banner for %s too", (provider) => {
+      const ws = mkdtempSync(join(root, "ws-"));
+      const ctx = buildCtx(true, provider);
+      const session = makeWaitingSession(ws, provider);
+      store.updateSession(session.id, {
+        state: "RUNNING", satisfiedResetAtMs: Date.now() - 600_000,
+        nextWakeAtMs: undefined, resetAtMs: undefined,
+      });
+      const sup = new SessionSupervisor(ctx, store.getSession(session.id)!);
+
+      (sup as unknown as { applyEvent(ev: unknown): void }).applyEvent({
+        kind: "QUOTA_EXHAUSTED", confidence: 0.95, source: "text",
+        summary: "quota exhausted (interactive multiline; no reset time observed)",
+        requiresReset: true, rulesetVersion: 1,
+      });
+
+      const after = store.getSession(session.id)!;
+      expect(after.state).toBe("RUNNING");
+      expect(after.nextWakeAtMs).toBeUndefined();
+    },
+  );
 
   it("keeps the old refusal when PTY injection is not enabled", async () => {
     const ws = mkdtempSync(join(root, "ws-"));

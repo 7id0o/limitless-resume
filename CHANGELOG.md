@@ -2,6 +2,12 @@
 
 All notable changes are recorded here. The project follows semantic versioning for its public CLI and desktop UI.
 
+## 1.1.1 — 2026-12-29
+
+### Fixed
+
+- The stale no-reset quota guard no longer hides a real limit from Freebuff. Freebuff has no reset time on its "free session ended" text, and that text is its normal trigger to continue; the guard is off for providers that start a new session on the next message. The guard now covers confident quota notices only, so weak notices keep their old handling. Tests cover codex, claude, gemini, opencode, cursor, copilot and freebuff.
+
 ## 1.1.0 — 2026-12-29
 
 ### Fixed

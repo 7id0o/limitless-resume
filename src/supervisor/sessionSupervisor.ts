@@ -1304,7 +1304,14 @@ export class SessionSupervisor {
       // "Continue" was typed, and that false positive parked a WORKING session
       // as WAITING_FOR_USER and never continued again. A real new limit
       // carries its own reset time and falls through to the plan logic below.
-      if (ev.resetAtMs === undefined && ev.source === "text" && this.satisfiedQuotaResetAtMs !== undefined) {
+      // Providers that start a NEW session on the next message (Freebuff's
+      // hourly free session) never print a reset time for that message, so
+      // their quota text is the live continuation trigger, not a repaint.
+      // Those are handled below on every occurrence.
+      if (
+        ev.resetAtMs === undefined && ev.source === "text" && this.satisfiedQuotaResetAtMs !== undefined &&
+        isAutoResumeGrade(ev) && this.ctx.adapter.capabilities.continuesOnNextMessage !== true
+      ) {
         this.ctx.store.appendEvent({
           sessionId: res.id, kind: "INFO", confidence: 1, source: "inference",
           summary: "ignored quota text with no reset time: the session already satisfied a known reset and the agent is working",
