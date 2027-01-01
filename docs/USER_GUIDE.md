@@ -352,7 +352,7 @@ Do not delete `state.db` as a generic repair. Back it up first and read [TROUBLE
 ```text
 limitless [start]                 guided launch
 limitless run                     explicit run
-limitless codex|claude|gemini|opencode|cursor|copilot|freebuff
+limitless codex|claude|gemini|opencode|cursor|copilot
 limitless sessions
 limitless status [id] [--watch]
 limitless pause <id>

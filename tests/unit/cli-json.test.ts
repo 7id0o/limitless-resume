@@ -89,7 +89,7 @@ describe("CLI machine output", () => {
   it("providers --json prints one machine-readable row per adapter", async () => {
     const { stdout } = await runJson(["providers", "--json"]);
     const parsed = JSON.parse(stdout) as { providers: Array<Record<string, unknown>>; tier2: unknown[] };
-    expect(parsed.providers.length).toBeGreaterThanOrEqual(7);
+    expect(parsed.providers.length).toBeGreaterThanOrEqual(6);
     const codex = parsed.providers.find(p => p.provider === "codex");
     expect(codex).toBeTruthy();
     expect(codex).toHaveProperty("capabilities");

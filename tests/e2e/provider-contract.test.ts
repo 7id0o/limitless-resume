@@ -21,15 +21,6 @@ describe("installed primary provider contracts", () => {
       expect(adapter.capabilities.nonInteractive).toBe(true);
     });
   }
-
-  it("freebuff: probe returns an installed version and interactive-only capability shape", async (ctx) => {
-    const adapter = getAdapter("freebuff");
-    const p = await adapter.probe();
-    if (!p.available) ctx.skip(`freebuff is not installed here: ${p.detail ?? "not found"}`);
-    expect(p.version?.length ?? 0).toBeGreaterThan(0);
-    expect(adapter.id).toBe("freebuff");
-    expect(adapter.capabilities.nonInteractive).toBe(false);
-  });
 });
 
 describe("OpenCode real CLI contract (read-only)", () => {

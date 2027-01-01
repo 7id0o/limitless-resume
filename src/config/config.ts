@@ -138,7 +138,7 @@ export const ConfigSchema = z.object({
    * themselves.
    */
   defaults: z.object({
-    provider: z.enum(["codex", "claude", "gemini", "opencode", "cursor", "copilot", "freebuff"]).default("codex"),
+    provider: z.enum(["codex", "claude", "gemini", "opencode", "cursor", "copilot"]).default("codex"),
     workspace: z.string().default(""),
     mode: z.enum(["native", "unattended"]).default("native"),
   }).default({ provider: "codex", workspace: "", mode: "native" }),

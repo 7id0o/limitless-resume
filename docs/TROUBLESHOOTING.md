@@ -92,7 +92,7 @@ Do not add `unsafe-inline`, `unsafe-eval` or a wildcard to silence an error; fix
 
 ## Native terminals
 
-### `codex`, `claude`, `gemini`, `opencode`, `cursor`, `copilot` or `freebuff` is not found
+### `codex`, `claude`, `gemini`, `opencode`, `cursor` or `copilot` is not found
 
 The CLI is not on `PATH`. Install it, or configure an explicit binary:
 

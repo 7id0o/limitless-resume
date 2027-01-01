@@ -8,7 +8,6 @@ import { RealClock } from "../core/clock.ts";
 import { StructuredLogger } from "../logging/logger.ts";
 import { getAdapter, listAdapters, listTier2 } from "../providers/registry.ts";
 import { splitExplicitCodexResume } from "../providers/codex.ts";
-import { splitExplicitFreebuffContinue } from "../providers/freebuff.ts";
 import { CAPABILITY_KEYS, CAPABILITY_LABELS, capabilityMatrixFor } from "../providers/capabilities.ts";
 import { runDashboard, type DashboardAction } from "../dashboard/dashboard.ts";
 import { SessionSupervisor } from "../supervisor/sessionSupervisor.ts";
@@ -38,7 +37,7 @@ import { collectProjectContext } from "../prompt/projectContext.ts";
 import { DRAFT_KIND_LABEL, enhancePrompt } from "../prompt/enhance.ts";
 import { readTranscriptFacts } from "../prompt/transcript.ts";
 
-const PROVIDER_IDS = ["codex", "claude", "gemini", "opencode", "cursor", "copilot", "freebuff"] as const;
+const PROVIDER_IDS = ["codex", "claude", "gemini", "opencode", "cursor", "copilot"] as const;
 
 function makeLogger(cfg: AppConfig, quiet = false): StructuredLogger {
   return new StructuredLogger({
@@ -172,8 +171,8 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
   const workspace = String(cmdOpts.workspace ?? process.cwd());
   const prompt = cmdOpts.prompt as string | undefined;
   const interactive = !cmdOpts.headless;
-  // A provider without a non-interactive mode (Freebuff) cannot be run
-  // headless or detached; fail before any child or daemon is started.
+  // A provider without a non-interactive mode cannot be run headless or
+  // detached; fail before any child or daemon is started.
   if (cmdOpts.headless || cmdOpts.detach) {
     const nonInteractiveAdapter = getAdapter(provider);
     if (!nonInteractiveAdapter.capabilities.nonInteractive) {
@@ -260,23 +259,6 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
       explicitRef = parsed.sessionRef;
       launchArgs = parsed.adapterArgs;
     }
-    if (provider === "freebuff") {
-      const parsed = splitExplicitFreebuffContinue(launchArgs);
-      if (parsed.receivedContinue && !parsed.sessionRef) {
-        console.error("A bare `freebuff --continue` picker cannot be supervised because the exact chat is not known yet. Pass the chat id: limitless freebuff --continue <chat-id>");
-        process.exitCode = 1;
-        store.close();
-        return;
-      }
-      if (parsed.sessionRef && !(adapter as { hasChat?(ws: string, id: string): boolean }).hasChat?.(workspace, parsed.sessionRef)) {
-        console.error(`Freebuff chat ${parsed.sessionRef} was not found in this workspace's saved chats. Refusing to launch: \`--continue\` would silently reopen a different (most recent) chat.`);
-        process.exitCode = 1;
-        store.close();
-        return;
-      }
-      explicitRef = parsed.sessionRef;
-      launchArgs = parsed.adapterArgs;
-    }
     if (explicitRef) {
       const prior = store.findSessions({ includeArchived: true })
         .filter(s => s.sessionRef === explicitRef && !isTerminal(s.state));
@@ -336,15 +318,6 @@ async function runAction(provider: ProviderId, cmdOpts: RunOpts, agentArgs: stri
     }
     if (config.ui.controlPlane.enabled) {
       console.error("Watch this session: run `limitless ui` in a second terminal. It opens the dashboard in your browser.");
-    }
-    if (provider === "freebuff") {
-      // Freebuff accepts no launch prompt argument. Say so instead of dropping it.
-      if (prompt) console.error("Freebuff has no launch prompt argument: type the task in the Freebuff window. The -p text is kept only as this session's task reference.");
-      if (config.autoResume && config.resume.allowPtyInjection) {
-        console.error("Freebuff note: when the free session ends and its window stays open, LIMITLESS types the continuation there to start the next session. The window must stay open.");
-      } else {
-        console.error("Freebuff note: it has no headless resume. When the free session ends, keep the window open and send a message, or enable 'Type the continuation into the open window' (resume.allowPtyInjection) for automatic continuation.");
-      }
     }
     if (provider === "claude") {
       // First-run onboarding stays interactive and human-controlled: LIMITLESS

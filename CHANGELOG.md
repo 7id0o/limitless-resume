@@ -2,11 +2,11 @@
 
 All notable changes are recorded here. The project follows semantic versioning for its public CLI and desktop UI.
 
-## 1.1.1 — 2026-12-29
+## 1.1.2 — 2027-01-01
 
-### Fixed
+### Removed
 
-- The stale no-reset quota guard no longer hides a real limit from Freebuff. Freebuff has no reset time on its "free session ended" text, and that text is its normal trigger to continue; the guard is off for providers that start a new session on the next message. The guard now covers confident quota notices only, so weak notices keep their old handling. Tests cover codex, claude, gemini, opencode, cursor, copilot and freebuff.
+- The Freebuff provider is removed from the tool, tests, docs and package keywords.
 
 ## 1.1.0 — 2026-12-29
 
@@ -63,7 +63,6 @@ First stable release. The installer is unsigned (see [docs/RELEASE.md](docs/RELE
 
 - `tests/unit/windows-input-normalizer.test.ts`: Backspace normalization, win32-input-mode records, bracketed paste, OSC strings and split reads.
 - `tests/unit/control-plane-http.test.ts`: `tail=1` returns the last lines and points `nextOffset` at the end of the log.
-- `tests/e2e/provider-contract.test.ts`: added the Freebuff version probe and interactive-only capability check.
 
 ## 1.0.0-rc.8 — 2026-12-27
 
@@ -120,9 +119,6 @@ First stable release. The installer is unsigned (see [docs/RELEASE.md](docs/RELE
 ## 1.0.0-rc.5 — 2026-12-25
 
 ### Added
-
-- Freebuff provider (`limitless freebuff`). It has no headless mode, so automatic continuation happens in its open window: after the free session ends, the supervisor types the continuation there (explicit `resume.allowPtyInjection` opt-in) and Freebuff starts the next session in the same chat. A closed window is parked with the exact `freebuff --continue <chat-id>` command.
-- `limitless freebuff --continue <chat-id>` supervises one exact saved chat. A bare `--continue` picker and an unknown chat id are refused, because Freebuff would silently reopen the most recent chat.
 
 ### Changed
 

@@ -22,12 +22,6 @@ import { precreateSessionRef } from "./identity.ts";
 import { assessUnattendedBudget, effectiveUnattendedCapMs, initialUnattendedBudgetDeadline } from "../core/unattended.ts";
 
 /**
- * Delay before typing a continuation into an agent that starts a NEW provider
- * session on the next message (Freebuff's hourly free session).
- */
-const CONTINUE_ON_NEXT_MESSAGE_DELAY_MS = 2_000;
-
-/**
  * Session supervisor engine: owns one agent session. Runs the FSM,
  * watches the agent stream, keeps exactly one pending wake per session, and
  * delivers continuations only through provider-supported commands. Delivery is
@@ -878,7 +872,7 @@ export class SessionSupervisor {
     try {
       spec = adapter.launch(opts);
     } catch (e) {
-      // A provider that refuses this launch shape (e.g. TUI-only Freebuff in
+      // A provider that refuses this launch shape (e.g. a TUI-only provider in
       // non-interactive mode) must park, never crash the supervisor.
       const reason = `agent launch refused: ${(e as Error).message}`;
       store.audit("launch-refused", `session=${this.session.id}: ${reason}`);
@@ -1076,20 +1070,6 @@ export class SessionSupervisor {
    * never chosen from a session list — it is only ever what the provider
    * itself announced in its own output (structured thread/session events).
    */
-  /**
-   * Adapters that can name the conversation from their own local store
-   * (Freebuff chat directories) expose `discoverSessionRef`. Used only for
-   * diagnostics and exact-id display; it never selects the newest chat.
-   */
-  private discoverSessionRefFromStore(): void {
-    if (this.res.sessionRef) return;
-    const a = this.ctx.adapter as ProviderAdapter & { discoverSessionRef?: (ws: string) => string | undefined };
-    if (!a.discoverSessionRef) return;
-    let ref: string | undefined;
-    try { ref = a.discoverSessionRef(this.res.workspace); } catch { ref = undefined; }
-    if (ref) this.noteSessionRef(ref);
-  }
-
   private noteSessionRef(ref: string | undefined): void {
     if (!ref) return;
     if (ref === this.res.sessionRef) return;
@@ -1304,13 +1284,9 @@ export class SessionSupervisor {
       // "Continue" was typed, and that false positive parked a WORKING session
       // as WAITING_FOR_USER and never continued again. A real new limit
       // carries its own reset time and falls through to the plan logic below.
-      // Providers that start a NEW session on the next message (Freebuff's
-      // hourly free session) never print a reset time for that message, so
-      // their quota text is the live continuation trigger, not a repaint.
-      // Those are handled below on every occurrence.
       if (
         ev.resetAtMs === undefined && ev.source === "text" && this.satisfiedQuotaResetAtMs !== undefined &&
-        isAutoResumeGrade(ev) && this.ctx.adapter.capabilities.continuesOnNextMessage !== true
+        isAutoResumeGrade(ev)
       ) {
         this.ctx.store.appendEvent({
           sessionId: res.id, kind: "INFO", confidence: 1, source: "inference",
@@ -1370,26 +1346,6 @@ export class SessionSupervisor {
         if (this.lowConfidenceRepeat >= LOW_CONFIDENCE_REPEAT_LIMIT) {
           this.humanize({ ...ev, summary: `weak limit signal repeated ${this.lowConfidenceRepeat}×; ${ev.summary}` });
         }
-        return;
-      }
-      // A provider that starts a NEW session on the next message (Freebuff's
-      // hourly free session) needs no reset wait: type the continuation into
-      // the open window shortly. Without an open window + explicit injection
-      // opt-in, park with exact guidance instead of guessing.
-      if (ev.resetAtMs === undefined && this.ctx.adapter.capabilities.continuesOnNextMessage === true) {
-        this.discoverSessionRefFromStore();
-        const pid = this.activeChildPid ?? res.detachPid;
-        if (pid && isPidAlive(pid) && this.canInjectContinueIntoTui(pid)) {
-          const at = this.ctx.clock.nowMs() + CONTINUE_ON_NEXT_MESSAGE_DELAY_MS;
-          this.ctx.store.audit("continue-on-next-message", `session=${res.id} pid=${pid}; provider starts a new session on the next message`);
-          this.prepareWait(at, `${ev.summary} — a new message starts a new provider session`, ev.kind, ev.raw, "relative-delay", { extraDelayMs: 0 });
-          return;
-        }
-        const reopen = res.sessionRef ? ` Reopen the exact chat with: freebuff --continue ${res.sessionRef}.` : "";
-        this.humanize({
-          kind: ev.kind, confidence: 1, source: "inference", rulesetVersion: 0,
-          summary: `${this.ctx.adapter.displayName} starts a new session on the next message, but no open window with continuation typing is available. Keep that window open and send a message.${reopen} Enable resume.allowPtyInjection ('Type the continuation into the open window') to let LIMITLESS type it automatically.`,
-        });
         return;
       }
       // vague wording ("try again in 5m") without a parsable reset
@@ -1906,13 +1862,12 @@ export class SessionSupervisor {
       return;
     }
     if (adapter.capabilities.nonInteractive === false) {
-      // TUI-only provider (Freebuff): no headless resume exists, and the window
-      // that could accept a typed continuation is gone. Park instead of
-      // spawning an unattended terminal.
-      const ref = res.sessionRef ? ` Reopen the exact chat with: freebuff --continue ${res.sessionRef}.` : "";
+      // TUI-only provider: no headless resume exists, and the window that
+      // could accept a typed continuation is gone. Park instead of spawning
+      // an unattended terminal.
       this.humanize({
         kind: "UNKNOWN_ERROR", confidence: 1, source: "inference", rulesetVersion: 0,
-        summary: `${adapter.displayName} has no headless resume and its window is not open for a continuation.${ref}`,
+        summary: `${adapter.displayName} has no headless resume and its window is not open for a continuation.`,
       });
       return;
     }

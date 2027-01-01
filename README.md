@@ -13,7 +13,6 @@ limitless gemini                # native Gemini CLI TUI, supervised
 limitless opencode              # native OpenCode TUI, supervised
 limitless cursor                # Cursor CLI, when installed
 limitless copilot               # GitHub Copilot CLI, when installed
-limitless freebuff              # Freebuff TUI, supervised
 ```
 
 `limitless <provider>` opens the provider's real terminal — colours, resizing, raw input, slash commands, model selection and approval prompts are the provider's own. Supervision happens beside it.
@@ -86,7 +85,6 @@ Support is tracked per capability. An executable on `PATH` is not evidence that 
 | OpenCode | Yes | Headless only | Yes | Identity and argv verified; live post-quota turn not exercised |
 | Cursor CLI | Yes | Documented | Documented | **Not verified** — CLI not installed in the reference environment |
 | Copilot CLI | Yes | Supplied UUID | Documented | **Not verified** — CLI not installed in the reference environment |
-| Freebuff | Yes | Local chat id | Interactive only | Auto-continues in the open window after the free session ends; no headless mode |
 
 Full matrix, evidence and adapter commands: [docs/PROVIDERS.md](docs/PROVIDERS.md), or run `limitless providers`.
 

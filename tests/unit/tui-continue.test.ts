@@ -225,33 +225,6 @@ describe("same-window Continue after reset", () => {
     expect(attach.writes).toEqual(["Continue", "\r"]);
   });
 
-  it("still continues on a no-reset limit for a provider that starts a new session (freebuff)", async () => {
-    const ws = mkdtempSync(join(root, "ws-"));
-    const ctx = buildCtx(true, "freebuff");
-    const session = makeWaitingSession(ws, "freebuff");
-    // A reset was already satisfied earlier in this session.
-    store.updateSession(session.id, {
-      state: "RUNNING", satisfiedResetAtMs: Date.now() - 600_000,
-      nextWakeAtMs: undefined, resetAtMs: undefined,
-    });
-    const childPid = spawnLiveProcess();
-    const attach = captureAttach(childPid);
-    const sup = new SessionSupervisor(ctx, store.getSession(session.id)!);
-    (sup as unknown as { wireAttach(a: InteractiveAttach): void }).wireAttach(attach);
-
-    // Freebuff prints no reset time: its "free session ended" text is the
-    // normal trigger for a new message, not a repaint of an old banner.
-    (sup as unknown as { applyEvent(ev: unknown): void }).applyEvent({
-      kind: "QUOTA_EXHAUSTED", confidence: 0.95, source: "text",
-      summary: "your free session ended; send a new message to start a new session",
-      rulesetVersion: 1,
-    });
-
-    const after = store.getSession(session.id)!;
-    expect(after.nextWakeAtMs).toBeDefined(); // a continuation stays scheduled
-    expect(after.state).toBe("WAITING_FOR_RESET");
-  });
-
   it.each(["codex", "claude", "gemini", "opencode", "cursor", "copilot"] as const)(
     "ignores a replayed no-reset quota banner for %s too", (provider) => {
       const ws = mkdtempSync(join(root, "ws-"));

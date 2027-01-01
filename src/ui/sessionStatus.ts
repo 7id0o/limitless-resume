@@ -143,9 +143,7 @@ export function deriveSessionStatus(
     let note: string;
     switch (kind) {
       case "live-child":
-        note = rec.provider === "freebuff"
-          ? "Not armed: the Freebuff window is still open and Freebuff has no headless resume. Send a message there, or enable continuation typing (resume.allowPtyInjection) so it is typed automatically after the session boundary."
-          : "Not armed: the original interactive agent is still running. No duplicate agent will start. Close it (the original TUI) and the saved exact-session plan resumes automatically, or resume manually.";
+        note = "Not armed: the original interactive agent is still running. No duplicate agent will start. Close it (the original TUI) and the saved exact-session plan resumes automatically, or resume manually.";
         break;
       case "quota-time":
         note = "Not armed: a quota interruption was verified but no reset time is available. Enable conservative estimated checks, enter a verified reset time, or resume manually.";
@@ -197,16 +195,11 @@ export function deriveSessionStatus(
     if (!rec.nextWakeAtMs) {
       return { ...base, recoveryArmed: false, recoveryNote: "Not armed: no wake time is scheduled for this session." };
     }
-    // Freebuff types the continuation into its still-open window, which does
-    // not target an id; a closed window has no headless path, so it still parks.
-    const inWindowNoId = rec.provider === "freebuff" && childAlive;
-    if (!rec.sessionRef && !inWindowNoId) {
+    if (!rec.sessionRef) {
       return {
         ...base,
         recoveryArmed: false,
-        recoveryNote: rec.provider === "freebuff"
-          ? "Not armed: Freebuff has no headless resume and its window is closed. Reopen the exact chat with `freebuff --continue <chat-id>`."
-          : "Not armed: no provider conversation id was captured, so a continuation would target an unknown conversation. Resume manually after review.",
+        recoveryNote: "Not armed: no provider conversation id was captured, so a continuation would target an unknown conversation. Resume manually after review.",
         needsUser: true,
         needsKind: "identity",
       };
@@ -244,15 +237,6 @@ export function deriveSessionStatus(
       };
     }
     if (childAlive) {
-      if (rec.provider === "freebuff") {
-        return {
-          ...base,
-          recoveryArmed: true,
-          readiness: "waiting-original-tui",
-          needsUser: false,
-          recoveryNote: "The Freebuff window is still open. After its free session boundary the continuation is typed into that window to start the next session (explicit typing opt-in); keep the window open.",
-        };
-      }
       return {
         ...base,
         recoveryArmed: true,
