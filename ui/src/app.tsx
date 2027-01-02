@@ -67,6 +67,7 @@ function App() {
     if (location.hash !== next) location.hash = next;
     setRoute(routeFromHash());
     mainRef.current?.scrollTo({ top: 0 });
+    window.scrollTo({ top: 0 });
     mainRef.current?.focus({ preventScroll: true });
   }, []);
 
@@ -82,6 +83,7 @@ function App() {
 
   const controls = useMemo<UIControls>(() => ({ notify, confirm }), [notify, confirm]);
   const mainRef = useRef<HTMLElement>(null);
+  usePageMotion(mainRef, `${route.page}:${route.sessionId ?? ""}`);
 
   const changeTheme = (next: Theme) => {
     setTheme(next);
@@ -342,6 +344,69 @@ function ConfirmDialog(props: { options: ConfirmOptions; close: (ok: boolean) =>
       </div>
     </div>
   );
+}
+
+/**
+ * Route-scoped motion: scroll reveals for [data-reveal] blocks and one small
+ * parallax value for the lead-session dial. Blocks already in view show at
+ * once (only blocks below the fold animate in). It turns itself off under the
+ * reduced-motion preference.
+ */
+function usePageMotion(mainRef: { current: HTMLElement | null }, routeKey: string): void {
+  useEffect(() => {
+    const main = mainRef.current;
+    if (!main) return;
+    const root = document.documentElement;
+    if (globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true) {
+      root.classList.remove("motion");
+      return;
+    }
+    const reveal = (el: Element) => el.classList.add("is-visible");
+    const inView = (el: Element) => el.getBoundingClientRect().top < (window.innerHeight || 800) * 0.94;
+    let io: IntersectionObserver | undefined;
+    if ("IntersectionObserver" in globalThis) {
+      io = new IntersectionObserver(entries => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          reveal(entry.target);
+          io!.unobserve(entry.target);
+        }
+      }, { rootMargin: "0px 0px -8% 0px", threshold: 0.08 });
+    }
+    const seen = new WeakSet<Element>();
+    const adopt = (el: Element) => {
+      if (seen.has(el)) return;
+      seen.add(el);
+      if (!io || inView(el)) reveal(el);
+      else io.observe(el);
+    };
+    const scan = () => { for (const el of main.querySelectorAll("[data-reveal]")) adopt(el); };
+    // Mark above-the-fold blocks before hiding anything, so they never flash.
+    scan();
+    root.classList.add("motion");
+    const mo = new MutationObserver(scan);
+    mo.observe(main, { childList: true, subtree: true });
+
+    let raf = 0;
+    const onScroll = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        main.style.setProperty("--parallax", String(Math.min(24, Math.max(0, (main.scrollTop || window.scrollY) * 0.05))));
+      });
+    };
+    main.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+    return () => {
+      io?.disconnect();
+      mo.disconnect();
+      main.removeEventListener("scroll", onScroll);
+      window.removeEventListener("scroll", onScroll);
+      if (raf) cancelAnimationFrame(raf);
+      main.style.removeProperty("--parallax");
+    };
+  }, [routeKey, mainRef]);
 }
 
 function useNow(intervalMs: number): number {

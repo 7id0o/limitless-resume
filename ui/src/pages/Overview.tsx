@@ -209,6 +209,7 @@ function FocusCard(props: { s: SessionRecord; now: number; nav: Nav; cfg: Resume
 
   return (
     <section class="focus-card">
+      <span class="dial" aria-hidden="true" />
       <div class="focus-head">
         <div>
           <span class="eyebrow">Lead session</span>

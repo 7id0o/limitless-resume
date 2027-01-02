@@ -2,6 +2,21 @@
 
 All notable changes are recorded here. The project follows semantic versioning for its public CLI and desktop UI.
 
+## 1.2.0 — 2027-01-02
+
+### Changed
+
+- The dashboard has a new look: a deep petrol-slate base with a brass accent in dark mode, a cool mineral base with deep brass in light mode. Headings use Space Grotesk, body text uses IBM Plex Sans, and numbers and commands use IBM Plex Mono.
+- Buttons, input fields, switches, badges, cards, session rows, the command palette, dialogs and toasts were redrawn to match the new style.
+- The top bar is slimmer and keeps the page name beside the window state.
+- On phones and narrow windows the sidebar becomes a short bar across the top of the page, and the page links scroll sideways in it.
+
+### Added
+
+- The Overview focus card has a fine-ticked dial in the corner. It moves a little as the page scrolls.
+- Blocks below the fold fade and rise into view as you scroll. Blocks already on screen show at once. The motion turns off when the system asks for reduced motion.
+- The page scrolls back to the top when you move to another page.
+
 ## 1.1.2 — 2027-01-01
 
 ### Removed

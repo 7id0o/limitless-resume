@@ -1,11 +1,14 @@
 :root {
   color-scheme: dark;
-  --bg: #0a0b0d;
-  --panel: #111318;
-  --rule: #232833;
-  --text: #e8eaef;
-  --muted: #9aa3b2;
-  --accent: #f2a93b;
+  --bg: #0a1115;
+  --panel: #101a20;
+  --panel-2: #142129;
+  --rule: #1b2932;
+  --text: #ecf2f3;
+  --muted: #a6b7be;
+  --accent: #e8a33d;
+  --accent-ink: #1a1102;
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 * { box-sizing: border-box; }
@@ -18,11 +21,16 @@ html, body {
 }
 
 body {
-  font-family: "Segoe UI", system-ui, sans-serif;
+  font-family: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 40px 24px;
+  background-image:
+    radial-gradient(1100px 520px at 78% -12%, rgba(134, 185, 232, 0.07), transparent 68%),
+    linear-gradient(rgba(170, 215, 230, 0.022) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(170, 215, 230, 0.022) 1px, transparent 1px);
+  background-size: auto, 40px 40px, 40px 40px;
 }
 
 .shell {
@@ -30,39 +38,48 @@ body {
   max-width: 560px;
   background: var(--panel);
   border: 1px solid var(--rule);
-  border-radius: 10px;
+  border-radius: 8px;
   padding: 32px 36px;
   line-height: 1.55;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.035) inset;
+  animation: settle 440ms var(--ease) both;
+}
+
+@keyframes settle {
+  from { opacity: 0; transform: translateY(8px); }
 }
 
 .eyebrow {
-  margin: 0 0 8px;
+  margin: 0 0 10px;
   color: var(--accent);
   font-size: 12px;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
+  font-weight: 600;
 }
 
 h1 {
   margin: 0 0 16px;
-  font-size: 26px;
+  font-family: "Space Grotesk", "Bahnschrift", sans-serif;
+  font-size: 28px;
+  line-height: 1.1;
+  letter-spacing: -0.03em;
   font-weight: 600;
 }
 
-p { margin: 0 0 14px; }
+p { margin: 0 0 14px; color: var(--muted); }
+p b { color: var(--text); }
 
 pre {
   margin: 0 0 18px;
   padding: 14px 16px;
-  background: var(--bg);
+  background: #060b0e;
   border: 1px solid var(--rule);
-  border-radius: 8px;
+  border-radius: 4px;
   overflow-x: auto;
 }
 
 code {
-  font-family: Consolas, "SFMono-Regular", monospace;
-  font-size: 15px;
+  font-family: "IBM Plex Mono", Consolas, "SFMono-Regular", monospace;
+  font-size: 14px;
   color: var(--accent);
 }
 
@@ -77,10 +94,29 @@ code {
 @media (prefers-color-scheme: light) {
   :root {
     color-scheme: light;
-    --bg: #f6f7f9;
-    --panel: #ffffff;
-    --rule: #dfe3ea;
-    --text: #1a1d23;
-    --muted: #5b6371;
+    --bg: #e8eeec;
+    --panel: #f7faf8;
+    --rule: #d2ddd8;
+    --text: #12201f;
+    --muted: #44595a;
+    --accent: #8a5208;
+    --accent-ink: #fffaf1;
   }
+  body {
+    background-image:
+      radial-gradient(1100px 520px at 78% -12%, rgba(26, 90, 136, 0.07), transparent 68%),
+      linear-gradient(rgba(16, 48, 44, 0.025) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(16, 48, 44, 0.025) 1px, transparent 1px);
+  }
+  pre { background: #dee6e3; }
+}
+
+@media (max-width: 560px) {
+  body { padding: 24px 16px; }
+  .shell { padding: 24px 20px; }
+  h1 { font-size: 24px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
 }

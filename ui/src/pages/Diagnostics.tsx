@@ -82,7 +82,7 @@ export function Diagnostics(props: { nav: Nav }) {
         <EmptyState title="Diagnostics unavailable">The daemon did not return a support bundle. Check the connection indicator and retry.</EmptyState>
       ) : (
         <>
-          <section class="diagnostic-summary">
+          <section class="diagnostic-summary" data-reveal>
             <div class="diagnostic-identity">
               <div><b>Limitless Resume {bundle.app.version}</b><small>{bundle.app.profile === "isolated" ? "Isolated profile" : "Default profile"} · generated {fmtDateTime(new Date(bundle.generatedAt).getTime())}</small></div>
             </div>
@@ -95,7 +95,7 @@ export function Diagnostics(props: { nav: Nav }) {
           </section>
 
           <div class="diagnostic-grid">
-            <section class="card">
+            <section class="card" data-reveal>
               <div class="card-head"><div><h2>Checks</h2></div></div>
               <div class="check-list">
                 {checks.map(c => (
@@ -107,7 +107,7 @@ export function Diagnostics(props: { nav: Nav }) {
               </div>
             </section>
 
-            <section class="card">
+            <section class="card" data-reveal>
               <div class="card-head"><div><h2>Recovery state</h2></div></div>
               <div class="state-counts">
                 <Count label="Active" value={bundle.counts.active} />
@@ -123,7 +123,7 @@ export function Diagnostics(props: { nav: Nav }) {
             </section>
           </div>
 
-          <section class="card diagnostic-export-card">
+          <section class="card diagnostic-export-card" data-reveal>
             <div class="card-head">
               <div><h2>Sanitized support bundle</h2><p>Safe to attach to a bug report. {bundle.sessions.length} sessions.</p></div>
             </div>
@@ -136,7 +136,7 @@ export function Diagnostics(props: { nav: Nav }) {
             </details>
           </section>
 
-          <section class="card diagnostic-links">
+          <section class="card diagnostic-links" data-reveal>
             <div class="card-head"><div><h2>More context</h2></div></div>
             <div class="diagnostic-link-row">
               <button class="btn" onClick={() => props.nav("providers")}>Provider matrix</button>

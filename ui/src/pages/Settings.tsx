@@ -177,7 +177,7 @@ export function Settings(props: { theme: Theme; setTheme: (t: Theme) => void; na
             } />
           </SettingsSection>
 
-          <details class="settings-section settings-advanced" id="advanced">
+          <details class="settings-section settings-advanced" id="advanced" data-reveal>
             <summary>
               <div><b>Advanced settings</b><span>Retries, idle handoff, safety modes, local time limits, logging</span></div>
             </summary>
@@ -260,7 +260,7 @@ export function Settings(props: { theme: Theme; setTheme: (t: Theme) => void; na
 
 function SettingsSection(props: { id: string; title: string; note: string; children: ComponentChildren }) {
   return (
-    <section class="settings-section" id={props.id}>
+    <section class="settings-section" id={props.id} data-reveal>
       <div class="settings-head">
         <div><h2>{props.title}</h2><p>{props.note}</p></div>
       </div>

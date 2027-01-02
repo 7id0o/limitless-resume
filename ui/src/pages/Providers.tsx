@@ -63,7 +63,7 @@ export function Providers() {
         {list.map(p => <ProviderCard key={p.provider} p={p} />)}
       </div>
 
-      <section class="card other-agents">
+      <section class="card other-agents" data-reveal>
         <div class="card-head"><div><h2>Other agents</h2></div></div>
         <div class="other-grid">
           <div><b>Aider</b><span class="status-text limited">Limited</span><p>Single-run conversations expose no stable provider session ID or exact-resume interface. It is not advertised as automatic recovery.</p></div>
@@ -82,7 +82,7 @@ function ProviderCard(props: { p: ProviderInfo }) {
   const disabled = p.enabled === false;
   const status = disabled ? "Disabled" : p.installed ? "Installed" : "Not found";
   return (
-    <article class={"card provider-card" + (p.installed && !disabled ? " available" : "")}>
+    <article class={"card provider-card" + (p.installed && !disabled ? " available" : "")} data-reveal>
       <div class="provider-head">
         <div class="provider-title">
           <h2>{providerName(p.provider, p.displayName)}</h2>
