@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import { normalize, resolve, extname, join, relative, isAbsolute } from "node:path";
 import { isPidAlive, type Store } from "../persist/store.ts";
 import type { SessionRecord } from "../core/types.ts";
@@ -145,7 +145,11 @@ function parseCookies(header: string | undefined): Record<string, string> {
   if (!header) return out;
   for (const part of header.split(";")) {
     const i = part.indexOf("=");
-    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    if (i <= 0) continue;
+    const raw = part.slice(i + 1).trim();
+    let value = raw;
+    try { value = decodeURIComponent(raw); } catch { /* keep the raw value */ }
+    out[part.slice(0, i).trim()] = value;
   }
   return out;
 }
@@ -162,6 +166,96 @@ function hashToken(t: string): string {
 /** Single-use / 60s handoff nonces. They are NOT the long-lived control token. */
 const handoffs = new Map<string, number>();
 export function resetHandoffTableForTest(): void { handoffs.clear(); }
+
+/**
+ * Incremental line index for session logs. The log viewer polls every two
+ * seconds; re-reading and splitting a multi-megabyte log on every poll made
+ * the daemon copy the whole file each time. The index keeps only the byte
+ * offset where each line starts, reads appended bytes once, and serves a
+ * requested slice from disk. A shrunk or replaced file rebuilds the index.
+ */
+interface LogIndex {
+  size: number;
+  mtimeMs: number;
+  ino: number;
+  /** Byte offset of the start of each line; the last entry marks the final (possibly empty) line. */
+  lineStarts: number[];
+  /** Last bytes before `size`; a change means the file was rewritten, not appended. */
+  fingerprint: Buffer;
+}
+const LOG_INDEX_MAX = 32;
+const LOG_FINGERPRINT_BYTES = 64;
+const logIndexes = new Map<string, LogIndex>();
+
+function readTailBytes(path: string, size: number): Buffer {
+  const len = Math.min(LOG_FINGERPRINT_BYTES, size);
+  if (len <= 0) return Buffer.alloc(0);
+  const buf = Buffer.alloc(len);
+  const fd = openSync(path, "r");
+  try {
+    const read = readSync(fd, buf, 0, len, size - len);
+    return read === len ? buf : buf.subarray(0, Math.max(0, read));
+  } finally { closeSync(fd); }
+}
+
+function logIndexFor(path: string, st: { size: number; mtimeMs: number; ino: number }): LogIndex {
+  const cached = logIndexes.get(path);
+  let replaced = !cached
+    || st.size < cached.size
+    || (st.ino !== 0 && cached.ino !== 0 && st.ino !== cached.ino)
+    || (st.size === cached.size && st.mtimeMs !== cached.mtimeMs);
+  if (!replaced && cached && st.size > cached.size) {
+    replaced = !readTailBytes(path, cached.size).equals(cached.fingerprint);
+  }
+  let idx: LogIndex;
+  if (replaced || !cached) {
+    if (!cached && logIndexes.size >= LOG_INDEX_MAX) {
+      const oldest = logIndexes.keys().next().value;
+      if (oldest !== undefined) logIndexes.delete(oldest);
+    }
+    idx = { size: 0, mtimeMs: st.mtimeMs, ino: st.ino, lineStarts: [0], fingerprint: Buffer.alloc(0) };
+    logIndexes.set(path, idx);
+  } else {
+    idx = cached;
+  }
+  if (st.size > idx.size) {
+    const buf = Buffer.alloc(st.size - idx.size);
+    const fd = openSync(path, "r");
+    let read = 0;
+    try { read = readSync(fd, buf, 0, buf.length, idx.size); } finally { closeSync(fd); }
+    for (let i = 0; i < read; i++) {
+      if (buf[i] === 0x0a) idx.lineStarts.push(idx.size + i + 1);
+    }
+    idx.size += read;
+    idx.mtimeMs = st.mtimeMs;
+    idx.fingerprint = readTailBytes(path, idx.size);
+  }
+  return idx;
+}
+
+function logTotalLines(idx: LogIndex): number {
+  if (idx.size === 0) return 0;
+  return idx.lineStarts[idx.lineStarts.length - 1] === idx.size
+    ? idx.lineStarts.length - 1
+    : idx.lineStarts.length;
+}
+
+/** Read line indexes [from, from + count) and return them without newlines. */
+function readLogLines(path: string, idx: LogIndex, from: number, count: number): string[] {
+  if (count <= 0) return [];
+  const startByte = idx.lineStarts[from];
+  if (startByte === undefined) return [];
+  const nextMarker = idx.lineStarts[from + count];
+  const endByte = nextMarker === undefined ? idx.size : Math.min(nextMarker, idx.size);
+  if (endByte <= startByte) return [""];
+  const buf = Buffer.alloc(endByte - startByte);
+  const fd = openSync(path, "r");
+  let read = 0;
+  try { read = readSync(fd, buf, 0, buf.length, startByte); } finally { closeSync(fd); }
+  const lines = buf.subarray(0, read).toString("utf8").split(/\r?\n/);
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  return lines;
+}
 
 export function startControlPlane(
   deps: ControlPlaneDeps,
@@ -472,11 +566,13 @@ export function startControlPlane(
       // `tail=1` opens a long log on its newest output: the last `limit` lines,
       // with nextOffset = total so the next poll continues from the end.
       const tail = u.searchParams.get("tail") === "1";
-      const rawLines = readFileSync(p, "utf8").split(/\r?\n/);
-      if (rawLines.length && rawLines[rawLines.length - 1] === "") rawLines.pop(); // trailing newline is not a line
-      const total = rawLines.length;
+      let st;
+      try { st = statSync(p); } catch { return json(res, 200, { path: p, lines: [], nextOffset: 0, total: 0 }); }
+      if (!st.isFile()) return json(res, 200, { path: p, lines: [], nextOffset: 0, total: 0 });
+      const index = logIndexFor(p, { size: st.size, mtimeMs: st.mtimeMs, ino: Number(st.ino) || 0 });
+      const total = logTotalLines(index);
       const from = tail ? Math.max(0, total - limit) : Math.min(after, total);
-      const items = rawLines.slice(from, from + limit);
+      const items = readLogLines(p, index, from, Math.min(limit, total - from));
       return json(res, 200, { path: p, lines: items.map(redactSecretShapes), nextOffset: from + items.length, total });
     }
 

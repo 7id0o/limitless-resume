@@ -2,6 +2,19 @@
 
 All notable changes are recorded here. The project follows semantic versioning for its public CLI and desktop UI.
 
+## 1.2.1 — 2027-01-02
+
+### Fixed
+
+- The section links in Settings no longer change the page address, so they stay on Settings instead of jumping back to Overview. The Desktop section also stopped using the same element id as the app root.
+- The **Skip to content** link no longer changes the page address. It moves focus to the page content and stays on the current page.
+- A request with a malformed cookie now gets a 401 refusal instead of a 500 server error.
+
+### Changed
+
+- The session log endpoint no longer reads and splits the whole log file on every poll. It keeps a line index and reads only new lines and the requested slice. A truncated or replaced log rebuilds the index. This keeps the two-second log viewer light on long session logs.
+- The README screenshots now show the redesigned dashboard.
+
 ## 1.2.0 — 2027-01-02
 
 ### Changed

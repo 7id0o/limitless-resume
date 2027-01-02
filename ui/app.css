@@ -1229,12 +1229,6 @@ select { font-family: var(--font-body); }
   background: color-mix(in srgb, var(--bg) 82%, transparent);
   backdrop-filter: blur(12px) saturate(1.25);
 }
-.topbar-lead { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.topbar-page {
-  font-family: var(--font-display); font-size: 13px; font-weight: 600;
-  letter-spacing: -0.005em; color: var(--ink);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
 .policy-state {
   padding: 3px 9px;
   font-family: var(--font-body); font-size: 11px; font-weight: 500;

@@ -151,6 +151,11 @@ describe("handoff nonce exchange", () => {
     const r = await fetch(base("/auth?t=ffffffffffffffffffffffffffffffff"), { redirect: "manual" });
     expect(r.status).toBe(403);
   });
+
+  it("a malformed cookie is an auth failure, not a server error", async () => {
+    const r = await fetch(base("/api/sessions"), { headers: { cookie: `${"limitless_ctl"}=%E0%A4%A` } });
+    expect(r.status).toBe(401);
+  });
 });
 
 describe("api surface", () => {
@@ -474,6 +479,47 @@ describe("log tailing", () => {
     const j2 = (await (await fetch(base(`/api/logs/${id}?after=${j.nextOffset}`), { headers: B() })).json()) as { lines: string[]; nextOffset: number };
     expect(j2.lines).toEqual(["row 26"]);
     expect(j2.nextOffset).toBe(26);
+  });
+
+  it("counts a final line without a newline and still sees appended lines", async () => {
+    const id = sess();
+    const logPath = join(root, "mock-no-newline.log");
+    const fs = await import("node:fs");
+    fs.writeFileSync(logPath, "first\npartial", { flag: "w" });
+    store.updateSession(id, { logPath });
+    const j = (await (await fetch(base(`/api/logs/${id}`), { headers: B() })).json()) as { lines: string[]; nextOffset: number; total: number };
+    expect(j.total).toBe(2);
+    expect(j.lines).toEqual(["first", "partial"]);
+    expect(j.nextOffset).toBe(2);
+    fs.appendFileSync(logPath, " done\nthird\r\n");
+    const j2 = (await (await fetch(base(`/api/logs/${id}?after=${j.nextOffset}`), { headers: B() })).json()) as { lines: string[]; nextOffset: number; total: number };
+    expect(j2.total).toBe(3);
+    expect(j2.lines).toEqual(["third"]);
+    const whole = (await (await fetch(base(`/api/logs/${id}`), { headers: B() })).json()) as { lines: string[] };
+    expect(whole.lines).toEqual(["first", "partial done", "third"]);
+    expect(j2.nextOffset).toBe(3);
+    const j3 = (await (await fetch(base(`/api/logs/${id}?tail=1&limit=2`), { headers: B() })).json()) as { lines: string[]; nextOffset: number };
+    expect(j3.lines).toEqual(["partial done", "third"]);
+    expect(j3.nextOffset).toBe(3);
+  });
+
+  it("rebuilds the line index when the log is truncated or replaced", async () => {
+    const id = sess();
+    const logPath = join(root, "mock-rotated.log");
+    const fs = await import("node:fs");
+    fs.writeFileSync(logPath, "one\ntwo\nthree\nfour\n", { flag: "w" });
+    store.updateSession(id, { logPath });
+    const first = (await (await fetch(base(`/api/logs/${id}?tail=1&limit=3`), { headers: B() })).json()) as { lines: string[]; total: number };
+    expect(first.lines).toEqual(["two", "three", "four"]);
+    fs.writeFileSync(logPath, "fresh\n", { flag: "w" });
+    const second = (await (await fetch(base(`/api/logs/${id}`), { headers: B() })).json()) as { lines: string[]; total: number; nextOffset: number };
+    expect(second.total).toBe(1);
+    expect(second.lines).toEqual(["fresh"]);
+    expect(second.nextOffset).toBe(1);
+    fs.writeFileSync(logPath, "new one\nnew two\nnew three\n", { flag: "w" });
+    const third = (await (await fetch(base(`/api/logs/${id}?tail=1&limit=2`), { headers: B() })).json()) as { lines: string[]; total: number };
+    expect(third.total).toBe(3);
+    expect(third.lines).toEqual(["new two", "new three"]);
   });
 });
 

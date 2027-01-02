@@ -171,7 +171,12 @@ function App() {
 
   return (
     <UIContext.Provider value={controls}>
-      <a class="skip-link" href="#main">Skip to content</a>
+      <a class="skip-link" href="#main" onClick={e => {
+        // Do not change location.hash: the app routes on the hash.
+        e.preventDefault();
+        mainRef.current?.scrollIntoView({ block: "start" });
+        mainRef.current?.focus({ preventScroll: true });
+      }}>Skip to content</a>
       <aside class="sidebar">
         <button class="brand" onClick={() => nav("overview")} aria-label="Limitless Resume overview">
           <span class="brand-mark" aria-hidden="true">LR</span>

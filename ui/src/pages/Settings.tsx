@@ -105,17 +105,26 @@ export function Settings(props: { theme: Theme; setTheme: (t: Theme) => void; na
   const background = config.background ?? {};
   const defaults = config.defaults ?? {};
 
+  const jump = (e: MouseEvent, id: string) => {
+    // Section links must not change location.hash: the app routes on the hash.
+    e.preventDefault();
+    const target = document.getElementById(id);
+    if (!target) return;
+    target.scrollIntoView({ block: "start" });
+    target.focus({ preventScroll: true });
+  };
+
   return (
     <div class="page settings-page">
       <PageHeader title="Settings" />
 
       <div class="settings-layout">
         <nav class="settings-nav" aria-label="Settings sections">
-          <a href="#recovery">Recovery</a>
-          <a href="#launch">New sessions</a>
-          <a href="#app">Desktop</a>
-          <a href="#advanced">Advanced</a>
-          <a href="#system">System</a>
+          <a href="#recovery" onClick={e => jump(e, "recovery")}>Recovery</a>
+          <a href="#launch" onClick={e => jump(e, "launch")}>New sessions</a>
+          <a href="#desktop" onClick={e => jump(e, "desktop")}>Desktop</a>
+          <a href="#advanced" onClick={e => jump(e, "advanced")}>Advanced</a>
+          <a href="#system" onClick={e => jump(e, "system")}>System</a>
         </nav>
 
         <div class="settings-content">
@@ -165,7 +174,7 @@ export function Settings(props: { theme: Theme; setTheme: (t: Theme) => void; na
             } />
           </SettingsSection>
 
-          <SettingsSection id="app" title="Desktop" note="Notifications and background protection.">
+          <SettingsSection id="desktop" title="Desktop" note="Notifications and background protection.">
             <SettingRow title="Desktop notifications" note="Quota reached, recovery, continuation, completion, and failures. No prompts or secrets are included." control={
               <Switch checked={config.notifications?.native === true} onChange={v => void patch({ notifications: { ...config.notifications, native: v } })} />
             } />
@@ -177,7 +186,7 @@ export function Settings(props: { theme: Theme; setTheme: (t: Theme) => void; na
             } />
           </SettingsSection>
 
-          <details class="settings-section settings-advanced" id="advanced" data-reveal>
+          <details class="settings-section settings-advanced" id="advanced" data-reveal tabIndex={-1}>
             <summary>
               <div><b>Advanced settings</b><span>Retries, idle handoff, safety modes, local time limits, logging</span></div>
             </summary>
@@ -260,7 +269,7 @@ export function Settings(props: { theme: Theme; setTheme: (t: Theme) => void; na
 
 function SettingsSection(props: { id: string; title: string; note: string; children: ComponentChildren }) {
   return (
-    <section class="settings-section" id={props.id} data-reveal>
+    <section class="settings-section" id={props.id} data-reveal tabIndex={-1}>
       <div class="settings-head">
         <div><h2>{props.title}</h2><p>{props.note}</p></div>
       </div>
